@@ -113,7 +113,7 @@ class KdeCheckboxNativeImpl(
         val trackCol = if (checkedState) activeColor else inactiveTrack
 
         KdeDynamicBindings.painterSave(painter)
-        if (getOpacity() < 1f) KdeDynamicBindings.painterSetOpacity(painter, getOpacity())
+        if (getOpacityInternal() < 1f) KdeDynamicBindings.painterSetOpacity(painter, getOpacityInternal())
         try {
             KdeDynamicBindings.withQPainterPath { trackPath ->
                 KdeDynamicBindings.pathAddRoundedRect(trackPath, 0.0, trackY, trackW, trackH, radius, radius, radius, radius)
@@ -146,7 +146,7 @@ class KdeCheckboxNativeImpl(
                     (w - trackW - 8.0).coerceAtLeast(0.0),
                     h.toDouble(),
                     color = fg,
-                    fontSizePx = lastComputedStyle?.fontSizePx ?: 14f,
+                    fontSizePx = lastComputedStyle?.fontSize?.resolvePx() ?: 14f,
                     alignmentFlags = KdeDynamicBindings.ALIGN_LEFT or KdeDynamicBindings.ALIGN_VCENTER
                 )
             }
@@ -189,13 +189,13 @@ class KdeCheckboxNativeImpl(
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
     override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
     override fun onNativeStyleSynced() { syncToggleToWidget() }

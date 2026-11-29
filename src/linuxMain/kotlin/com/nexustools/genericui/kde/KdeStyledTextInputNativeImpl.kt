@@ -222,11 +222,12 @@ open class KdeStyledTextInputNativeImpl(
             }
             val placeholderFg = visuals.placeholderColor ?: textFg.copy(a = (textFg.a * 0.52f).roundToInt().coerceIn(0, 255))
             val fontSize = visuals.fontSizePx?.takeIf { it > 0f }
-                ?: lastComputedStyle?.fontSizePx
+                ?: lastComputedStyle?.fontSize?.resolvePx()
                 ?: (nativeWidget.attributes["fontSizePx"] as? Number)?.toFloat()
                 ?: 14f
             val weight = visuals.fontWeightNumeric ?: lastComputedStyle?.fontWeightNumeric ?: 400
-            val fontFamily = (visuals.fontFamily ?: lastComputedStyle?.fontFamily)?.trim()?.takeIf { it.isNotEmpty() }
+            val fontFamily = visuals.fontFamily?.trim()?.takeIf { it.isNotEmpty() }
+                ?: lastComputedStyle?.fontFamily?.resolvedPrimaryName()
             val bold = weight >= 600
             val italic = lastComputedStyle?.fontStyle?.cssValue?.equals("italic", ignoreCase = true) == true
 
@@ -258,7 +259,7 @@ open class KdeStyledTextInputNativeImpl(
             gradientOverride = grad,
             backdropFilterOverride = backdrop,
             focused = isFocusedState(),
-            opacity = getOpacity(),
+            opacity = getOpacityInternal(),
             isPressed = pressed,
             isHovered = hovered
         )
@@ -361,15 +362,15 @@ open class KdeStyledTextInputNativeImpl(
     }
 
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
 
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
 
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
 
     override fun onNativeTransformChanged(transform: CssTransform?) {

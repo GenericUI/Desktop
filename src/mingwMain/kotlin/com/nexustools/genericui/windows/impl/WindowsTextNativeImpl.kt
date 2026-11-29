@@ -73,18 +73,19 @@ class WindowsTextNativeImpl(
     }
 
     private fun resolveStaticAlignmentStyle(): Int {
-        when (getComponentStyle()?.getTextAlign()) {
+        when (getComponentStyle()?.textAlign) {
             TextAlignment.CENTER -> return SS_CENTER
             TextAlignment.END -> return SS_RIGHT
             TextAlignment.START, TextAlignment.JUSTIFY -> return SS_LEFT
             null -> {}
         }
-        when (resolveEffectiveStyle()?.textAlign?.trim()?.lowercase()) {
-            "center" -> return SS_CENTER
-            "right", "end" -> return SS_RIGHT
-            "left", "start", "justify" -> return SS_LEFT
+        when (resolveEffectiveStyle()?.textAlign) {
+            TextAlignment.CENTER -> return SS_CENTER
+            TextAlignment.END -> return SS_RIGHT
+            TextAlignment.START, TextAlignment.JUSTIFY -> return SS_LEFT
+            null -> {}
         }
-        when (getTextAlignment()) {
+        when (getComponentBootstrap()?.textAlignment) {
             TextAlignment.CENTER -> return SS_CENTER
             TextAlignment.END -> return SS_RIGHT
             TextAlignment.START, TextAlignment.JUSTIFY -> return SS_LEFT

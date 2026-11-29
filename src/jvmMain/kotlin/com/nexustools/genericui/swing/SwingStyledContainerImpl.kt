@@ -180,10 +180,6 @@ class SwingStyledContainerImpl(
         val effBackdrop = SwingSurfacePaintUtil.resolveEffectiveBackdropFilter(this, visuals)
         nativeWidget.putClientProperty("backdropBlurPx", visuals.backdropBlurPx)
         nativeWidget.putClientProperty("backdropFilter", effBackdrop ?: visuals.backdropFilter)
-        nativeWidget.putClientProperty(
-            "-webkit-backdrop-filter",
-            effBackdrop?.toCssString()
-        )
         nativeWidget.putClientProperty("styledVisuals", visuals)
         nativeWidget.putClientProperty("styledContainerFocused", focused)
         nativeWidget.putClientProperty("backgroundColor", visuals.backgroundColor)
@@ -214,13 +210,13 @@ class SwingStyledContainerImpl(
         val computedOpacity = lastAppliedComputedOpacity
         val preserveTransitionOpacity = computedOpacity != null &&
             visuals.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacity() - computedOpacity) > 0.0001f
+            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
         if (!preserveTransitionOpacity) {
-            visuals.opacity?.let { setOpacity(it) }
+            visuals.opacity?.let { setOpacityInternal(it) }
         }
-        visuals.padding?.let { p -> setPadding(p) }
+        visuals.padding?.let { p -> setPaddingInternal(p) }
         if (visuals.widthPx != null || visuals.heightPx != null) {
-            setPreferredSize(com.nexustools.genericui.geometry.Size(visuals.widthPx ?: 0, visuals.heightPx ?: 0))
+            setPreferredSizeInternal(com.nexustools.genericui.geometry.Size(visuals.widthPx ?: 0, visuals.heightPx ?: 0))
         }
         invalidateLayoutHierarchy()
         nativeWidget.repaint()

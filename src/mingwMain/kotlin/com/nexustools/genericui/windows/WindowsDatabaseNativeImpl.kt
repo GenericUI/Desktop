@@ -2,13 +2,7 @@
 
 package com.nexustools.genericui.windows
 
-import com.nexustools.genericui.io.ByteBuffer
-import com.nexustools.genericui.io.ByteOrder
-import com.nexustools.genericui.io.Readable
-import com.nexustools.genericui.io.Writable
-import com.nexustools.genericui.io.WritableByteBuffer
-import com.nexustools.genericui.nativeimpl.io.DatabaseReadableNativeImpl
-import com.nexustools.genericui.nativeimpl.io.DatabaseWritableNativeImpl
+import com.nexustools.genericui.desktop.system.DesktopConfigDirectoryHelper
 import com.nexustools.genericui.nativeimpl.system.DatabaseNativeImpl
 import com.nexustools.genericui.util.db.DatabaseColumnSpec
 import com.nexustools.genericui.util.db.DatabaseColumnType
@@ -19,10 +13,21 @@ import com.nexustools.genericui.util.db.DatabaseQuerySqlTranslator
 import com.nexustools.genericui.util.db.DatabaseRecord
 import com.nexustools.genericui.util.db.DatabaseTableSchema
 import com.nexustools.genericui.util.db.DatabaseValue
+import com.nexustools.knode.buffer.KNodeBuffer
+import com.nexustools.knode.io.KNodeReadable
+import com.nexustools.knode.io.KNodeWritable
+import com.nexustools.knode.loop.KNodeEventLoop
+import com.nexustools.knode.modules.stream.KNodeStream
+import com.nexustools.knode.modules.stream.Readable
+import com.nexustools.knode.promise.KNodePromise
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.withContext
 
 /**
  * Windows Win32 SQLite (`winsqlite3.dll` / `sqlite3.dll`) implementation of [DatabaseNativeImpl]
@@ -37,7 +42,7 @@ class WindowsDatabaseNativeImpl(
 
     val nativeEngine: String = "Windows_winsqlite3_sqlite3_open_v2_sqlite3_prepare_v2"
 
-    private val lock = WindowsSpinLock()
+    private val lock = KNodePlatformLock()
     private val dbDispatcher = newSingleThreadContext("WinSqlite-$databaseName")
     private val registeredSchemas = LinkedHashMap<String, DatabaseTableSchema>()
     private val preparedStatementsLog = mutableListOf<DatabasePreparedSql>()
@@ -198,51 +203,46 @@ class WindowsDatabaseNativeImpl(
         }
     }
 
-    override suspend fun read(table: String, key: String): ByteBuffer? {
+    override suspend fun read(table: String, key: String): KNodeBuffer? {
         if (isDisposed) return null
         val tableName = DatabaseQuerySqlTranslator.sanitizeIdentifier(table)
         return executeOnDbQueue { db ->
             val blob = readBlobBytesSync(db, tableName, key) ?: return@executeOnDbQueue null
-            ByteBuffer.wrap(blob)
+            KNodeBuffer.wrap(blob)
         }
     }
 
-    override suspend fun write(table: String, key: String, buffer: ByteBuffer, append: Boolean): Boolean {
+    override suspend fun write(table: String, key: String, buffer: KNodeBuffer, append: Boolean): Boolean {
         if (isDisposed) return false
         val tableName = DatabaseQuerySqlTranslator.sanitizeIdentifier(table)
-        val payload = buffer.remainingByteArray()
+        val payload = buffer.toByteArray()
         return executeOnDbQueue { db ->
             writeBlobBytesSync(db, tableName, key, payload, append)
             true
         }
     }
 
-    override suspend fun openReadable(table: String, key: String): DatabaseReadableNativeImpl? {
+    override suspend fun openReadable(table: String, key: String): KNodeReadable? {
         if (isDisposed || !exists(table, key)) return null
         val tableName = DatabaseQuerySqlTranslator.sanitizeIdentifier(table)
-        return WinSqliteBlobReadableStream(
-            table = tableName,
-            key = key,
-            readSlice = { offset, maxBytes ->
-                executeOnDbQueue { db ->
-                    readBlobSliceSync(db, tableName, key, offset, maxBytes)
-                }
+        return WinSqliteReadable { offset, maxBytes ->
+            executeOnDbQueue { db ->
+                readBlobSliceSync(db, tableName, key, offset, maxBytes)
             }
-        )
+        }
     }
 
-    override suspend fun openWritable(table: String, key: String, append: Boolean): DatabaseWritableNativeImpl {
+    override suspend fun openWritable(table: String, key: String, append: Boolean): KNodeWritable {
         val tableName = DatabaseQuerySqlTranslator.sanitizeIdentifier(table)
-        return WinSqliteBlobWritableStream(
-            table = tableName,
-            key = key,
-            appendMode = append,
-            commitBytes = { bytes, shouldAppend ->
+        val loop = KNodeEventLoop.current()
+        return KNodeStream.createMemoryWritable { committed ->
+            KNodePromise.async(CoroutineScope(loop.callbackDispatcher), loop) {
+                val bytes = committed.toByteArray()
                 executeOnDbQueue { db ->
-                    writeBlobBytesSync(db, tableName, key, bytes, shouldAppend)
+                    writeBlobBytesSync(db, tableName, key, bytes, append)
                 }
             }
-        )
+        }
     }
 
     override suspend fun exists(table: String, key: String): Boolean {
@@ -502,19 +502,26 @@ class WindowsDatabaseNativeImpl(
     }
 
     override fun dispose() {
-        val handleToClose = lock.withLock {
-            if (disposedState) return
-            disposedState = true
-            preparedStatementsLog.clear()
-            registeredSchemas.clear()
-            val h = dbHandle
-            dbHandle = null
-            h
+        val (shouldDispose, handleToClose) = lock.withLock {
+            if (disposedState) {
+                false to null
+            } else {
+                disposedState = true
+                preparedStatementsLog.clear()
+                registeredSchemas.clear()
+                val h = dbHandle
+                dbHandle = null
+                true to h
+            }
         }
+        if (!shouldDispose) return
         if (handleToClose != null) {
             WindowsSqliteBindings.closeV2(handleToClose)
         }
-        runCatching { dbDispatcher.close() }
+        try {
+            dbDispatcher.close()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun recordSql(statements: List<DatabasePreparedSql>) {
@@ -527,7 +534,7 @@ class WindowsDatabaseNativeImpl(
     }
 
     private suspend fun <T> executeOnDbQueue(block: (COpaquePointer) -> T): T {
-        return WindowsIoHelper.runIo(dbDispatcher) {
+        return withContext(dbDispatcher) {
             if (isDisposed) error("Database '$databaseName' is disposed")
             val db = ensureOpenOnDbThread()
             block(db)
@@ -539,9 +546,12 @@ class WindowsDatabaseNativeImpl(
         val normalizedPath = if (filePath == ":memory:" || filePath.startsWith("file:", ignoreCase = true)) {
             filePath
         } else {
-            WindowsIoHelper.normalizeWin32Path(filePath).also { p ->
-                WindowsIoHelper.ensureParentDirectories(p)
+            val winPath = filePath.replace('/', '\\')
+            val sepIdx = winPath.lastIndexOf('\\')
+            if (sepIdx > 0) {
+                DesktopConfigDirectoryHelper.ensureDirectoryExists(winPath.substring(0, sepIdx))
             }
+            winPath
         }
         val db = WindowsSqliteBindings.openV2(normalizedPath)
         if (normalizedPath != ":memory:") {
@@ -561,7 +571,10 @@ class WindowsDatabaseNativeImpl(
             executeRawUpdate(db, "COMMIT")
             return result
         } catch (t: Throwable) {
-            runCatching { executeRawUpdate(db, "ROLLBACK") }
+            try {
+                executeRawUpdate(db, "ROLLBACK")
+            } catch (_: Throwable) {
+            }
             throw t
         }
     }
@@ -958,217 +971,34 @@ class WindowsDatabaseNativeImpl(
         }
     }
 
-    private class WinSqliteBlobReadableStream(
-        override val table: String,
-        override val key: String,
-        private val readSlice: suspend (offset: Long, maxBytes: Int) -> ByteArray?,
-        initialByteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
-    ) : DatabaseReadableNativeImpl {
-        private val state = WindowsStreamState(initialByteOrder = initialByteOrder)
-        private var readOffset: Long = 0L
-
-        override val isReadable: Boolean
-            get() = state.lock.withLock { !state.isDisposed && !state.isEnded }
-
-        override val isPaused: Boolean
-            get() = state.lock.withLock { state.isPaused }
-
-        override val isEnded: Boolean
-            get() = state.lock.withLock { state.isEnded }
-
-        override val bytesRead: Long
-            get() = state.lock.withLock { state.bytesRead }
-
-        override var byteOrder: ByteOrder
-            get() = state.lock.withLock { state.byteOrder }
-            set(value) {
-                state.lock.withLock { state.byteOrder = value }
-            }
-
-        override val isDisposed: Boolean
-            get() = state.lock.withLock { state.isDisposed }
-
-        override suspend fun read(maxBytes: Int): ByteBuffer? {
-            if (maxBytes <= 0 || isPaused || isDisposed || isEnded) return null
-            state.pollPushback(maxBytes)?.let { return it }
-
-            val offset = state.lock.withLock { readOffset }
-            val chunkBytes = readSlice(offset, maxBytes)
-            if (chunkBytes == null || chunkBytes.isEmpty()) {
-                state.emitEnd()
-                return null
-            }
-
-            state.lock.withLock { readOffset += chunkBytes.size }
-            state.recordRead(chunkBytes.size)
-            val chunk = ByteBuffer.wrap(chunkBytes, byteOrder = byteOrder)
-            state.emitData(chunk)
-            return chunk
-        }
-
-        override fun onData(listener: suspend (ByteBuffer) -> Unit): Readable {
-            state.addDataListener(listener)
-            return this
-        }
-
-        override fun onEnd(listener: suspend () -> Unit): Readable {
-            state.addEndListener(listener)
-            return this
-        }
-
-        override fun onError(listener: (Throwable) -> Unit): Readable {
-            state.addErrorListener(listener)
-            return this
-        }
-
-        override fun onClose(listener: () -> Unit): Readable {
-            state.addCloseListener(listener)
-            return this
-        }
-
-        override fun pause(): Readable {
-            state.pause()
-            return this
-        }
-
-        override fun resume(): Readable {
-            state.resume()
-            return this
-        }
-
-        override fun unshift(buffer: ByteBuffer) {
-            state.unshift(buffer)
-        }
-
-        override suspend fun close() {
-            state.emitEnd()
-            state.markDisposedAndNotifyClose()
-        }
-
-        override fun dispose() {
-            state.markDisposedAndNotifyClose()
-        }
-    }
-
-    private class WinSqliteBlobWritableStream(
-        override val table: String,
-        override val key: String,
-        override val appendMode: Boolean = false,
-        private val commitBytes: suspend (bytes: ByteArray, append: Boolean) -> Unit,
-        initialHighWaterMark: Int = 64 * 1024,
-        initialByteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
-    ) : DatabaseWritableNativeImpl {
-        private val state = WindowsStreamState(
-            initialByteOrder = initialByteOrder,
-            initialHighWaterMark = initialHighWaterMark
-        )
-        private val accumulator = WritableByteBuffer(byteOrder = initialByteOrder)
-        private var flushedOnce: Boolean = false
-
-        override val isWritable: Boolean
-            get() = state.lock.withLock { !state.isDisposed && !state.isFinished }
-
-        override val isFinished: Boolean
-            get() = state.lock.withLock { state.isFinished }
-
-        override val bytesWritten: Long
-            get() = state.lock.withLock { state.bytesWritten }
-
-        override var highWaterMark: Int
-            get() = state.lock.withLock { state.highWaterMark }
-            set(value) {
-                state.lock.withLock { state.highWaterMark = value }
-            }
-
-        override var byteOrder: ByteOrder
-            get() = state.lock.withLock { state.byteOrder }
-            set(value) {
-                state.lock.withLock {
-                    state.byteOrder = value
-                    accumulator.byteOrder = value
-                }
-            }
-
-        override val isDisposed: Boolean
-            get() = state.lock.withLock { state.isDisposed }
-
-        override fun write(buffer: ByteBuffer): Boolean {
-            val slice = buffer.remainingByteArray()
-            return write(slice, 0, slice.size)
-        }
-
-        override fun write(chunk: ByteArray, offset: Int, length: Int): Boolean {
-            require(offset >= 0 && length >= 0 && offset + length <= chunk.size) {
-                "Invalid slice offset=$offset length=$length size=${chunk.size}"
-            }
-            val slice = if (offset == 0 && length == chunk.size) chunk.copyOf() else chunk.copyOfRange(offset, offset + length)
-            val ok = state.lock.withLock {
-                if (state.isDisposed || state.isFinished) return false
-                accumulator.writeBytes(slice, 0, slice.size)
-            }
-            if (!ok) return false
-            state.recordWrite(slice.size)
-            state.emitWrite(ByteBuffer.wrap(slice, byteOrder = byteOrder))
-            return true
-        }
-
-        override fun onWrite(listener: (ByteBuffer) -> Unit): Writable {
-            state.addWriteListener(listener)
-            return this
-        }
-
-        override fun onDrain(listener: suspend () -> Unit): Writable {
-            state.addDrainListener(listener)
-            return this
-        }
-
-        override fun onFinish(listener: suspend () -> Unit): Writable {
-            state.addFinishListener(listener)
-            return this
-        }
-
-        override fun onError(listener: (Throwable) -> Unit): Writable {
-            state.addErrorListener(listener)
-            return this
-        }
-
-        override fun onClose(listener: () -> Unit): Writable {
-            state.addCloseListener(listener)
-            return this
-        }
-
-        override suspend fun flush() {
-            val (bytes, appendForCommit) = state.lock.withLock {
-                val data = accumulator.toByteArray()
-                val shouldAppend = appendMode || flushedOnce
-                accumulator.clear()
-                data to shouldAppend
-            }
-            if (bytes.isEmpty() && flushedOnce) return
-            commitBytes(bytes, appendForCommit)
-            state.lock.withLock { flushedOnce = true }
-            state.emitDrain()
-        }
-
-        override suspend fun end(finalBuffer: ByteBuffer?) {
-            if (finalBuffer != null && finalBuffer.hasRemaining) {
-                write(finalBuffer)
-            }
-            flush()
-            state.emitFinish()
-            state.markDisposedAndNotifyClose()
-        }
-
-        override suspend fun close() {
-            state.markDisposedAndNotifyClose()
-        }
-
-        override fun dispose() {
-            state.markDisposedAndNotifyClose()
-        }
-    }
-
     private companion object {
         const val BLOB_KV_TABLE = "__genericui_kv_blobs"
+    }
+}
+
+private class WinSqliteReadable(
+    private val readSlice: suspend (offset: Long, maxBytes: Int) -> ByteArray?
+) : Readable() {
+    private val lock = KNodePlatformLock()
+    private var readOffset: Long = 0L
+
+    override fun constructRead(size: Int) {
+        val toRead = size.coerceIn(1024, 65536)
+        val loop = KNodeEventLoop.current()
+        CoroutineScope(loop.callbackDispatcher).launch {
+            val offset = lock.withLock { readOffset }
+            val chunkBytes = try {
+                readSlice(offset, toRead)
+            } catch (t: Throwable) {
+                destroy(t)
+                return@launch
+            }
+            if (chunkBytes == null || chunkBytes.isEmpty()) {
+                push(null)
+            } else {
+                lock.withLock { readOffset += chunkBytes.size }
+                push(KNodeBuffer.wrap(chunkBytes))
+            }
+        }
     }
 }

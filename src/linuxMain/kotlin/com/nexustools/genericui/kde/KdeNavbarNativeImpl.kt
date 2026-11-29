@@ -59,10 +59,10 @@ open class KdeNavbarNativeImpl(
                 w = (w / 3).coerceAtLeast(80).toDouble(),
                 h = h.toDouble(),
                 color = fg,
-                fontSizePx = computed?.fontSizePx ?: 14f,
+                fontSizePx = computed?.fontSize?.resolvePx() ?: 14f,
                 fontWeight = 700,
                 italic = false,
-                fontFamily = computed?.fontFamily,
+                fontFamily = computed?.fontFamily?.resolvedPrimaryName(),
                 alignmentFlags = KdeDynamicBindings.ALIGN_LEFT or KdeDynamicBindings.ALIGN_VCENTER
             )
         }

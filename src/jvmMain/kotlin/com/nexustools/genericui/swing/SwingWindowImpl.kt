@@ -140,16 +140,16 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             override fun windowIconified(e: WindowEvent?) {
                 val frame = jFrame ?: return
                 if (frame.isUndecorated && alwaysOnTopFlag && frame.isAlwaysOnTop) {
-                    runCatching { frame.isAlwaysOnTop = false }
+                    try { frame.isAlwaysOnTop = false } catch (_: Throwable) {}
                 }
             }
 
             override fun windowDeiconified(e: WindowEvent?) {
                 val frame = jFrame ?: return
                 if (alwaysOnTopFlag) {
-                    runCatching { frame.isAlwaysOnTop = true }
+                    try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
                 } else if (isToolModalWindow && alwaysOnTopOfOwner) {
-                    runCatching { frame.isAlwaysOnTop = true }
+                    try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
                 }
                 SwingAnimationNativeImpl.registerWindow(frame)
             }
@@ -204,13 +204,14 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         runOnEdt {
             jFrame?.iconImage = image
             if (!GraphicsEnvironment.isHeadless()) {
-                runCatching {
+                try {
                     if (Taskbar.isTaskbarSupported()) {
                         val taskbar = Taskbar.getTaskbar()
                         if (taskbar.isSupported(Taskbar.Feature.ICON_IMAGE)) {
                             taskbar.iconImage = image
                         }
                     }
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -225,7 +226,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             return null
         }
         val opts = ImageDecodeOptions(targetWidth = 128, targetHeight = 128, antialiasing = true)
-        val codecDecoded = runCatching {
+        val codecDecoded = try {
             val active = ImageLoader.activeNativeCodec
             if (active != null) {
                 ImageLoader.load(ImageSource.fromUrl(trimmed), opts)
@@ -235,7 +236,9 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 codec.decode(ImageSource.fromUrl(trimmed), opts)
                     ?: ImageLoader.load(ImageSource.fromUrl(trimmed), opts)
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
         if (codecDecoded != null && codecDecoded.width > 1 && codecDecoded.height > 1) {
             return SwingControlTintRenderUtil.imageBufferToBufferedImage(codecDecoded)
         }
@@ -325,7 +328,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         }
 
         val frame = jFrame ?: return
-        runCatching {
+        try {
             val listener = AWTEventListener { event ->
                 val me = event as? MouseEvent ?: return@AWTEventListener
                 val src = me.source as? Component ?: return@AWTEventListener
@@ -339,6 +342,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK
             )
             awtMouseDragListener = listener
+        } catch (_: Throwable) {
         }
     }
 
@@ -473,8 +477,9 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                             inp.attributes["layerRole"].equals("FILL", ignoreCase = true)
                     } == true
                 val isPositioned = !isFullFill && impl?.buildLayoutStyleInput()?.let { inp ->
-                    val pos = inp.styleProps["position"]?.lowercase()
-                    pos == "absolute" || pos == "fixed" ||
+                    val pos = inp.componentStyle?.position ?: inp.computedStyle?.position
+                    pos == com.nexustools.genericui.enums.css.CssPosition.ABSOLUTE ||
+                        pos == com.nexustools.genericui.enums.css.CssPosition.FIXED ||
                         "gui-layer-float" in inp.classes ||
                         inp.attributes["layerSizingMode"] != null ||
                         inp.attributes["layerRole"] != null
@@ -546,7 +551,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 val jc = c as? JComponent
                 val impl = jc?.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
                 val z = impl?.buildLayoutStyleInput()?.let {
-                    it.styleProps["z-index"]?.toIntOrNull() ?: it.attributes["layerZIndex"]?.toIntOrNull()
+                    it.componentStyle?.zIndex ?: it.computedStyle?.zIndex ?: it.attributes["layerZIndex"]?.toIntOrNull()
                 } ?: if (jc?.getClientProperty("data-overlay-host-root") == "true" || jc?.getClientProperty("data-overlay-root") == "true") 1000 else 0
                 zEntries.add(Triple(c, z, i))
             }
@@ -915,7 +920,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         if (effective && frame.isUndecorated && (frame.extendedState and JFrame.ICONIFIED) != 0) {
             return
         }
-        runCatching { frame.isAlwaysOnTop = effective }
+        try { frame.isAlwaysOnTop = effective } catch (_: Throwable) {}
     }
 
     private fun registerWithAnimationScheduler() {
@@ -931,7 +936,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     private fun applySwingUndecorated(undecorated: Boolean) {
         val frame = jFrame ?: return
         if (frame.isUndecorated != undecorated) {
-            runCatching {
+            try {
                 if (frame.isDisplayable) {
                     val wasVisible = frame.isVisible
                     frame.dispose()
@@ -943,6 +948,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 } else {
                     frame.isUndecorated = undecorated
                 }
+            } catch (_: Throwable) {
             }
         }
         applyWindowsCornerPreference(frame, doNotRound = undecorated)
@@ -951,7 +957,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     private fun applyWindowsCornerPreference(frame: JFrame, doNotRound: Boolean) {
         if (!System.getProperty("os.name").orEmpty().contains("win", ignoreCase = true)) return
         if (!frame.isDisplayable) return
-        runCatching {
+        try {
             val nativeClass = Class.forName("com.sun.jna.Native")
             val getWindowPtr = nativeClass.getMethod("getWindowPointer", Window::class.java)
             val hwndPtr = getWindowPtr.invoke(null, frame) ?: return
@@ -967,6 +973,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             if (ptrClass.isInstance(hwndPtr)) {
                 invokeInt.invoke(fn, arrayOf(hwndPtr, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, mem, 4))
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -1357,7 +1364,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 when (state) {
                     WindowState.MINIMIZED -> {
                         if (frame.isUndecorated && alwaysOnTopFlag) {
-                            runCatching { frame.isAlwaysOnTop = false }
+                            try { frame.isAlwaysOnTop = false } catch (_: Throwable) {}
                         }
                         frame.extendedState = frame.extendedState or JFrame.ICONIFIED
                     }
@@ -1366,7 +1373,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                             applySwingUndecorated(undecoratedFlag)
                         }
                         if ((frame.extendedState and JFrame.ICONIFIED) != 0 && alwaysOnTopFlag) {
-                            runCatching { frame.isAlwaysOnTop = true }
+                            try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
                         }
                         frame.extendedState = (frame.extendedState and JFrame.ICONIFIED.inv()) or JFrame.MAXIMIZED_BOTH
                     }
@@ -1378,7 +1385,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                             setFullscreen(false)
                         }
                         if ((frame.extendedState and JFrame.ICONIFIED) != 0 && alwaysOnTopFlag) {
-                            runCatching { frame.isAlwaysOnTop = true }
+                            try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
                         }
                         frame.extendedState = JFrame.NORMAL
                     }
@@ -1515,7 +1522,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             ) {
                 return@runOnEdt
             }
-            val ptr = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return@runOnEdt
+            val ptr = try { MouseInfo.getPointerInfo()?.location } catch (_: Throwable) { null } ?: return@runOnEdt
             dragMoveLatchActive = true
             dragMoveStartScreenX = ptr.x
             dragMoveStartScreenY = ptr.y
@@ -1637,7 +1644,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         unregisterFromAnimationScheduler()
         awtMouseDragListener?.let { listener ->
             awtMouseDragListener = null
-            runCatching { Toolkit.getDefaultToolkit().removeAWTEventListener(listener) }
+            try { Toolkit.getDefaultToolkit().removeAWTEventListener(listener) } catch (_: Throwable) {}
         }
         cursorLockListener?.let { listener ->
             cursorLockListener = null

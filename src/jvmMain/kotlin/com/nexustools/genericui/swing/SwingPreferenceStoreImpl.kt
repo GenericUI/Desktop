@@ -1,12 +1,12 @@
 package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.component.system.PreferenceChangeListener
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.system.SystemStorageKeyHelper
-import com.nexustools.genericui.util.BinaryJson
-import com.nexustools.genericui.util.BinaryPlist
 import com.nexustools.genericui.util.UserDirectory
+import com.nexustools.knode.codecs.BinaryJson
+import com.nexustools.knode.codecs.BinaryPlist
+import com.nexustools.knode.codecs.BinaryValue
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.FileSystems
@@ -83,13 +83,13 @@ class SwingPreferenceStoreImpl(
     fun backupFileForKey(key: String): File =
         File(storageDirectory, "${sanitizeKeyForHost(key)}$fileExtension.old")
 
-    override fun writeElement(key: String, element: PreferenceElement) {
+    override fun writeValue(key: String, value: BinaryValue) {
         if (isDisposed) return
-        if (element.isNull) {
+        if (value.isNull) {
             remove(key)
             return
         }
-        val encoded = encodeForHost(element)
+        val encoded = encodeForHost(value)
         synchronized(lock) {
             if (isDisposed) return
             storageDirectory.mkdirs()
@@ -125,10 +125,10 @@ class SwingPreferenceStoreImpl(
                 }
             }
         }
-        notifyListeners(key, element.toPlainValue())
+        notifyListeners(key, value.toPlainValue())
     }
 
-    override fun readElement(key: String): PreferenceElement? {
+    override fun readValue(key: String): BinaryValue? {
         synchronized(lock) {
             if (isDisposed) return null
             return withMatchedPairUnlocked(
@@ -255,8 +255,14 @@ class SwingPreferenceStoreImpl(
             watchKey = null
             watchService = null
         }
-        runCatching { wk?.cancel() }
-        runCatching { ws?.close() }
+        try {
+            wk?.cancel()
+        } catch (_: Throwable) {
+        }
+        try {
+            ws?.close()
+        } catch (_: Throwable) {
+        }
     }
 
     /**
@@ -268,7 +274,11 @@ class SwingPreferenceStoreImpl(
             if (isDisposed) return
             watchKey
         } ?: return
-        val events = runCatching { wk.pollEvents() }.getOrNull() ?: return
+        val events = try {
+            wk.pollEvents()
+        } catch (_: Throwable) {
+            null
+        } ?: return
         for (ev in events) {
             val changedName = ev.context()?.toString() ?: continue
             if (changedName.startsWith(".")) continue
@@ -308,15 +318,18 @@ class SwingPreferenceStoreImpl(
                         removedCanonicalKeys.remove(key)
                     }
                 }
-                val updated = readElement(key)?.toPlainValue()
+                val updated = readValue(key)?.toPlainValue()
                 notifyListeners(key, updated)
             }
         }
-        runCatching { wk.reset() }
+        try {
+            wk.reset()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun initWatchService(directory: File) {
-        runCatching {
+        try {
             val ws = FileSystems.getDefault().newWatchService()
             val wk = directory.toPath().register(
                 ws,
@@ -333,6 +346,7 @@ class SwingPreferenceStoreImpl(
                     watchKey = wk
                 }
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -415,19 +429,27 @@ class SwingPreferenceStoreImpl(
         )
     }
 
-    private fun encodeForHost(element: PreferenceElement): ByteArray =
-        if (useBinaryPlist) BinaryPlist.encodeElement(element) else BinaryJson.encodeElement(element)
+    private fun encodeForHost(value: BinaryValue): ByteArray =
+        if (useBinaryPlist) BinaryPlist.encodeValue(value) else BinaryJson.encodeValue(value)
 
-    private fun decodeForHostOrNull(bytes: ByteArray): PreferenceElement? =
+    private fun decodeForHostOrNull(bytes: ByteArray): BinaryValue? =
         decodeForExtensionOrNull(bytes, useBinaryPlist)
 
-    private fun decodeForExtensionOrNull(bytes: ByteArray, binaryPlist: Boolean): PreferenceElement? =
-        if (binaryPlist) BinaryPlist.decodeElementOrNull(bytes) else BinaryJson.decodeElementOrNull(bytes)
+    private fun decodeForExtensionOrNull(bytes: ByteArray, binaryPlist: Boolean): BinaryValue? =
+        if (binaryPlist) BinaryPlist.decodeValueOrNull(bytes) else BinaryJson.decodeValueOrNull(bytes)
 
     private fun readBytesOrNull(file: File): ByteArray? =
-        if (file.isFile) runCatching { file.readBytes() }.getOrNull() else null
+        if (file.isFile) {
+            try {
+                file.readBytes()
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
 
-    private fun writeFileSynced(file: File, bytes: ByteArray): Boolean = runCatching {
+    private fun writeFileSynced(file: File, bytes: ByteArray): Boolean = try {
         file.parentFile?.mkdirs()
         FileOutputStream(file).use { fos ->
             fos.write(bytes)
@@ -435,7 +457,9 @@ class SwingPreferenceStoreImpl(
             fos.fd.sync()
         }
         true
-    }.getOrDefault(false)
+    } catch (_: Throwable) {
+        false
+    }
 
     private fun moveOrCopyDelete(source: File, target: File): Boolean {
         if (!source.exists()) return false
@@ -457,7 +481,7 @@ class SwingPreferenceStoreImpl(
         primaryFile: File,
         backupFile: File,
         isBinaryPlist: Boolean
-    ): PreferenceElement? {
+    ): BinaryValue? {
         if (primaryFile.isFile) {
             val primaryBytes = readBytesOrNull(primaryFile)
             val decodedPrimary = primaryBytes?.let { decodeForExtensionOrNull(it, isBinaryPlist) }
@@ -601,18 +625,18 @@ class SwingPreferenceStoreImpl(
             val legacyFile = File(storageDirectory, legacyName)
             if (!legacyFile.isFile) continue
             val bytes = readBytesOrNull(legacyFile) ?: continue
-            val decoded = BinaryPlist.decodeElementOrNull(bytes) ?: continue
+            val decoded = BinaryPlist.decodeValueOrNull(bytes) ?: continue
             if (!(decoded.isMap || decoded.isObject) || decoded.mapEntries.isEmpty()) continue
             val legacyStem = legacyName.removeSuffix(".plist")
             val containsSelfKey = decoded.mapEntries.containsKey(legacyStem)
             if (containsSelfKey && decoded.mapEntries.size == 1) continue
 
-            val extracted = LinkedHashMap<String, PreferenceElement>(decoded.mapEntries)
+            val extracted = LinkedHashMap<String, BinaryValue>(decoded.mapEntries)
             for ((k, v) in extracted) {
                 if (v.isNull || k == legacyStem) continue
                 val targetFile = fileForKey(k)
                 if (!targetFile.exists()) {
-                    writeFileSynced(targetFile, BinaryPlist.encodeElement(v))
+                    writeFileSynced(targetFile, BinaryPlist.encodeValue(v))
                 }
             }
             legacyFile.delete()
@@ -620,7 +644,7 @@ class SwingPreferenceStoreImpl(
             if (selfValue != null && !selfValue.isNull) {
                 val selfTarget = fileForKey(legacyStem)
                 if (!selfTarget.exists()) {
-                    writeFileSynced(selfTarget, BinaryPlist.encodeElement(selfValue))
+                    writeFileSynced(selfTarget, BinaryPlist.encodeValue(selfValue))
                 }
             }
         }

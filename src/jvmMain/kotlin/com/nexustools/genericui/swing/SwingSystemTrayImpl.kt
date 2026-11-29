@@ -129,7 +129,7 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
         clickedListener = null
         if (icon != null) {
             activeTrayIcons.remove(icon)
-            runCatching { SystemTray.getSystemTray().remove(icon) }
+            try { SystemTray.getSystemTray().remove(icon) } catch (_: Throwable) {}
         }
         SwingApplicationImpl.wakeHeadlessWaiters()
     }
@@ -149,7 +149,7 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
 
         internal fun checkSystemTraySupported(): Boolean {
             if (GraphicsEnvironment.isHeadless()) return false
-            return runCatching { SystemTray.isSupported() }.getOrDefault(false)
+            return try { SystemTray.isSupported() } catch (_: Throwable) { false }
         }
 
         internal fun currentPrimaryTrayIcon(): TrayIcon? =
@@ -197,13 +197,13 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
             val trimmed = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val bytes = JvmImageSourceResolver.fetchUrlOrLocalBytes(trimmed)
             if (bytes != null && bytes.isNotEmpty()) {
-                runCatching { ImageIO.read(ByteArrayInputStream(bytes)) }.getOrNull()?.let { return it }
+                try { ImageIO.read(ByteArrayInputStream(bytes)) } catch (_: Throwable) { null }?.let { return it }
             }
             val directFile = File(trimmed)
             if (directFile.isFile && directFile.exists()) {
-                runCatching { ImageIO.read(directFile) }.getOrNull()?.let { return it }
+                try { ImageIO.read(directFile) } catch (_: Throwable) { null }?.let { return it }
                 if (!GraphicsEnvironment.isHeadless()) {
-                    return runCatching { Toolkit.getDefaultToolkit().getImage(directFile.absolutePath) }.getOrNull()
+                    return try { Toolkit.getDefaultToolkit().getImage(directFile.absolutePath) } catch (_: Throwable) { null }
                 }
             }
             val clean = trimmed.trimStart('/')
@@ -217,9 +217,9 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
             ).distinct()
             for (candidate in candidateResources) {
                 val resourceUrl = cl?.getResource(candidate) ?: continue
-                runCatching { ImageIO.read(resourceUrl) }.getOrNull()?.let { return it }
+                try { ImageIO.read(resourceUrl) } catch (_: Throwable) { null }?.let { return it }
                 if (!GraphicsEnvironment.isHeadless()) {
-                    runCatching { Toolkit.getDefaultToolkit().getImage(resourceUrl) }.getOrNull()?.let { return it }
+                    try { Toolkit.getDefaultToolkit().getImage(resourceUrl) } catch (_: Throwable) { null }?.let { return it }
                 }
             }
             return null

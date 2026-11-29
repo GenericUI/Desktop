@@ -105,8 +105,8 @@ open class KdeDialogWindowNativeImpl(
         layoutChildrenInBounds(width.toFloat(), height.toFloat())
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
+    fun setPreferredSizeInternal(size: Size?) {
+        super.setPreferredSizeInternal(size)
         if (size != null && nativeWidget.qWidgetPtr != null) {
             KdeDynamicBindings.resizeWidget(nativeWidget.qWidgetPtr!!, size.width, size.height)
             layoutChildrenInBounds(size.width.toFloat(), size.height.toFloat())

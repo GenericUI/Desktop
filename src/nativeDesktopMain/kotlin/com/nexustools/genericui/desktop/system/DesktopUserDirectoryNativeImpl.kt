@@ -2,19 +2,13 @@
 
 package com.nexustools.genericui.desktop.system
 
-import com.nexustools.genericui.io.ByteBuffer
-import com.nexustools.genericui.io.FileSystem
-import com.nexustools.genericui.nativeimpl.io.DefaultFileReadableNativeImpl
-import com.nexustools.genericui.nativeimpl.io.DefaultFileWritableNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileReadableNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileWritableNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
 import com.nexustools.genericui.util.UserDirectory
 import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * Shared Desktop (`:desktop:windows`, `:desktop:macos`, `:desktop:gtk`, `:desktop:kde`) implementation
- * of [UserDirectoryNativeImpl] backed by POSIX file I/O ([DesktopConfigDirectoryHelper]), [FileSystem]
+ * of [UserDirectoryNativeImpl] backed by POSIX file I/O ([DesktopConfigDirectoryHelper]), [com.nexustools.knode.KNode.fs]
  * async stream delegation (`usesFileSystemBasePath == true`), and direct POSIX `readdir` directory enumeration.
  */
 open class DesktopUserDirectoryNativeImpl(
@@ -236,59 +230,6 @@ open class DesktopUserDirectoryNativeImpl(
             total += fileSize(name)
         }
         return total
-    }
-
-    override suspend fun readAsync(fileName: String): ByteBuffer? {
-        if (isDisposed) return null
-        val fullPath = resolveFilePath(fileName)
-        val fsBuffer = FileSystem.read(fullPath)
-        if (fsBuffer != null) {
-            return fsBuffer
-        }
-        return readBytes(fileName)?.let { ByteBuffer.wrap(it) }
-    }
-
-    override suspend fun writeAsync(fileName: String, buffer: ByteBuffer, append: Boolean): Boolean {
-        if (isDisposed) return false
-        ensureDirectoryExists()
-        val cleanName = sanitizeFileName(fileName)
-        val fullPath = resolveFilePath(cleanName)
-        val fsWritten = FileSystem.write(fullPath, buffer, append)
-        val updatedBytes = FileSystem.read(fullPath)?.toByteArray() ?: if (append) {
-            val existing = readBytes(cleanName)
-            val incoming = buffer.toByteArray()
-            if (existing == null || existing.isEmpty()) incoming else existing + incoming
-        } else {
-            buffer.toByteArray()
-        }
-        val syncWritten = writeBytes(cleanName, updatedBytes)
-        return fsWritten || syncWritten
-    }
-
-    override suspend fun openReadableAsync(fileName: String): FileReadableNativeImpl? {
-        if (isDisposed) return null
-        val fullPath = resolveFilePath(fileName)
-        val fsStream = FileSystem.openReadable(fullPath) as? FileReadableNativeImpl
-        if (fsStream != null) {
-            return fsStream
-        }
-        val bytes = readBytes(fileName) ?: return null
-        FileSystem.writeFile(fullPath, bytes)
-        return (FileSystem.openReadable(fullPath) as? FileReadableNativeImpl)
-            ?: DefaultFileReadableNativeImpl(bytes, fullPath)
-    }
-
-    override suspend fun openWritableAsync(fileName: String, append: Boolean): FileWritableNativeImpl {
-        ensureDirectoryExists()
-        val cleanName = sanitizeFileName(fileName)
-        val fullPath = resolveFilePath(cleanName)
-        if (append && !FileSystem.exists(fullPath)) {
-            readBytes(cleanName)?.let { FileSystem.writeFile(fullPath, it) }
-        }
-        return (FileSystem.openWritable(fullPath, append) as? FileWritableNativeImpl)
-            ?: DefaultFileWritableNativeImpl(filePath = fullPath, appendMode = append) { committed ->
-                writeBytes(cleanName, committed)
-            }
     }
 
     override fun dispose() = withLock {

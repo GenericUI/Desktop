@@ -3,6 +3,7 @@
 package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.desktop.system.DesktopNetworkMonitorNativeImpl
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -36,7 +37,7 @@ import platform.windows.LoadLibraryW
 class WindowsNetworkMonitorNativeImpl : DesktopNetworkMonitorNativeImpl(
     backendToolkit = "Windows iphlpapi GetAdaptersAddresses / NotifyIpInterfaceChange"
 ) {
-    private val lock = WindowsSpinLock()
+    private val lock = KNodePlatformLock()
     private var simulatedOverride: Boolean? = null
     private var notificationHandle: HANDLE? = null
     private var callbackContextRef: StableRef<WindowsNetworkMonitorNativeImpl>? = null
@@ -130,7 +131,7 @@ class WindowsNetworkMonitorNativeImpl : DesktopNetworkMonitorNativeImpl(
     private fun ensureIpChangeNotificationRegistered() {
         val fnNotify = fnNotifyIpInterfaceChange ?: return
         lock.withLock {
-            if (notificationHandle != null || isDisposed) return
+            if (notificationHandle != null || isDisposed) return@withLock
             val ref = StableRef.create(this)
             val ok = memScoped {
                 val hVar = alloc<HANDLEVar>()
@@ -164,7 +165,10 @@ class WindowsNetworkMonitorNativeImpl : DesktopNetworkMonitorNativeImpl(
             h to r
         }
         if (handle != null) {
-            runCatching { fnCancelMibChangeNotify2?.invoke(handle) }
+            try {
+                fnCancelMibChangeNotify2?.invoke(handle)
+            } catch (_: Throwable) {
+            }
         }
         ref?.dispose()
     }
@@ -220,8 +224,10 @@ private fun win32IpInterfaceChangedTrampoline(
     notificationType: Int
 ) {
     if (callerContext == null) return
-    val monitor = runCatching {
+    val monitor = try {
         callerContext.asStableRef<WindowsNetworkMonitorNativeImpl>().get()
-    }.getOrNull() ?: return
+    } catch (_: Throwable) {
+        null
+    } ?: return
     monitor.handleNativeInterfaceChange()
 }

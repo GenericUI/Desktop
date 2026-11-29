@@ -29,26 +29,23 @@ import javax.swing.JPasswordField
 import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.SwingUtilities
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingStyledTextInputAndLabelTargetTest {
-
-    private fun runEdtAware(block: () -> Unit) {
-        if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
-            block()
-        } else {
-            SwingUtilities.invokeAndWait { block() }
-        }
+private fun runEdtAware(block: () -> Unit) {
+    if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
+        block()
+    } else {
+        SwingUtilities.invokeAndWait { block() }
     }
+}
 
-    @Test
-    fun styledTextFieldAndAreaCreateSwingStyledTextInputImplWhilePlainTextFieldStaysNative() {
+@JestSuite
+val swingStyledTextInputAndLabelTargetSuite: JestSuiteNode = jestSuite("SwingStyledTextInputAndLabelTargetTest") {
+
+    it("styledTextFieldAndAreaCreateSwingStyledTextInputImplWhilePlainTextFieldStaysNative") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -77,27 +74,29 @@ class SwingStyledTextInputAndLabelTargetTest {
                 val styledFieldImpl = styledField.ensureNativeImpl()
                 val styledAreaImpl = styledArea.ensureNativeImpl()
 
-                assertIs<SwingTextInputImpl>(plainFieldImpl)
-                assertFalse(plainFieldImpl is SwingStyledTextInputImpl)
-                assertIs<SwingTextInputImpl>(plainAreaImpl)
-                assertFalse(plainAreaImpl is SwingStyledTextInputImpl)
+                expect(plainFieldImpl is SwingTextInputImpl).toBe(true)
+                expect(plainFieldImpl is SwingStyledTextInputImpl).toBe(false)
+                expect(plainAreaImpl is SwingTextInputImpl).toBe(true)
+                expect(plainAreaImpl is SwingStyledTextInputImpl).toBe(false)
 
-                assertIs<SwingStyledTextInputImpl>(styledFieldImpl)
-                assertIs<SwingStyledTextInputImpl>(styledAreaImpl)
-                assertIs<JTextField>(styledFieldImpl.activeEditor)
-                assertIs<JTextArea>(styledAreaImpl.activeEditor)
-                assertFalse(styledFieldImpl.activeEditor.isOpaque)
-                assertFalse(styledAreaImpl.activeEditor.isOpaque)
+                expect(styledFieldImpl is SwingStyledTextInputImpl).toBe(true)
+                expect(styledAreaImpl is SwingStyledTextInputImpl).toBe(true)
+                val styledFieldTyped = styledFieldImpl as SwingStyledTextInputImpl
+                val styledAreaTyped = styledAreaImpl as SwingStyledTextInputImpl
+                expect(styledFieldTyped.activeEditor is JTextField).toBe(true)
+                expect(styledAreaTyped.activeEditor is JTextArea).toBe(true)
+                expect(styledFieldTyped.activeEditor.isOpaque).toBe(false)
+                expect(styledAreaTyped.activeEditor.isOpaque).toBe(false)
 
-                styledFieldImpl.setPasswordMode(true)
-                assertIs<JPasswordField>(styledFieldImpl.activeEditor)
-                assertEquals("https://example.org", styledFieldImpl.getValue())
+                styledFieldTyped.setPasswordMode(true)
+                expect(styledFieldTyped.activeEditor is JPasswordField).toBe(true)
+                expect(styledFieldTyped.getValue()).toEqual("https://example.org")
 
-                styledFieldImpl.setPasswordMode(false)
-                assertEquals("https://example.org", styledFieldImpl.getValue())
+                styledFieldTyped.setPasswordMode(false)
+                expect(styledFieldTyped.getValue()).toEqual("https://example.org")
 
-                val pwdImpl = assertIs<SwingStyledTextInputImpl>(pwdField.ensureNativeImpl())
-                assertIs<JPasswordField>(pwdImpl.activeEditor)
+                val pwdImpl = (pwdField.ensureNativeImpl()).also { expect(it is SwingStyledTextInputImpl).toBe(true) } as SwingStyledTextInputImpl
+                expect(pwdImpl.activeEditor is JPasswordField).toBe(true)
             } finally {
                 if (window.isWindowShown) {
                     window.close()
@@ -106,10 +105,12 @@ class SwingStyledTextInputAndLabelTargetTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 
-    @Test
-    fun swingStyledTextInputAppliesVisualStatesTypographyPlaceholderAndPaintsPillOmnibox() {
+
+    it("swingStyledTextInputAppliesVisualStatesTypographyPlaceholderAndPaintsPillOmnibox") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -121,8 +122,7 @@ class SwingStyledTextInputAndLabelTargetTest {
                 val field = StyledTextField(placeholder = "Search Google or type a URL")
                 window.setContent(Container().apply { addChild(field) })
                 window.show(factory)
-                val impl = assertIs<SwingStyledTextInputImpl>(field.ensureNativeImpl())
-
+                val impl = (field.ensureNativeImpl()).also { expect(it is SwingStyledTextInputImpl).toBe(true) } as SwingStyledTextInputImpl
                 val baseBg = RgbaColor(241, 243, 244, 255)
                 val baseBorder = RgbaColor(218, 220, 224, 255)
                 val hoverBg = RgbaColor(232, 234, 237, 255)
@@ -160,29 +160,29 @@ class SwingStyledTextInputAndLabelTargetTest {
                 impl.setDisabledVisuals(StyledVisualSpec(backgroundColor = disabledBg))
 
                 val baseResolved = impl.resolveCurrentVisuals()
-                assertEquals(baseBg, baseResolved.backgroundColor)
-                assertEquals(9999f, baseResolved.borderRadiusPx)
-                assertEquals(placeholderCol, baseResolved.placeholderColor)
-                assertEquals(36, impl.nativeWidget.preferredSize.height)
-                assertEquals(Color(textCol.r, textCol.g, textCol.b, textCol.a), impl.activeEditor.foreground)
-                assertEquals(15f, impl.activeEditor.font.size2D, 0.01f)
-                assertTrue(impl.activeEditor.font.isBold)
+                expect(baseResolved.backgroundColor).toEqual(baseBg)
+                expect(baseResolved.borderRadiusPx).toEqual(9999f)
+                expect(baseResolved.placeholderColor).toEqual(placeholderCol)
+                expect(impl.nativeWidget.preferredSize.height).toEqual(36)
+                expect(impl.activeEditor.foreground).toEqual(Color(textCol.r, textCol.g, textCol.b, textCol.a))
+                expect(kotlin.math.abs((impl.activeEditor.font.size2D) - (15f)) <= (0.01f)).toBe(true)
+                expect(impl.activeEditor.font.isBold).toBe(true)
 
                 impl.setHoveredState(true)
-                assertEquals(hoverBg, impl.resolveCurrentVisuals().backgroundColor)
+                expect(impl.resolveCurrentVisuals().backgroundColor).toEqual(hoverBg)
 
                 impl.setFocusedState(true)
-                assertTrue(impl.isFocusedState())
+                expect(impl.isFocusedState()).toBe(true)
                 val focusResolved = impl.resolveCurrentVisuals()
-                assertEquals(focusBorder, focusResolved.borderColor)
-                assertEquals(focusRing, focusResolved.focusRingColor)
+                expect(focusResolved.borderColor).toEqual(focusBorder)
+                expect(focusResolved.focusRingColor).toEqual(focusRing)
 
                 impl.setActivePressedState(true)
-                assertEquals(RgbaColor(225, 229, 234, 255), impl.resolveCurrentVisuals().backgroundColor)
+                expect(impl.resolveCurrentVisuals().backgroundColor).toEqual(RgbaColor(225, 229, 234, 255))
 
                 impl.setEnabled(false)
-                assertFalse(impl.isFocusedState())
-                assertEquals(disabledBg, impl.resolveCurrentVisuals().backgroundColor)
+                expect(impl.isFocusedState()).toBe(false)
+                expect(impl.resolveCurrentVisuals().backgroundColor).toEqual(disabledBg)
 
                 impl.setEnabled(true)
                 impl.setFocusedState(true)
@@ -196,7 +196,7 @@ class SwingStyledTextInputAndLabelTargetTest {
                     g2.dispose()
                 }
                 val centerAlpha = (img.getRGB(160, 18) ushr 24) and 0xFF
-                assertNotEquals(0, centerAlpha, "Styled pill surface should render opaque/translucent fill in center")
+                expect(centerAlpha).not.toEqual(0)
             } finally {
                 if (window.isWindowShown) {
                     window.close()
@@ -205,10 +205,12 @@ class SwingStyledTextInputAndLabelTargetTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 
-    @Test
-    fun labelTargetMouseClickAndReleaseFocusesTargetControlsOnSwing() {
+
+    it("labelTargetMouseClickAndReleaseFocusesTargetControlsOnSwing") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -257,13 +259,13 @@ class SwingStyledTextInputAndLabelTargetTest {
                     selectLabel to select
                 )
                 for ((labelComp, targetComp) in cases) {
-                    val labelImpl = assertIs<SwingTextImpl>(labelComp.ensureNativeImpl())
+                    val labelImpl = (labelComp.ensureNativeImpl()).also { expect(it is SwingTextImpl).toBe(true) } as SwingTextImpl
                     val jLabel: JLabel = labelImpl.nativeWidget
                     jLabel.setBounds(0, 0, 120, 24)
 
-                    val targetImpl = assertNotNull(targetComp.ensureNativeImpl())
+                    val targetImpl = (targetComp.ensureNativeImpl()).also { expect(it).toBeNotNull() }!!
                     targetImpl.setFocusedState(false)
-                    assertFalse(targetImpl.isFocusedState())
+                    expect(targetImpl.isFocusedState()).toBe(false)
 
                     // Press + release (without synthetic MOUSE_CLICKED) must dispatch Label click and focus target.
                     val now = System.currentTimeMillis()
@@ -273,15 +275,15 @@ class SwingStyledTextInputAndLabelTargetTest {
                     jLabel.dispatchEvent(
                         MouseEvent(jLabel, MouseEvent.MOUSE_RELEASED, now + 10, 0, 11, 11, 1, false, MouseEvent.BUTTON1)
                     )
-                    assertTrue(targetImpl.isFocusedState(), "Press+release on Label must focus ${targetComp::class.simpleName}")
+                    expect(targetImpl.isFocusedState()).toBe(true)
 
                     // Direct MOUSE_CLICKED must also focus target reliably.
                     targetImpl.setFocusedState(false)
-                    assertFalse(targetImpl.isFocusedState())
+                    expect(targetImpl.isFocusedState()).toBe(false)
                     jLabel.dispatchEvent(
                         MouseEvent(jLabel, MouseEvent.MOUSE_CLICKED, now + 30, 0, 10, 10, 1, false, MouseEvent.BUTTON1)
                     )
-                    assertTrue(targetImpl.isFocusedState(), "MOUSE_CLICKED on Label must focus ${targetComp::class.simpleName}")
+                    expect(targetImpl.isFocusedState()).toBe(true)
                 }
             } finally {
                 if (window.isWindowShown) {
@@ -291,10 +293,12 @@ class SwingStyledTextInputAndLabelTargetTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 
-    @Test
-    fun swingNeverEmbedsComponentsInOsTitleBar() {
+
+    it("swingNeverEmbedsComponentsInOsTitleBar") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -305,21 +309,21 @@ class SwingStyledTextInputAndLabelTargetTest {
             try {
                 window.setContent(Container())
                 window.show(factory)
-                val impl = assertIs<SwingWindowImpl>(window.ensureNativeImpl())
+                val impl = (window.ensureNativeImpl()).also { expect(it is SwingWindowImpl).toBe(true) } as SwingWindowImpl
                 val caps = impl.getTitleCapabilities()
-                assertFalse(caps.canEmbedComponentsInTitleBar)
-                assertFalse(caps.supportsCustomTitleBar)
-                assertFalse(caps.supportsCustomComponents)
-                assertFalse(caps.supportsLeadingComponents)
-                assertFalse(caps.supportsCenterComponents)
-                assertFalse(caps.supportsTrailingComponents)
-                assertEquals(caps, factory.defaultTitleCapabilities)
+                expect(caps.canEmbedComponentsInTitleBar).toBe(false)
+                expect(caps.supportsCustomTitleBar).toBe(false)
+                expect(caps.supportsCustomComponents).toBe(false)
+                expect(caps.supportsLeadingComponents).toBe(false)
+                expect(caps.supportsCenterComponents).toBe(false)
+                expect(caps.supportsTrailingComponents).toBe(false)
+                expect(factory.defaultTitleCapabilities).toEqual(caps)
 
                 val tabStrip = Container()
                 val titleBar = TitleBar(customTitleBar = true).addLeading(tabStrip)
                 window.setTitleBar(titleBar)
-                assertFalse(window.titleCapabilities.canEmbedComponentsInTitleBar)
-                assertFalse(tabStrip.mountedInTitleBar)
+                expect(window.titleCapabilities.canEmbedComponentsInTitleBar).toBe(false)
+                expect(tabStrip.mountedInTitleBar).toBe(false)
             } finally {
                 if (window.isWindowShown) {
                     window.close()
@@ -328,5 +332,6 @@ class SwingStyledTextInputAndLabelTargetTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 }

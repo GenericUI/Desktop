@@ -40,7 +40,7 @@ class GtkBookContainerNativeImpl(
                 height = h,
                 darkTheme = GtkRetainedContainerSupport.resolveDarkTheme(),
                 documentTitle = bookTitle,
-                opacity = getOpacity()
+                opacity = getOpacityInternal()
             )
         }
         nativeWidget.widgetMaterializer = { materializeBookContainer() }
@@ -59,7 +59,7 @@ class GtkBookContainerNativeImpl(
                 height = h,
                 darkTheme = GtkRetainedContainerSupport.resolveDarkTheme(),
                 documentTitle = bookTitle,
-                opacity = getOpacity()
+                opacity = getOpacityInternal()
             )
         }
         val contentBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0) ?: return null

@@ -14,23 +14,22 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MacosLazyListSetItemsReconciliationTest {
+private class CardRefs(
+    val card: Container,
+    val title: Text,
+    val progress: ProgressBar,
+    val badge: Badge
+)
 
-    private class CardRefs(
-        val card: Container,
-        val title: Text,
-        val progress: ProgressBar,
-        val badge: Badge
-    )
+@JestSuite
+val macosLazyListSetItemsReconciliationSuite: JestSuiteNode = jestSuite("MacosLazyListSetItemsReconciliationTest") {
 
-    @Test
-    fun lazyListSetItemsReconcilesAcrossEmptyCardsUpdatesShrinkAndGrow() {
+    it("lazyListSetItemsReconcilesAcrossEmptyCardsUpdatesShrinkAndGrow") {
+
         val prevFactory = GenericUI.activeFactory
         val factory = MacosNativeFactory()
         val window = Window(title = "LazyList Reconciliation", initialSize = Size(1280, 720))
@@ -44,7 +43,7 @@ class MacosLazyListSetItemsReconciliationTest {
             window.show(factory)
 
             val lazyImpl = lazyList.ensureNativeImpl() as? DesktopLazyListNativeImpl<*>
-            assertNotNull(lazyImpl)
+            expect(lazyImpl).toBeNotNull(); if (lazyImpl == null) throw AssertionError("Expected lazyImpl to be non-null")
             val lazyWidget = lazyImpl.nativeWidget
             val rootWidget = rootContainer.ensureNativeImpl()?.nativeWidget as DesktopNativeWidget
 
@@ -58,8 +57,8 @@ class MacosLazyListSetItemsReconciliationTest {
                 } else {
                     emptyList()
                 }
-                assertEquals(expectedIndices.size, childImpls.size)
-                assertEquals(expectedIndices.size, childWidgets.size)
+                expect(childImpls.size).toEqual(expectedIndices.size)
+                expect(childWidgets.size).toEqual(expectedIndices.size)
 
                 // Zero duplicates (identity-based) and zero disposed/stale items
                 val seenImpls = mutableListOf<Any>()
@@ -67,23 +66,23 @@ class MacosLazyListSetItemsReconciliationTest {
                 for (i in childImpls.indices) {
                     val cImpl = childImpls[i]
                     val cWidget = childWidgets[i]
-                    assertFalse(cImpl.isDisposed, "Child impl at position $i must not be disposed")
-                    assertFalse(cWidget.disposed, "Child widget at position $i must not be disposed")
-                    assertTrue(cImpl.nativeWidget === cWidget, "childImpls[$i] widget mismatch")
-                    assertFalse(seenImpls.any { it === cImpl }, "Duplicate NativeImpl at position $i")
-                    assertFalse(seenWidgets.any { it === cWidget }, "Duplicate DesktopNativeWidget at position $i")
-                    assertFalse(forbiddenWidgets.any { it === cWidget }, "Stale widget leaked at position $i")
-                    assertEquals(expectedIndices[i].toString(), cWidget.attributes["data-lazy-index"])
+                    expect(cImpl.isDisposed).toBe(false)
+                    expect(cWidget.disposed).toBe(false)
+                    expect(cImpl.nativeWidget === cWidget).toBe(true)
+                    expect(seenImpls.any { it === cImpl }).toBe(false)
+                    expect(seenWidgets.any { it === cWidget }).toBe(false)
+                    expect(forbiddenWidgets.any { it === cWidget }).toBe(false)
+                    expect(cWidget.attributes["data-lazy-index"]).toEqual(expectedIndices[i].toString())
                     seenImpls.add(cImpl)
                     seenWidgets.add(cWidget)
                 }
 
                 val mat = lazyImpl.materializedItemsSnapshot()
-                assertEquals(expectedIndices.toSet(), mat.keys)
+                expect(mat.keys).toEqual(expectedIndices.toSet())
                 for (idx in expectedIndices) {
                     val mImpl = mat[idx]
-                    assertNotNull(mImpl)
-                    assertFalse(mImpl.isDisposed)
+                    expect(mImpl).toBeNotNull(); if (mImpl == null) throw AssertionError("Expected mImpl to be non-null")
+                    expect(mImpl.isDisposed).toBe(false)
                 }
             }
 
@@ -97,7 +96,7 @@ class MacosLazyListSetItemsReconciliationTest {
             })
             assertReconciledWindow(4)
             val emptyWidgets = emptyContainers.mapNotNull { it.nativeImpl?.nativeWidget as? DesktopNativeWidget }.toSet()
-            assertEquals(4, emptyWidgets.size)
+            expect(emptyWidgets.size).toEqual(4)
 
             // 2. Transition to 35 card items; verify none of the 4 empty-state widgets remain
             val activeCards = LinkedHashMap<Int, CardRefs>()
@@ -131,43 +130,48 @@ class MacosLazyListSetItemsReconciliationTest {
                 val prevLazy = lazyWidget.subtreeMutationVersion
                 val prevRoot = rootWidget.subtreeMutationVersion
                 block()
-                assertTrue(cardWidget.subtreeMutationVersion > prevCard, "$actionName should bump card version")
-                assertTrue(lazyWidget.subtreeMutationVersion > prevLazy, "$actionName should bump LazyList version")
-                assertTrue(rootWidget.subtreeMutationVersion > prevRoot, "$actionName should bump root ancestor version")
+                expect(cardWidget.subtreeMutationVersion > prevCard).toBe(true)
+                expect(lazyWidget.subtreeMutationVersion > prevLazy).toBe(true)
+                expect(rootWidget.subtreeMutationVersion > prevRoot).toBe(true)
             }
 
             assertBumpsAncestors("Text.setText") {
                 targetRefs.title.text = "Episode $targetIdx (Playing)"
-                assertTrue(titleWidget.subtreeMutationVersion > 0L)
+                expect(titleWidget.subtreeMutationVersion > 0L).toBe(true)
             }
             assertBumpsAncestors("ProgressBar.setProgress") {
                 targetRefs.progress.progress = 0.72f
-                assertTrue(progressWidget.subtreeMutationVersion > 0L)
+                expect(progressWidget.subtreeMutationVersion > 0L).toBe(true)
             }
             assertBumpsAncestors("ProgressBar.setIndeterminate") {
                 targetRefs.progress.isIndeterminate = true
             }
             assertBumpsAncestors("ProgressBar.setType") {
-                targetRefs.progress.type = BootstrapType.SUCCESS
+                targetRefs.progress.bootstrap.type = BootstrapType.SUCCESS
             }
             assertBumpsAncestors("Badge.setType") {
-                targetRefs.badge.type = BootstrapType.SUCCESS
-                assertTrue(badgeWidget.subtreeMutationVersion > 0L)
+                targetRefs.badge.bootstrap.type = BootstrapType.SUCCESS
+                expect(badgeWidget.subtreeMutationVersion > 0L).toBe(true)
             }
             assertBumpsAncestors("Badge.setBackgroundType") {
-                targetRefs.badge.backgroundType = BootstrapType.INFO
+                targetRefs.badge.bootstrap.backgroundType = BootstrapType.INFO
             }
             assertBumpsAncestors("Badge.setTextColorType") {
-                targetRefs.badge.textColorType = BootstrapType.LIGHT
+                targetRefs.badge.bootstrap.textColorType = BootstrapType.LIGHT
             }
             assertBumpsAncestors("Badge.setBorderType") {
-                targetRefs.badge.borderType = BootstrapType.WARNING
+                targetRefs.badge.bootstrap.borderType = BootstrapType.WARNING
             }
             assertBumpsAncestors("Badge.setPadding") {
-                targetRefs.badge.setPadding(EdgeInsets(2, 6, 2, 6))
+                targetRefs.badge.style.padding = com.nexustools.genericui.style.css.CssEdgeLengths.trbl(
+                    com.nexustools.genericui.style.css.CssLength.px(2),
+                    com.nexustools.genericui.style.css.CssLength.px(6),
+                    com.nexustools.genericui.style.css.CssLength.px(2),
+                    com.nexustools.genericui.style.css.CssLength.px(6)
+                )
             }
             assertBumpsAncestors("Badge.setComponentStyle") {
-                targetRefs.badge.getStyle().setBackgroundColor(RgbaColor(20, 120, 220))
+                targetRefs.badge.style.backgroundColor = RgbaColor(20, 120, 220)
             }
             assertBumpsAncestors("Container.addClass") {
                 targetRefs.card.addClass("active")
@@ -180,8 +184,8 @@ class MacosLazyListSetItemsReconciliationTest {
             val preScrollLazyVer = lazyWidget.subtreeMutationVersion
             val preScrollRootVer = rootWidget.subtreeMutationVersion
             lazyList.onViewportChanged(scrollOffsetPx = 1440f, viewportExtentPx = 840f)
-            assertTrue(lazyWidget.subtreeMutationVersion > preScrollLazyVer)
-            assertTrue(rootWidget.subtreeMutationVersion > preScrollRootVer)
+            expect(lazyWidget.subtreeMutationVersion > preScrollLazyVer).toBe(true)
+            expect(rootWidget.subtreeMutationVersion > preScrollRootVer).toBe(true)
             assertReconciledWindow(35, forbiddenWidgets = emptyWidgets)
 
             // 4. Shrink from 35 items -> 2 items
@@ -206,5 +210,6 @@ class MacosLazyListSetItemsReconciliationTest {
             window.dispose()
             GenericUI.activeFactory = prevFactory
         }
+
     }
 }

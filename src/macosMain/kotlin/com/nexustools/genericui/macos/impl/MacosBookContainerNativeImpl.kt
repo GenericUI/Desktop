@@ -94,7 +94,7 @@ class MacosBookContainerNativeImpl(
                 borderStyle = CssBorderStyle.SOLID
             ),
             cornerRadii = lastComputedStyle?.borderRadius,
-            boxShadow = lastComputedStyle?.boxShadowList?.shadows?.firstOrNull(),
+            boxShadow = lastComputedStyle?.boxShadow?.shadows?.firstOrNull(),
             isFocused = false,
             clipOverflow = false,
             darkTheme = darkTheme,

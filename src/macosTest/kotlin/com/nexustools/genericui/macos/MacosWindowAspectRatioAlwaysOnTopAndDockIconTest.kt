@@ -48,44 +48,41 @@ import platform.Foundation.NSSize
 import platform.objc.class_getMethodImplementation
 import platform.objc.object_getClass
 import platform.objc.sel_registerName
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
+@JestSuite
+val macosWindowAspectRatioAlwaysOnTopAndDockIconSuite: JestSuiteNode = jestSuite("MacosWindowAspectRatioAlwaysOnTopAndDockIconTest") {
+    var savedAppleIconExplicitFlag: Boolean = false
 
-    private var savedAppleIconExplicitFlag: Boolean = false
+    beforeEach {
 
-    @BeforeTest
-    fun saveGlobals() {
         savedAppleIconExplicitFlag = GenericUI.appleIconExplicitlyProvided
+
     }
 
-    @AfterTest
-    fun restoreGlobals() {
+    afterEach {
+
         GenericUI.appleIconExplicitlyProvided = savedAppleIconExplicitFlag
+
     }
 
-    @Test
-    fun alwaysOnTopTogglesWindowLevelAttributesAndToolModalPrecedence() {
+
+    it("alwaysOnTopTogglesWindowLevelAttributesAndToolModalPrecedence") {
+
         val impl = MacosWindowNativeImpl()
-        assertFalse(impl.isAlwaysOnTop())
+        expect(impl.isAlwaysOnTop()).toBe(false)
 
         impl.setAlwaysOnTop(true)
-        assertTrue(impl.isAlwaysOnTop())
-        assertEquals(true, impl.nativeWidget.attributes["alwaysOnTop"])
-        assertEquals("NSFloatingWindowLevel", impl.nativeWidget.attributes["level"])
+        expect(impl.isAlwaysOnTop()).toBe(true)
+        expect(impl.nativeWidget.attributes["alwaysOnTop"]).toEqual(true)
+        expect(impl.nativeWidget.attributes["level"]).toEqual("NSFloatingWindowLevel")
 
         impl.setAlwaysOnTop(false)
-        assertFalse(impl.isAlwaysOnTop())
-        assertEquals(false, impl.nativeWidget.attributes["alwaysOnTop"])
-        assertEquals("NSNormalWindowLevel", impl.nativeWidget.attributes["level"])
+        expect(impl.isAlwaysOnTop()).toBe(false)
+        expect(impl.nativeWidget.attributes["alwaysOnTop"]).toEqual(false)
+        expect(impl.nativeWidget.attributes["level"]).toEqual("NSNormalWindowLevel")
 
         // Tool-modal owned floating window preserves floating level while alwaysOnTopOfOwner is true
         val owner = MacosWindowNativeImpl()
@@ -95,51 +92,55 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
             minimizable = false,
             alwaysOnTopOfOwner = true
         )
-        assertEquals("NSFloatingWindowLevel", impl.nativeWidget.attributes["level"])
+        expect(impl.nativeWidget.attributes["level"]).toEqual("NSFloatingWindowLevel")
         impl.setAlwaysOnTop(false)
-        assertEquals("NSFloatingWindowLevel", impl.nativeWidget.attributes["level"])
+        expect(impl.nativeWidget.attributes["level"]).toEqual("NSFloatingWindowLevel")
+
     }
 
-    @Test
-    fun aspectRatioEnforcesNormalSizeAndAllowsUnconstrainedZoomedAndFullscreen() {
+
+    it("aspectRatioEnforcesNormalSizeAndAllowsUnconstrainedZoomedAndFullscreen") {
+
         val impl = MacosWindowNativeImpl()
         val sixteenByNine = 16.0 / 9.0
 
-        assertNull(impl.getAspectRatio())
+        expect(impl.getAspectRatio()).toBeNull()
         impl.setAspectRatio(sixteenByNine)
-        assertEquals(sixteenByNine, impl.getAspectRatio())
-        assertEquals(sixteenByNine, impl.nativeWidget.attributes["aspectRatio"])
+        expect(impl.getAspectRatio()).toEqual(sixteenByNine)
+        expect(impl.nativeWidget.attributes["aspectRatio"]).toEqual(sixteenByNine)
 
         impl.setWindowSize(Size(1600, 1000))
-        assertEquals(Size(1600, 900), impl.getWindowSize())
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(impl.getWindowSize(), sixteenByNine, tolerancePx = 2))
+        expect(impl.getWindowSize()).toEqual(Size(1600, 900))
+        expect(WindowAspectRatioHelper.matchesAspectRatio(impl.getWindowSize(), sixteenByNine, tolerancePx = 2)).toBe(true)
 
         // Native zoom (maximized) reports unrestricted full work-area bounds
         impl.notifyHostResizedFromOs(widthPx = 1920, heightPx = 1175, fullscreenNow = false, maximizedNow = true)
-        assertEquals(WindowState.MAXIMIZED, impl.getWindowState())
-        assertEquals(Size(1920, 1175), impl.getWindowSize())
+        expect(impl.getWindowState()).toEqual(WindowState.MAXIMIZED)
+        expect(impl.getWindowSize()).toEqual(Size(1920, 1175))
 
         // Native fullscreen reports unrestricted display bounds
         impl.notifyHostResizedFromOs(widthPx = 2560, heightPx = 1600, fullscreenNow = true, maximizedNow = false)
-        assertEquals(WindowState.FULLSCREEN, impl.getWindowState())
-        assertTrue(impl.isFullscreen())
-        assertEquals(Size(2560, 1600), impl.getWindowSize())
+        expect(impl.getWindowState()).toEqual(WindowState.FULLSCREEN)
+        expect(impl.isFullscreen()).toBe(true)
+        expect(impl.getWindowSize()).toEqual(Size(2560, 1600))
 
         // Returning to NORMAL restores 16:9 aspect enforcement on subsequent setWindowSize calls
         impl.notifyHostResizedFromOs(widthPx = 1400, heightPx = 900, fullscreenNow = false, maximizedNow = false)
-        assertEquals(WindowState.NORMAL, impl.getWindowState())
-        assertFalse(impl.isFullscreen())
+        expect(impl.getWindowState()).toEqual(WindowState.NORMAL)
+        expect(impl.isFullscreen()).toBe(false)
         impl.setWindowSize(Size(1280, 900))
-        assertEquals(Size(1280, 720), impl.getWindowSize())
+        expect(impl.getWindowSize()).toEqual(Size(1280, 720))
 
         impl.setAspectRatio(null)
-        assertNull(impl.getAspectRatio())
+        expect(impl.getAspectRatio()).toBeNull()
         impl.setWindowSize(Size(1111, 777))
-        assertEquals(Size(1111, 777), impl.getWindowSize())
+        expect(impl.getWindowSize()).toEqual(Size(1111, 777))
+
     }
 
-    @Test
-    fun runtimeDockIconWrapsGenericIconWithWhiteSquircleOnlyWhenAppleIconNotExplicit() {
+
+    it("runtimeDockIconWrapsGenericIconWithWhiteSquircleOnlyWhenAppleIconNotExplicit") {
+
         val size = 64
         val solidBlue = ByteArray(size * size * 4)
         for (i in 0 until size * size) {
@@ -159,21 +160,15 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
 
         // Generic fallback icon -> composed >= 512x512 white squircle tile with transparent corners
         GenericUI.appleIconExplicitlyProvided = false
-        assertFalse(
-            MacosNativeWindowHost.isAlreadyWrappedAppleSquircleIcon(sourceBuffer),
-            "Raw full-bleed blue icon must not be mistaken for a wrapped Apple squircle tile"
-        )
+        expect(MacosNativeWindowHost.isAlreadyWrappedAppleSquircleIcon(sourceBuffer)).toBe(false)
         val composed = MacosNativeWindowHost.composeRuntimeDockIconBuffer(sourceBuffer)
-        assertEquals(512, composed.width)
-        assertEquals(512, composed.height)
-        assertEquals(PixelFormat.RGBA_8888, composed.pixelFormat)
-        assertTrue(
-            MacosNativeWindowHost.isAlreadyWrappedAppleSquircleIcon(composed),
-            "Composed Apple squircle icon must be recognized as already wrapped"
-        )
+        expect(composed.width).toEqual(512)
+        expect(composed.height).toEqual(512)
+        expect(composed.pixelFormat).toEqual(PixelFormat.RGBA_8888)
+        expect(MacosNativeWindowHost.isAlreadyWrappedAppleSquircleIcon(composed)).toBe(true)
 
         val cornerAlpha = composed.bytes[3].toInt() and 0xFF
-        assertEquals(0, cornerAlpha, "Outer squircle corner must remain transparent")
+        expect(cornerAlpha).toEqual(0)
 
         val cx = composed.width / 2
         val cy = composed.height / 2
@@ -181,7 +176,7 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
         val centerR = composed.bytes[centerIdx].toInt() and 0xFF
         val centerB = composed.bytes[centerIdx + 2].toInt() and 0xFF
         val centerA = composed.bytes[centerIdx + 3].toInt() and 0xFF
-        assertTrue(centerA == 255 && centerB > centerR, "Center should preserve scaled blue artwork")
+        expect(centerA == 255 && centerB > centerR).toBe(true)
 
         val borderStartY = (composed.height * 0.11).toInt()
         val borderEndY = (composed.height * 0.18).toInt()
@@ -193,44 +188,48 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
             val a = composed.bytes[idx + 3].toInt() and 0xFF
             r >= 240 && g >= 240 && b >= 240 && a >= 240
         }
-        assertTrue(hasWhiteTileBorder, "Generic fallback icon should sit on Chrome-style white squircle tile")
+        expect(hasWhiteTileBorder).toBe(true)
 
         // Explicit appleIcon -> returned unwrapped with full-bleed blue corner untouched
         GenericUI.appleIconExplicitlyProvided = true
         val explicitUnwrapped = MacosNativeWindowHost.composeRuntimeDockIconBuffer(sourceBuffer)
-        assertEquals(64, explicitUnwrapped.width)
-        assertEquals(64, explicitUnwrapped.height)
-        assertEquals(0xFF, explicitUnwrapped.bytes[3].toInt() and 0xFF)
-        assertEquals(0xFF, explicitUnwrapped.bytes[2].toInt() and 0xFF)
+        expect(explicitUnwrapped.width).toEqual(64)
+        expect(explicitUnwrapped.height).toEqual(64)
+        expect(explicitUnwrapped.bytes[3].toInt() and 0xFF).toEqual(0xFF)
+        expect(explicitUnwrapped.bytes[2].toInt() and 0xFF).toEqual(0xFF)
+
     }
 
-    @Test
-    fun svgFallbackDrawableDecodesAndTilesViaCoreGraphicsRasterizer() {
+
+    it("svgFallbackDrawableDecodesAndTilesViaCoreGraphicsRasterizer") {
+
         val drawable = DrawableResource(
             resId = ResourceID(id = 0x7F010099, type = ResourceType.DRAWABLE, name = "icon", relativePath = "drawable/icon.svg"),
             format = "svg",
             svgSource = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1E88E5"/></svg>"""
         )
         val decoded = MacosNativeWindowHost.decodeDrawableToBuffer(drawable)
-        assertNotNull(decoded)
-        assertTrue(decoded.width >= 64 && decoded.height >= 64)
+        expect(decoded).toBeNotNull(); if (decoded == null) throw AssertionError("Expected decoded to be non-null")
+        expect(decoded.width >= 64 && decoded.height >= 64).toBe(true)
 
         GenericUI.appleIconExplicitlyProvided = false
         val composed = MacosNativeWindowHost.composeRuntimeDockIconBuffer(decoded)
-        assertTrue(composed.width >= 256 && composed.height >= 256)
-        assertEquals(0, composed.bytes[3].toInt() and 0xFF)
+        expect(composed.width >= 256 && composed.height >= 256).toBe(true)
+        expect(composed.bytes[3].toInt() and 0xFF).toEqual(0)
+
     }
 
-    @Test
-    fun svgCompactLeadingDotPathTokensRasterizeWithoutHanging() {
+
+    it("svgCompactLeadingDotPathTokensRasterizeWithoutHanging") {
+
         val drawable = DrawableResource(
             resId = ResourceID(id = 0x7F01009A, type = ResourceType.DRAWABLE, name = "ic_prev_dot", relativePath = "drawable/ic_prev_dot.svg"),
             format = "svg",
             svgSource = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#FFFFFF"><path d="M4 4a.5.5 0 0 1 1 0v3.248l6.267-3.636c.54-.313 1.232.066 1.232.696v7.384c0 .63-.692 1.01-1.232.697L5 8.753V12a.5.5 0 0 1-1 0z"/></svg>"""
         )
         val decoded = MacosNativeWindowHost.decodeDrawableToBuffer(drawable)
-        assertNotNull(decoded, "SVG path containing compact leading-dot decimals must decode promptly")
-        assertTrue(decoded.width >= 16 && decoded.height >= 16)
+        expect(decoded).toBeNotNull(); if (decoded == null) throw AssertionError("Expected decoded to be non-null")
+        expect(decoded.width >= 16 && decoded.height >= 16).toBe(true)
         var nonTransparentPixels = 0
         var i = 3
         while (i < decoded.bytes.size) {
@@ -239,19 +238,41 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
             }
             i += 4
         }
-        assertTrue(nonTransparentPixels > 10, "Rasterized leading-dot SVG path must draw visible pixels")
+        expect(nonTransparentPixels > 10).toBe(true)
+
     }
 
-    @Test
-    fun invalidAspectRatioThrowsIllegalArgument() {
+
+    it("invalidAspectRatioThrowsIllegalArgument") {
+
         val impl = MacosWindowNativeImpl()
-        assertFailsWith<IllegalArgumentException> { impl.setAspectRatio(0.0) }
-        assertFailsWith<IllegalArgumentException> { impl.setAspectRatio(-4.0 / 3.0) }
-        assertFailsWith<IllegalArgumentException> { impl.setAspectRatio(Double.NaN) }
+        var caughtFailure1: Throwable? = null
+        try {
+            impl.setAspectRatio(0.0)
+        } catch (t: Throwable) {
+            caughtFailure1 = t
+        }
+        expect(caughtFailure1 is IllegalArgumentException).toBe(true)
+        var caughtFailure2: Throwable? = null
+        try {
+            impl.setAspectRatio(-4.0 / 3.0)
+        } catch (t: Throwable) {
+            caughtFailure2 = t
+        }
+        expect(caughtFailure2 is IllegalArgumentException).toBe(true)
+        var caughtFailure3: Throwable? = null
+        try {
+            impl.setAspectRatio(Double.NaN)
+        } catch (t: Throwable) {
+            caughtFailure3 = t
+        }
+        expect(caughtFailure3 is IllegalArgumentException).toBe(true)
+
     }
 
-    @Test
-    fun hiddenInitialWindowNeverReceivesVisibleTrueOnNativeAttach() {
+
+    it("hiddenInitialWindowNeverReceivesVisibleTrueOnNativeAttach") {
+
         val baseFactory = MacosNativeFactory()
         val setVisibleCalls = mutableListOf<Boolean>()
         val recordingWindowImpl = object : WindowNativeImpl<DesktopNativeWidget> by (baseFactory.createWindow() as MacosWindowNativeImpl) {
@@ -266,17 +287,19 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
         val window = Window(title = "Hidden Receiver", initialSize = Size(960, 540))
         window.setContent(Container())
         window.hide()
-        assertTrue(setVisibleCalls.isEmpty())
+        expect(setVisibleCalls.isEmpty()).toBe(true)
 
         window.show(factory)
 
-        assertFalse(setVisibleCalls.contains(true), "Starting hidden must never pass visible=true on native attach: $setVisibleCalls")
-        assertFalse(window.isVisible)
+        expect(setVisibleCalls.contains(true)).toBe(false)
+        expect(window.isVisible).toBe(false)
         window.close()
+
     }
 
-    @Test
-    fun applicationExitGuardsAgainstRecursiveWindowCloseAndExitApplication() {
+
+    it("applicationExitGuardsAgainstRecursiveWindowCloseAndExitApplication") {
+
         val baseFactory = MacosNativeFactory()
         var closeCalls = 0
         var exitCalls = 0
@@ -314,15 +337,17 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
         try {
             testApp.run(factory)
             testApp.exit(0)
-            assertEquals(1, closeCalls)
-            assertEquals(1, exitCalls)
+            expect(closeCalls).toEqual(1)
+            expect(exitCalls).toEqual(1)
         } finally {
             Application.current = prevCurrent
         }
+
     }
 
-    @Test
-    fun fullscreenExitRestoresLastWindowedNormalSizeAndAspectClampConverges() {
+
+    it("fullscreenExitRestoresLastWindowedNormalSizeAndAspectClampConverges") {
+
         val baseFactory = MacosNativeFactory()
         val winImpl = MacosWindowNativeImpl()
         val setWindowSizeHistory = mutableListOf<Size>()
@@ -367,25 +392,27 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
 
         setWindowSizeHistory.clear()
         wrappedWinImpl.fireResize(1440, 900, fs = true)
-        assertTrue(window.isFullscreen())
+        expect(window.isFullscreen()).toBe(true)
 
         // Exiting fullscreen restores saved 960x540 normal size even if OS reports 1440x875 first
         wrappedWinImpl.fireResize(1440, 875, fs = false)
-        assertFalse(window.isFullscreen())
-        assertEquals(WindowState.NORMAL, window.getWindowState())
-        assertEquals(Size(960, 540), window.getWindowSize())
+        expect(window.isFullscreen()).toBe(false)
+        expect(window.getWindowState()).toEqual(WindowState.NORMAL)
+        expect(window.getWindowSize()).toEqual(Size(960, 540))
 
         // Simulate OS rejecting an enlarged clamp request by echoing back 1440x875: must converge without looping
         setWindowSizeHistory.clear()
         wrappedWinImpl.simulateRejectOversizedTo = Size(1440, 875)
         wrappedWinImpl.fireResize(1440, 875, fs = false)
-        assertTrue(setWindowSizeHistory.size <= 1, "Aspect clamp must converge in <=1 correction, got $setWindowSizeHistory")
+        expect(setWindowSizeHistory.size <= 1).toBe(true)
 
         window.close()
+
     }
 
-    @Test
-    fun clearWindowContentAspectRatioUsesResizeIncrementsAndPreventsNaNOnFullscreenExit() {
+
+    it("clearWindowContentAspectRatioUsesResizeIncrementsAndPreventsNaNOnFullscreenExit") {
+
         val styleMask = NSWindowStyleMaskTitled or
             NSWindowStyleMaskClosable or
             NSWindowStyleMaskMiniaturizable or
@@ -408,8 +435,8 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
             incW = width
             incH = height
         }
-        assertEquals(1.0, incW, 1e-6)
-        assertEquals(1.0, incH, 1e-6)
+        expect(kotlin.math.abs((incW) - (1.0)) <= (1e-6)).toBe(true)
+        expect(kotlin.math.abs((incH) - (1.0)) <= (1e-6)).toBe(true)
 
         var aspectW = -1.0
         var aspectH = -1.0
@@ -417,13 +444,13 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
             aspectW = width
             aspectH = height
         }
-        assertEquals(0.0, aspectW, 1e-6)
-        assertEquals(0.0, aspectH, 1e-6)
+        expect(kotlin.math.abs((aspectW) - (0.0)) <= (1e-6)).toBe(true)
+        expect(kotlin.math.abs((aspectH) - (0.0)) <= (1e-6)).toBe(true)
 
         val validSizeSel = sel_registerName("_validSize:force:")
         val nsWindowClass = object_getClass(nsWindow)
         val rawImp = class_getMethodImplementation(nsWindowClass, validSizeSel)
-        assertNotNull(rawImp, "Expected -[NSWindow _validSize:force:] IMP")
+        expect(rawImp).toBeNotNull(); if (rawImp == null) throw AssertionError("Expected rawImp to be non-null")
         val validSizeFn = rawImp.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?, CPointer<NSSize>, Boolean) -> Unit>>()
         val winPtr = interpretCPointer<CPointed>(nsWindow.objcPtr())
 
@@ -432,10 +459,10 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
             sizeArg.width = 1280.0
             sizeArg.height = 748.0
             validSizeFn(winPtr, validSizeSel, sizeArg.ptr, false)
-            assertTrue(sizeArg.width.isFinite() && !sizeArg.width.isNaN(), "Expected finite width, got ${sizeArg.width}")
-            assertTrue(sizeArg.height.isFinite() && !sizeArg.height.isNaN(), "Expected finite height, got ${sizeArg.height}")
-            assertEquals(1280.0, sizeArg.width, 1e-6)
-            assertEquals(748.0, sizeArg.height, 1e-6)
+            expect(sizeArg.width.isFinite() && !sizeArg.width.isNaN()).toBe(true)
+            expect(sizeArg.height.isFinite() && !sizeArg.height.isNaN()).toBe(true)
+            expect(kotlin.math.abs((sizeArg.width) - (1280.0)) <= (1e-6)).toBe(true)
+            expect(kotlin.math.abs((sizeArg.height) - (748.0)) <= (1e-6)).toBe(true)
 
             nsWindow.setFrame(NSMakeRect(100.0, 100.0, sizeArg.width, sizeArg.height), display = false)
             var frameW = 0.0
@@ -444,20 +471,22 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
                 frameW = size.width
                 frameH = size.height
             }
-            assertTrue(frameW.isFinite() && frameH.isFinite() && frameW > 0.0 && frameH > 0.0)
+            expect(frameW.isFinite() && frameH.isFinite() && frameW > 0.0 && frameH > 0.0).toBe(true)
 
             // Re-applying 16:9 ratio clamps (1000, 700) to (1000, 562)
             nsWindow.contentAspectRatio = NSMakeSize(16.0 / 9.0, 1.0)
             sizeArg.width = 1000.0
             sizeArg.height = 700.0
             validSizeFn(winPtr, validSizeSel, sizeArg.ptr, false)
-            assertEquals(1000.0, sizeArg.width, 1e-6)
-            assertEquals(562.0, sizeArg.height, 2.0)
+            expect(kotlin.math.abs((sizeArg.width) - (1000.0)) <= (1e-6)).toBe(true)
+            expect(kotlin.math.abs((sizeArg.height) - (562.0)) <= (2.0)).toBe(true)
         }
+
     }
 
-    @Test
-    fun mainWindowDefaultsToTwoThirdsPrimaryMonitorCenteredAndRecoversOffscreenSavedPosition() {
+
+    it("mainWindowDefaultsToTwoThirdsPrimaryMonitorCenteredAndRecoversOffscreenSavedPosition") {
+
         val baseFactory = MacosNativeFactory()
         val prevFactory = GenericUI.activeFactory
         val prevCurrent = Application.current
@@ -482,11 +511,11 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
                 override fun getPreferenceStore(): PreferenceStore = store
             }
             app1.mainWindow.show(factory1080p)
-            assertFalse(app1.mainWindow.isFullscreen())
-            assertEquals(Rect(320, 180, 1280, 720), app1.mainWindow.windowBounds)
+            expect(app1.mainWindow.isFullscreen()).toBe(false)
+            expect(app1.mainWindow.windowBounds).toEqual(Rect(320, 180, 1280, 720))
 
             // User moves off-screen / saves an off-screen position, then restarts -> re-centers cleanly
-            store.putElement(
+            store.putValue(
                 MainWindowSavedState.PREF_KEY,
                 MainWindowSavedState(
                     x = -5000,
@@ -495,7 +524,7 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
                     height = 540,
                     fullscreen = false,
                     windowState = WindowState.NORMAL
-                ).toPreferenceElement()
+                ).toBinaryValue()
             )
             store.flush()
             app1.dispose()
@@ -508,8 +537,8 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
                 override fun getPreferenceStore(): PreferenceStore = store
             }
             app2.mainWindow.show(factory1080p)
-            assertFalse(app2.mainWindow.isFullscreen())
-            assertEquals(Rect(480, 270, 960, 540), app2.mainWindow.windowBounds)
+            expect(app2.mainWindow.isFullscreen()).toBe(false)
+            expect(app2.mainWindow.windowBounds).toEqual(Rect(480, 270, 960, 540))
             app2.dispose()
 
             // Aspect ratio 16:9 with 1920x1200 primary monitor clamps 2/3 (1280x800) to 1280x720 centered
@@ -533,7 +562,7 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
                 override fun getPreferenceStore(): PreferenceStore = store2
             }
             app3.mainWindow.show(factory1200p)
-            assertEquals(Rect(320, 240, 1280, 720), app3.mainWindow.windowBounds)
+            expect(app3.mainWindow.windowBounds).toEqual(Rect(320, 240, 1280, 720))
             app3.dispose()
 
             // Backend reporting supportsWindowStatePersistence=false ignores saved state & monitor bounds
@@ -549,16 +578,18 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
                 override fun getPreferenceStore(): PreferenceStore = store
             }
             app4.mainWindow.show(nonWindowedFactory)
-            assertEquals(Size(1280, 800), app4.mainWindow.getWindowSize())
+            expect(app4.mainWindow.getWindowSize()).toEqual(Size(1280, 800))
             app4.dispose()
         } finally {
             Application.current = prevCurrent
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun macosWindowPositionAndRapidFullscreenHideShowPreserveState() {
+
+    it("macosWindowPositionAndRapidFullscreenHideShowPreserveState") {
+
         val baseFactory = MacosNativeFactory()
         val prevFactory = GenericUI.activeFactory
         val prevCurrent = Application.current
@@ -586,44 +617,45 @@ class MacosWindowAspectRatioAlwaysOnTopAndDockIconTest {
 
             // Hidden before first cast -> not fullscreen yet
             app.mainWindow.show(factory)
-            assertFalse(app.mainWindow.isVisible)
-            assertFalse(app.mainWindow.isFullscreen())
+            expect(app.mainWindow.isVisible).toBe(false)
+            expect(app.mainWindow.isFullscreen()).toBe(false)
 
             // Cast 1 shows window -> enters default fullscreen
             app.mainWindow.show()
-            assertTrue(app.mainWindow.isVisible)
-            assertTrue(app.mainWindow.isFullscreen())
+            expect(app.mainWindow.isVisible).toBe(true)
+            expect(app.mainWindow.isFullscreen()).toBe(true)
 
             // Rapid hide (simulating OS tearing down fullscreen while hidden) + Cast 2 show
             app.mainWindow.hide()
-            assertFalse(app.mainWindow.isVisible)
+            expect(app.mainWindow.isVisible).toBe(false)
             val impl = app.mainWindow.nativeImpl as MacosWindowNativeImpl
             impl.notifyHostResizedFromOs(widthPx = 1280, heightPx = 720, fullscreenNow = false, maximizedNow = false)
-            assertTrue(app.mainWindow.isFullscreen(), "Hidden window teardown must not wipe Window.fullscreenState")
+            expect(app.mainWindow.isFullscreen()).toBe(true)
 
             app.mainWindow.setAspectRatio(16, 9)
             app.mainWindow.show()
-            assertTrue(app.mainWindow.isVisible)
-            assertTrue(app.mainWindow.isFullscreen())
+            expect(app.mainWindow.isVisible).toBe(true)
+            expect(app.mainWindow.isFullscreen()).toBe(true)
 
             // Exit fullscreen -> move & resize -> persist across hide/show and native move notification
             app.mainWindow.setFullscreen(false)
-            assertFalse(app.mainWindow.isFullscreen())
+            expect(app.mainWindow.isFullscreen()).toBe(false)
             impl.notifyHostMovedFromOs(160, 120)
             app.mainWindow.setWindowSize(Size(1024, 576))
             app.mainWindow.hide()
             app.mainWindow.show()
 
-            assertFalse(app.mainWindow.isFullscreen())
-            assertEquals(Rect(160, 120, 1024, 576), app.mainWindow.windowBounds)
-            val saved = MainWindowSavedState.fromPreferenceElement(store.getElement(MainWindowSavedState.PREF_KEY))
-            assertNotNull(saved)
-            assertFalse(saved.fullscreen)
-            assertEquals(Rect(160, 120, 1024, 576), saved.toBounds())
+            expect(app.mainWindow.isFullscreen()).toBe(false)
+            expect(app.mainWindow.windowBounds).toEqual(Rect(160, 120, 1024, 576))
+            val saved = MainWindowSavedState.fromBinaryValue(store.getValue(MainWindowSavedState.PREF_KEY))
+            expect(saved).toBeNotNull(); if (saved == null) throw AssertionError("Expected saved to be non-null")
+            expect(saved.fullscreen).toBe(false)
+            expect(saved.toBounds()).toEqual(Rect(160, 120, 1024, 576))
             app.dispose()
         } finally {
             Application.current = prevCurrent
             GenericUI.activeFactory = prevFactory
         }
+
     }
 }

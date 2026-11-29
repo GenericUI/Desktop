@@ -51,6 +51,7 @@ class SwingTreeViewImpl private constructor(
 
     override val nativeWidget: JScrollPane get() = super.nativeWidget as JScrollPane
 
+    private val treeLock = Any()
     private var roots: List<TreeNode<*>> = emptyList()
     private val nodeMap = linkedMapOf<String, DefaultMutableTreeNode>()
     private var selectedId: String? = null
@@ -157,38 +158,53 @@ class SwingTreeViewImpl private constructor(
     }
 
     override fun setRootNodes(roots: List<TreeNode<*>>) {
-        this.roots = roots.toList()
-        nodeMap.clear()
-        hiddenRoot.removeAllChildren()
-        val pathsToExpand = mutableListOf<TreePath>()
-        for (root in this.roots) {
-            val childNode = buildSwingTreeNode(root)
-            hiddenRoot.add(childNode)
-            collectExpandedPaths(childNode, pathsToExpand)
-        }
-        treeModel.reload(hiddenRoot)
-        for (path in pathsToExpand) {
-            tree.expandPath(path)
-        }
-        selectedId?.let { id ->
-            nodeMap[id]?.let { target ->
-                tree.selectionPath = TreePath(target.path)
+        synchronized(treeLock) {
+            this.roots = roots.toList()
+            nodeMap.clear()
+            hiddenRoot.removeAllChildren()
+            val pathsToExpand = mutableListOf<TreePath>()
+            for (root in this.roots) {
+                val childNode = buildSwingTreeNode(root)
+                hiddenRoot.add(childNode)
+                collectExpandedPaths(childNode, pathsToExpand)
+            }
+            treeModel.reload(hiddenRoot)
+            for (path in pathsToExpand) {
+                if (path.pathCount > 1) {
+                    tree.expandPath(path)
+                }
+            }
+            selectedId?.let { id ->
+                nodeMap[id]?.let { target ->
+                    val targetPath = target.path
+                    if (targetPath.size > 1 && targetPath[0] === hiddenRoot) {
+                        tree.selectionPath = TreePath(targetPath)
+                    }
+                }
             }
         }
     }
 
     override fun setSelectedNodeId(nodeId: String?) {
-        selectedId = nodeId
-        if (nodeId == null) {
-            tree.clearSelection()
-            return
+        val modelNode: TreeNode<*>? = synchronized(treeLock) {
+            selectedId = nodeId
+            if (nodeId == null) {
+                tree.clearSelection()
+                return@synchronized null
+            }
+            val target = nodeMap[nodeId] ?: return@synchronized null
+            val pathNodes = target.path
+            if (pathNodes.size <= 1 || pathNodes[0] !== hiddenRoot) {
+                return@synchronized null
+            }
+            val path = TreePath(pathNodes)
+            tree.selectionPath = path
+            tree.scrollPathToVisible(path)
+            target.userObject as? TreeNode<*>
         }
-        val target = nodeMap[nodeId] ?: return
-        val path = TreePath(target.path)
-        tree.selectionPath = path
-        tree.scrollPathToVisible(path)
-        val modelNode = target.userObject as? TreeNode<*> ?: return
-        onSelectListener?.invoke(modelNode)
+        if (modelNode != null) {
+            onSelectListener?.invoke(modelNode)
+        }
     }
 
     override fun setOnNodeSelected(listener: ((TreeNode<*>) -> Unit)?) {

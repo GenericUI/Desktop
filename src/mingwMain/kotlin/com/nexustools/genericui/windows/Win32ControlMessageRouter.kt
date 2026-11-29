@@ -26,8 +26,10 @@ import com.nexustools.genericui.enums.css.CssFontStyle
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssCustomCursor
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.windows.impl.WindowsButtonNativeImpl
+import com.nexustools.genericui.windows.impl.WindowsContainerNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsLazyListNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsScrollViewNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsStyledTextInputNativeImpl
@@ -967,8 +969,8 @@ object Win32ControlMessageRouter {
                 handle.lastAppliedW = w
                 handle.lastAppliedH = h
                 if (recursive && impl is DesktopBaseContainerNativeImpl<*>) {
-                    val subOffsetX = if (impl is WindowsScrollViewNativeImpl) -impl.currentScrollX() else 0
-                    val subOffsetY = if (impl is WindowsScrollViewNativeImpl) -impl.currentScrollY() else 0
+                    val subOffsetX = -impl.getScrollX()
+                    val subOffsetY = -impl.getScrollY()
                     layoutChildrenBatch(
                         hwnd,
                         impl.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
@@ -1128,8 +1130,8 @@ object Win32ControlMessageRouter {
                 continue
             }
             if (item.impl is DesktopBaseContainerNativeImpl<*>) {
-                val subOffsetX = if (item.impl is WindowsScrollViewNativeImpl) -item.impl.currentScrollX() else 0
-                val subOffsetY = if (item.impl is WindowsScrollViewNativeImpl) -item.impl.currentScrollY() else 0
+                val subOffsetX = -item.impl.getScrollX()
+                val subOffsetY = -item.impl.getScrollY()
                 layoutChildrenBatch(
                     item.hwnd,
                     item.impl.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
@@ -1147,9 +1149,9 @@ object Win32ControlMessageRouter {
     fun applyBounds(handle: Win32HwndHandle, rect: Rect) {
         val hwnd = handle.hwnd ?: return
         if (IsWindow(hwnd) == 0) return
-        val parentOwner = handle.parentHwnd?.let { entriesByHwnd[it.toLong()]?.ownerImpl }
-        val scrollOffsetX = if (parentOwner is WindowsScrollViewNativeImpl) parentOwner.currentScrollX() else 0
-        val scrollOffsetY = if (parentOwner is WindowsScrollViewNativeImpl) parentOwner.currentScrollY() else 0
+        val parentOwner = handle.parentHwnd?.let { entriesByHwnd[it.toLong()]?.ownerImpl } as? DesktopBaseContainerNativeImpl<*>
+        val scrollOffsetX = parentOwner?.getScrollX() ?: 0
+        val scrollOffsetY = parentOwner?.getScrollY() ?: 0
         val x = rect.x - scrollOffsetX
         val y = rect.y - scrollOffsetY
         val w = rect.width.coerceAtLeast(0)
@@ -1294,16 +1296,19 @@ object Win32ControlMessageRouter {
         val styledSpec = impl.nativeWidget.attributes["styledVisuals"] as? StyledVisualSpec
         val textImpl = impl as? DesktopTextNativeImpl<*>
         val snapshot = impl.getStyleSnapshot()
+        val fontCtx = CssResolveContext(
+            densityScale = Win32OverflowScrollController.resolveDensityScale(impl.nativeWidget.let { (it as? Win32HwndHandle)?.hwnd })
+        )
         val fontSize = (
             styledSpec?.fontSizePx
-                ?: compStyle?.fontSize?.resolvePx()
-                ?: effectiveStyle?.fontSizePx
+                ?: compStyle?.fontSize?.resolvePx(fontCtx)
+                ?: effectiveStyle?.fontSize?.resolvePx(fontCtx)
                 ?: textImpl?.defaultSemanticFontSizePx()
                 ?: 13f
             ).roundToInt().coerceIn(9, 96)
         val fontFamily = styledSpec?.fontFamily?.takeIf { it.isNotBlank() }
             ?: compStyle?.fontFamily?.resolvedPrimaryName()?.takeIf { it.isNotBlank() }
-            ?: effectiveStyle?.fontFamily?.takeIf { it.isNotBlank() }
+            ?: effectiveStyle?.fontFamily?.resolvedPrimaryName()?.takeIf { it.isNotBlank() }
             ?: "Segoe UI"
         val weight = styledSpec?.fontWeightNumeric
             ?: compStyle?.fontWeightNumeric
@@ -1598,24 +1603,25 @@ object Win32ControlMessageRouter {
         lParam: LPARAM
     ): LRESULT? {
         val msgInt = msg.toInt()
-        if (msgInt == WM_MOUSEWHEEL) {
+        val isWheelMsg = msgInt == WM_MOUSEWHEEL || msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG
+        if (isWheelMsg) {
             wheelConsumedByChild = false
         }
         val captured = GetCapture()
         if (captured != null && captured != rootHwnd && IsWindow(captured) != 0) {
-            val forwardedLParam = if (msgInt == WM_MOUSEWHEEL) {
+            val forwardedLParam = if (isWheelMsg) {
                 lParam
             } else {
                 translateClientLParam(rootHwnd, captured, lParam)
             }
             val res = dispatchForwardedMouseMessage(rootHwnd, captured, msg, wParam, forwardedLParam)
-            if (msgInt == WM_MOUSEWHEEL && !wheelConsumedByChild) return null
+            if (isWheelMsg && !wheelConsumedByChild) return null
             return res
         }
 
         val clientPtX: Int
         val clientPtY: Int
-        if (msgInt == WM_MOUSEWHEEL) {
+        if (isWheelMsg) {
             val screenX = (lParam and 0xFFFFL).toShort().toInt()
             val screenY = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
             memScoped {
@@ -1634,13 +1640,13 @@ object Win32ControlMessageRouter {
         val targetChild = findDeepestHitChildHwnd(rootHwnd, clientPtX, clientPtY)
         if (targetChild == null || targetChild == rootHwnd) return null
 
-        val forwardedLParam = if (msgInt == WM_MOUSEWHEEL) {
+        val forwardedLParam = if (isWheelMsg) {
             lParam
         } else {
             translateClientLParam(rootHwnd, targetChild, lParam)
         }
         val res = dispatchForwardedMouseMessage(rootHwnd, targetChild, msg, wParam, forwardedLParam)
-        if (msgInt == WM_MOUSEWHEEL && !wheelConsumedByChild) return null
+        if (isWheelMsg && !wheelConsumedByChild) return null
         return res
     }
 
@@ -1657,7 +1663,10 @@ object Win32ControlMessageRouter {
         while (cur != null && hops < 24) {
             val h = cur as? Win32HwndHandle ?: break
             val owner = h.ownerImpl
-            if (owner is WindowsScrollViewNativeImpl || owner is WindowsLazyListNativeImpl) {
+            if (owner is WindowsScrollViewNativeImpl ||
+                owner is WindowsLazyListNativeImpl ||
+                (owner is WindowsContainerNativeImpl && owner.overflowController.clipsOverflow())
+            ) {
                 val svW = h.lastAppliedW.takeIf { it > 0 } ?: h.bounds.width
                 val svH = h.lastAppliedH.takeIf { it > 0 } ?: h.bounds.height
                 if (svW > 0 && svH > 0) {
@@ -1955,7 +1964,8 @@ object Win32ControlMessageRouter {
         }
 
         entry?.customMessageCallback?.invoke(hwnd, msg, wParam, lParam)?.let { res ->
-            if (msg.toInt() == WM_MOUSEWHEEL) {
+            val m = msg.toInt()
+            if (m == WM_MOUSEWHEEL || m == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG) {
                 wheelConsumedByChild = true
             }
             return res
@@ -2543,7 +2553,7 @@ object Win32ControlMessageRouter {
                 return if (isCustomClass) 0L else null
             }
 
-            WM_MOUSEWHEEL -> {
+            WM_MOUSEWHEEL, Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG -> {
                 val delta = ((wParam.toLong() ushr 16).toShort().toInt()) / 120f
                 val screenX = (lParam and 0xFFFFL).toShort().toInt()
                 val screenY = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
@@ -2555,11 +2565,12 @@ object Win32ControlMessageRouter {
                     pt.x to pt.y
                 }
                 val keys = (wParam and 0xFFFFuL).toInt()
+                val isHorz = msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG
                 val ev = WheelEvent(
                     x = clientPt.first.toFloat(),
                     y = clientPt.second.toFloat(),
-                    deltaX = 0f,
-                    deltaY = -delta * 48f,
+                    deltaX = if (isHorz) delta * 48f else 0f,
+                    deltaY = if (isHorz) 0f else -delta * 48f,
                     shiftKey = (keys and MK_SHIFT) != 0,
                     ctrlKey = (keys and MK_CONTROL) != 0
                 )
@@ -2583,7 +2594,7 @@ object Win32ControlMessageRouter {
         val cssStr = when (locked) {
             is CssCustomCursor -> locked.fallback.cssValue
             is CssCursor -> locked.cssValue
-            else -> locked.toCssString()
+            else -> "auto"
         }
         return applyResolvedWin32Cursor(custom, cssStr, forceSet = forceSet)
     }

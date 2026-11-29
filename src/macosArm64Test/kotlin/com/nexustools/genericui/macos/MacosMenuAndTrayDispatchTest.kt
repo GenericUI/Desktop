@@ -18,16 +18,15 @@ import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import platform.AppKit.NSMenuItem
 import platform.darwin.NSObject
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MacosMenuAndTrayDispatchTest {
+@JestSuite
+val macosMenuAndTrayDispatchSuite: JestSuiteNode = jestSuite("MacosMenuAndTrayDispatchTest") {
 
-    @Test
-    fun menuActionTargetDispatchesByMonotonicTagAndSurvivesMainMenuRebuild() {
+    it("menuActionTargetDispatchesByMonotonicTagAndSurvivesMainMenuRebuild") {
+
         val prevFactory = GenericUI.activeFactory
         val factory = MacosNativeFactory()
         GenericUI.activeFactory = factory
@@ -64,12 +63,12 @@ class MacosMenuAndTrayDispatchTest {
             tray.contextMenu = contextMenu
 
             val contextMenuImpl = contextMenu.nativeImpl as? ContextMenuNativeImpl<*>
-            assertNotNull(contextMenuImpl)
+            expect(contextMenuImpl).toBeNotNull(); if (contextMenuImpl == null) throw AssertionError("Expected contextMenuImpl to be non-null")
 
             val trayTarget = MacosMenuActionTarget()
             val nsMenu = MacosMenuBarBridge.buildContextMenu(contextMenuImpl, trayTarget)
-            assertNotNull(nsMenu)
-            assertEquals(4, nsMenu.numberOfItems.toInt())
+            expect(nsMenu).toBeNotNull(); if (nsMenu == null) throw AssertionError("Expected nsMenu to be non-null")
+            expect(nsMenu.numberOfItems.toInt()).toEqual(4)
 
             val nsOpen = nsMenu.itemAtIndex(0)!!
             val nsSep = nsMenu.itemAtIndex(1)!!
@@ -77,10 +76,10 @@ class MacosMenuAndTrayDispatchTest {
             val nsSubContainer = nsMenu.itemAtIndex(3)!!
             val nsMute = nsSubContainer.submenu!!.itemAtIndex(0)!!
 
-            assertTrue(nsSep.separatorItem)
-            assertTrue(nsOpen.tag > 0L)
-            assertTrue(nsSettings.tag > nsOpen.tag)
-            assertTrue(nsMute.tag > nsSettings.tag)
+            expect(nsSep.separatorItem).toBe(true)
+            expect(nsOpen.tag > 0L).toBe(true)
+            expect(nsSettings.tag > nsOpen.tag).toBe(true)
+            expect(nsMute.tag > nsSettings.tag).toBe(true)
 
             // Rebuilding NSApplication.mainMenu uses mainMenuTarget and must not clear trayTarget.
             val menuBar = MenuBar()
@@ -99,51 +98,53 @@ class MacosMenuAndTrayDispatchTest {
                 menuBar.nativeImpl as? MenuBarNativeImpl<*>
             )
             MacosMenuBarBridge.installMainMenu("GenericUITestUpdated", null)
-            assertEquals(0, fileExitClicks)
+            expect(fileExitClicks).toEqual(0)
 
             // Invoke via NSObject? signature matching AppKit selector dispatch.
             trayTarget.onMenuItemTriggered(nsOpen as NSObject)
             trayTarget.onMenuItemTriggered(nsSettings as NSObject)
             trayTarget.onMenuItemTriggered(nsMute as NSObject)
 
-            assertEquals(1, openClicks)
-            assertEquals(1, settingsClicks)
-            assertEquals(1, toggleCalls)
-            assertTrue(toggleCheckedState)
+            expect(openClicks).toEqual(1)
+            expect(settingsClicks).toEqual(1)
+            expect(toggleCalls).toEqual(1)
+            expect(toggleCheckedState).toBe(true)
 
             // Rebuilding tray menu assigns higher monotonic tags without colliding with earlier ones.
             val prevOpenTag = nsOpen.tag
             val rebuiltMenu = MacosMenuBarBridge.buildContextMenu(contextMenuImpl, trayTarget)!!
             val rebuiltOpen = rebuiltMenu.itemAtIndex(0)!!
-            assertTrue(rebuiltOpen.tag > nsMute.tag)
+            expect(rebuiltOpen.tag > nsMute.tag).toBe(true)
 
             // Stale item with old tag must not trigger rebuilt callback.
             val staleItem = NSMenuItem(title = "Stale", action = null, keyEquivalent = "").apply {
                 setTag(prevOpenTag)
             }
             trayTarget.onMenuItemTriggered(staleItem as NSObject)
-            assertEquals(1, openClicks)
+            expect(openClicks).toEqual(1)
 
             trayTarget.onMenuItemTriggered(rebuiltOpen as NSObject)
-            assertEquals(2, openClicks)
+            expect(openClicks).toEqual(2)
         } finally {
             tray.dispose()
             window.dispose()
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun systemTrayPreservesStatusItemMenuAcrossIconTooltipAndBadgeUpdates() {
+
+    it("systemTrayPreservesStatusItemMenuAcrossIconTooltipAndBadgeUpdates") {
+
         val prevFactory = GenericUI.activeFactory
         val prevInteractive = MacosApplicationNativeImpl.interactiveMacosGuiEnabled
         val factory = MacosNativeFactory()
         GenericUI.activeFactory = factory
         val tray = SystemTrayIcon(tooltip = "Player Tray")
         try {
-            assertTrue(MacosSystemTrayNativeImpl.hasActiveTrayIconsInProcess())
+            expect(MacosSystemTrayNativeImpl.hasActiveTrayIconsInProcess()).toBe(true)
             val trayImpl = MacosSystemTrayNativeImpl.activeTraysSnapshotForTesting().lastOrNull()
-            assertNotNull(trayImpl)
+            expect(trayImpl).toBeNotNull(); if (trayImpl == null) throw AssertionError("Expected trayImpl to be non-null")
 
             var actionCount = 0
             val contextMenu = ContextMenu()
@@ -157,41 +158,42 @@ class MacosMenuAndTrayDispatchTest {
             trayImpl.syncNativeStatusItem(forceRebuildMenu = false)
 
             val statusItem = trayImpl.currentStatusItemForTesting
-            assertNotNull(statusItem)
+            expect(statusItem).toBeNotNull(); if (statusItem == null) throw AssertionError("Expected statusItem to be non-null")
             val initialMenu = statusItem.menu
-            assertNotNull(initialMenu)
-            assertEquals(trayImpl.currentAttachedMenuForTesting, initialMenu)
-            assertEquals(1, trayImpl.menuRebuildCountForTesting)
+            expect(initialMenu).toBeNotNull(); if (initialMenu == null) throw AssertionError("Expected initialMenu to be non-null")
+            expect(initialMenu).toEqual(trayImpl.currentAttachedMenuForTesting)
+            expect(trayImpl.menuRebuildCountForTesting).toEqual(1)
 
             // Updating tooltip, icon, and badge text must update NSStatusBarButton in place
             // without clearing or replacing statusItem.menu or tray actions.
             trayImpl.setTooltip("Downloading Episode (42%)")
             trayImpl.syncNativeStatusItem(forceRebuildMenu = false)
-            assertEquals(initialMenu, statusItem.menu, "setTooltip must preserve NSStatusItem.menu")
-            assertEquals(1, trayImpl.menuRebuildCountForTesting, "setTooltip must not rebuild NSMenu")
-            assertEquals("Downloading Episode (42%)", statusItem.button?.toolTip)
+            expect(statusItem.menu).toEqual(initialMenu)
+            expect(trayImpl.menuRebuildCountForTesting).toEqual(1)
+            expect(statusItem.button?.toolTip).toEqual("Downloading Episode (42%)")
 
             trayImpl.setIcon("custom_tray_icon.png")
             trayImpl.syncNativeStatusItem(forceRebuildMenu = false)
-            assertEquals(initialMenu, statusItem.menu, "setIcon must preserve NSStatusItem.menu")
-            assertEquals(1, trayImpl.menuRebuildCountForTesting, "setIcon must not rebuild NSMenu")
+            expect(statusItem.menu).toEqual(initialMenu)
+            expect(trayImpl.menuRebuildCountForTesting).toEqual(1)
 
             trayImpl.setBadgeText("3")
             trayImpl.syncNativeStatusItem(forceRebuildMenu = false)
-            assertEquals(initialMenu, statusItem.menu, "setBadgeText must preserve NSStatusItem.menu")
-            assertEquals(1, trayImpl.menuRebuildCountForTesting, "setBadgeText must not rebuild NSMenu")
-            assertTrue(statusItem.button?.title?.contains("3") == true)
+            expect(statusItem.menu).toEqual(initialMenu)
+            expect(trayImpl.menuRebuildCountForTesting).toEqual(1)
+            expect(statusItem.button?.title?.contains("3") == true).toBe(true)
 
             val firstMenuItem = initialMenu.itemAtIndex(0)!!
             trayImpl.menuActionTargetForTesting.onMenuItemTriggered(firstMenuItem as NSObject)
-            assertEquals(1, actionCount)
+            expect(actionCount).toEqual(1)
 
             tray.dispose()
-            assertFalse(MacosSystemTrayNativeImpl.hasActiveTrayIconsInProcess())
+            expect(MacosSystemTrayNativeImpl.hasActiveTrayIconsInProcess()).toBe(false)
         } finally {
             tray.dispose()
             MacosApplicationNativeImpl.interactiveMacosGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 }

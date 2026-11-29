@@ -102,10 +102,10 @@ open class KdeBottomNavigationBarNativeImpl(
                 w = (tabW - 8.0).coerceAtLeast(4.0),
                 h = (h - 10).coerceAtLeast(10).toDouble(),
                 color = textColor,
-                fontSizePx = computed?.fontSizePx ?: 12f,
+                fontSizePx = computed?.fontSize?.resolvePx() ?: 12f,
                 fontWeight = if (selected) 700 else 400,
                 italic = false,
-                fontFamily = computed?.fontFamily,
+                fontFamily = computed?.fontFamily?.resolvedPrimaryName(),
                 alignmentFlags = KdeDynamicBindings.ALIGN_HCENTER or KdeDynamicBindings.ALIGN_VCENTER
             )
         }

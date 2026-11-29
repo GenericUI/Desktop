@@ -380,11 +380,11 @@ class MacosButtonNativeImpl(
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
         if (property.equals("opacity", ignoreCase = true)) {
-            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
-            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
+            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
+            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
-            setOpacity(targetAlpha)
+            setOpacityInternal(targetAlpha)
             if (spec.durationMs <= 0f) {
                 onComplete()
             }

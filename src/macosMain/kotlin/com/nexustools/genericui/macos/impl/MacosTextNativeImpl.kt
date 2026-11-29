@@ -391,7 +391,7 @@ class MacosTextNativeImpl(
     private fun typographyEquals(a: ComputedStyle?, b: ComputedStyle?): Boolean {
         if (a === b) return true
         if (a == null || b == null) return false
-        return a.fontSizePx == b.fontSizePx &&
+        return a.fontSize == b.fontSize &&
             a.fontWeightNumeric == b.fontWeightNumeric &&
             a.fontFamily == b.fontFamily &&
             a.fontStyle == b.fontStyle &&

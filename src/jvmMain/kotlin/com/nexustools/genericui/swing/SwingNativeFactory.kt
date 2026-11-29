@@ -4,8 +4,12 @@ import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
 import com.nexustools.genericui.geometry.Rect
+import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.window.MainWindowSavedState
 import com.nexustools.genericui.window.TitleCapabilities
+import com.nexustools.knode.desktop.jvm.JvmDesktopRuntime
+import com.nexustools.knode.jvm.KNodeJvmRuntime
+import com.nexustools.knode.loop.KNodeEventLoop
 import java.awt.GraphicsEnvironment
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
@@ -25,7 +29,6 @@ import com.nexustools.genericui.nativeimpl.form.RangeSliderNativeImpl
 import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 import com.nexustools.genericui.nativeimpl.form.StyledTextInputNativeImpl
 import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileSystemNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
@@ -36,10 +39,6 @@ import com.nexustools.genericui.nativeimpl.lazy.TreeViewNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.NavbarNativeImpl
 import com.nexustools.genericui.nativeimpl.surface.StyledComponentNativeImpl
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
-import com.nexustools.genericui.nativeimpl.net.TcpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.UdpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.WebSocketNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
@@ -66,14 +65,17 @@ class SwingNativeFactory : NativeFactory {
         get() = SwingSystemTrayImpl.checkSystemTraySupported()
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
-    override fun supportsTcp(): Boolean = true
-    override fun supportsUdp(): Boolean = true
-
     override val supportsWindowStatePersistence: Boolean = true
+
+    override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
+        KNodeJvmRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
+        JvmDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+    }
 
     override fun getPrimaryMonitorBounds(): Rect? {
         if (GraphicsEnvironment.isHeadless()) return null
-        return runCatching {
+        return try {
             val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
             val bounds = ge.defaultScreenDevice.defaultConfiguration.bounds
             if (bounds.width > 0 && bounds.height > 0) {
@@ -81,24 +83,28 @@ class SwingNativeFactory : NativeFactory {
             } else {
                 null
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun isWindowRectOnScreen(rect: Rect): Boolean {
         if (GraphicsEnvironment.isHeadless()) return true
-        return runCatching {
+        return try {
             val devices = GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices
-            if (devices.isEmpty()) return@runCatching true
+            if (devices.isEmpty()) return true
             for (dev in devices) {
                 val b = dev.defaultConfiguration.bounds
                 if (b.width > 0 && b.height > 0 &&
                     MainWindowSavedState.intersectsVisibleArea(rect, Rect(b.x, b.y, b.width, b.height))
                 ) {
-                    return@runCatching true
+                    return true
                 }
             }
             false
-        }.getOrDefault(true)
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     init {
@@ -183,7 +189,6 @@ class SwingNativeFactory : NativeFactory {
         SwingUserDirectoryNativeImpl(appName = appName, subdirectory = subdirectory, isCache = false)
     override fun createCacheDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl =
         SwingUserDirectoryNativeImpl(appName = appName, subdirectory = subdirectory, isCache = true)
-    override fun createFileSystem(): FileSystemNativeImpl = SwingFileSystemNativeImpl()
     override fun createDatabase(
         databaseName: String,
         filePath: String?,
@@ -195,10 +200,4 @@ class SwingNativeFactory : NativeFactory {
     )
     override fun createResourceResolver(): com.nexustools.genericui.resources.ResourceResolverNativeImpl =
         SwingResourceResolverImpl()
-
-    // Async Networking (TCP, UDP, HTTP/HTTPS, WebSocket)
-    override fun createTcpSocket(): TcpSocketNativeImpl = SwingTcpSocketNativeImpl()
-    override fun createUdpSocket(): UdpSocketNativeImpl = SwingUdpSocketNativeImpl()
-    override fun createHttpClient(): HttpClientNativeImpl = SwingHttpClientNativeImpl()
-    override fun createWebSocket(): WebSocketNativeImpl = SwingWebSocketNativeImpl()
 }

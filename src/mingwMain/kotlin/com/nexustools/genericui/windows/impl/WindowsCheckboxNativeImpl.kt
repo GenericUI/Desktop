@@ -130,7 +130,7 @@ class WindowsCheckboxNativeImpl(
         val trackX = 0
         val trackY = ((height - trackH) / 2).coerceAtLeast(0)
         val accent = getEffectiveAccentColor(isDark)
-            ?: BootstrapColorPalette.resolveTintOrNull(getType(), isDark)
+            ?: BootstrapColorPalette.resolveTintOrNull(getComponentBootstrap()?.type, isDark)
             ?: RgbaColor(13, 110, 253)
         val trackCol = if (checkedState) accent else if (isDark) RgbaColor(72, 76, 86) else RgbaColor(175, 180, 190)
 

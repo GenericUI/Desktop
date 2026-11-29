@@ -128,8 +128,8 @@ open class DesktopDialogWindowNativeImpl<out W : DesktopNativeWidget>(
         notifyTreeInvalidated()
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
+    override fun setPreferredSizeInternal(size: Size?) {
+        super.setPreferredSizeInternal(size)
         if (size == null) {
             hasExplicitBounds = false
             nativeWidget.attributes["hasExplicitBounds"] = false

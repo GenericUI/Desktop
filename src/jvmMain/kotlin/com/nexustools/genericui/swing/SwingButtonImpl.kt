@@ -3,7 +3,6 @@ package com.nexustools.genericui.swing
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.style.color.BootstrapColorPalette
-import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.image.BufferedImage
@@ -71,11 +70,11 @@ open class SwingButtonImpl(
             nativeWidget.putClientProperty("backdrop-filter", null)
             nativeWidget.putClientProperty("-webkit-backdrop-filter", null)
             nativeWidget.putClientProperty("backgroundGradient", null)
-            val bType = getType() ?: BootstrapType.NONE
+            val bType = getBootstrapTypeInternal() ?: BootstrapType.NONE
             nativeWidget.isContentAreaFilled = true
             nativeWidget.isBorderPainted = true
             nativeWidget.putClientProperty("bootstrapType", bType)
-            nativeWidget.putClientProperty("bootstrapOutline", isOutline())
+            nativeWidget.putClientProperty("bootstrapOutline", isBootstrapOutlineInternal())
             nativeWidget.putClientProperty("activeThemeConfig", BootstrapColorPalette.activeThemeConfig)
             nativeWidget.repaint()
         }
@@ -83,7 +82,7 @@ open class SwingButtonImpl(
 
     /**
      * Renders the empty-text tinted offscreen [BufferedImage] sprite for this button when
-     * [getType] is non-`NONE`, or the unmodified native `JButton` surface when `NONE`.
+     * [getBootstrapTypeInternal] is non-`NONE`, or the unmodified native `JButton` surface when `NONE`.
      */
     fun renderOffscreenButtonSprite(
         width: Int = nativeWidget.width.takeIf { it > 0 } ?: 120,
@@ -93,23 +92,11 @@ open class SwingButtonImpl(
         button = nativeWidget,
         width = width,
         height = height,
-        type = getType() ?: BootstrapType.NONE,
-        outline = isOutline(),
+        type = getBootstrapTypeInternal() ?: BootstrapType.NONE,
+        outline = isBootstrapOutlineInternal(),
         allowTinted = this !is SwingStyledButtonImpl,
         includeTextOverlay = includeTextOverlay
     )
-
-    override fun setBackgroundGradient(gradient: Gradient?) {
-        if (this is SwingStyledButtonImpl) {
-            super<SwingBaseNativeImpl>.setBackgroundGradient(gradient)
-        } else {
-            super<SwingBaseNativeImpl>.setBackgroundGradient(null)
-            nativeWidget.putClientProperty("backgroundGradient", null)
-        }
-    }
-
-    override fun getBackgroundGradient(): Gradient? =
-        if (this is SwingStyledButtonImpl) super<SwingBaseNativeImpl>.getBackgroundGradient() else null
 
     override fun setText(text: String) {
         nativeWidget.text = text

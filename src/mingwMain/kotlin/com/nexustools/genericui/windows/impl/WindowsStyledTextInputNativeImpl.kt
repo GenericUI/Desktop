@@ -3,6 +3,7 @@
 package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopStyledTextInputNativeImpl
+import com.nexustools.genericui.enums.bootstrap.TextAlignment
 import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.enums.css.CssFontStyle
 import com.nexustools.genericui.geometry.EdgeInsets
@@ -10,11 +11,13 @@ import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.windows.Win32ControlMessageRouter
 import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
+import com.nexustools.genericui.windows.Win32OverflowScrollController
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
 import com.nexustools.genericui.windows.Win32StyledWidgetHelper
 import kotlinx.cinterop.alloc
@@ -281,9 +284,9 @@ class WindowsStyledTextInputNativeImpl(
             try {
                 SetBkMode(hdc, TRANSPARENT)
                 SetTextColor(hdc, lastPlaceholderColorRef)
-                val align = when (resolveEffectiveStyle()?.textAlign?.trim()?.lowercase()) {
-                    "center" -> DT_CENTER
-                    "right", "end" -> DT_RIGHT
+                val align = when (resolveEffectiveStyle()?.textAlign) {
+                    TextAlignment.CENTER -> DT_CENTER
+                    TextAlignment.END -> DT_RIGHT
                     else -> DT_LEFT
                 }
                 val flags = if (multilineState) {
@@ -309,13 +312,16 @@ class WindowsStyledTextInputNativeImpl(
 
         val compStyle = getComponentStyle()
         val effStyle = resolveEffectiveStyle()
+        val fontCtx = CssResolveContext(
+            densityScale = Win32OverflowScrollController.resolveDensityScale(outerHwnd)
+        )
         val fontSizePx = (visuals.fontSizePx
-            ?: compStyle?.fontSize?.resolvePx()
-            ?: effStyle?.fontSizePx
+            ?: compStyle?.fontSize?.resolvePx(fontCtx)
+            ?: effStyle?.fontSize?.resolvePx(fontCtx)
             ?: 14f).roundToInt().coerceIn(9, 96)
         val fontFamily = visuals.fontFamily?.takeIf { it.isNotBlank() }
             ?: compStyle?.fontFamily?.resolvedPrimaryName()?.takeIf { it.isNotBlank() }
-            ?: effStyle?.fontFamily?.takeIf { it.isNotBlank() }
+            ?: effStyle?.fontFamily?.resolvedPrimaryName()?.takeIf { it.isNotBlank() }
             ?: "Segoe UI"
         val weight = visuals.fontWeightNumeric
             ?: compStyle?.fontWeightNumeric

@@ -11,6 +11,8 @@ import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.style.css.CssProperty
+import com.nexustools.genericui.style.css.CssTransitionProperty
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.style.transition.CssTimingFunction
 import com.nexustools.genericui.style.transition.CssTransitionSpec
@@ -33,79 +35,76 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingAnimationAndCompositingTest {
+private class MockDisplayDevice(
+    initialRefreshRate: Int
+) : GraphicsDevice() {
+    @Volatile
+    var mode: DisplayMode = DisplayMode(1920, 1080, 32, initialRefreshRate)
 
-    private class MockDisplayDevice(
-        initialRefreshRate: Int
-    ) : GraphicsDevice() {
-        @Volatile
-        var mode: DisplayMode = DisplayMode(1920, 1080, 32, initialRefreshRate)
-
-        val config: GraphicsConfiguration = object : GraphicsConfiguration() {
-            override fun getDevice(): GraphicsDevice = this@MockDisplayDevice
-            override fun getColorModel(): ColorModel = ColorModel.getRGBdefault()
-            override fun getColorModel(transparency: Int): ColorModel = ColorModel.getRGBdefault()
-            override fun getDefaultTransform(): AffineTransform = AffineTransform()
-            override fun getNormalizingTransform(): AffineTransform = AffineTransform()
-            override fun getBounds(): Rectangle = Rectangle(0, 0, mode.width, mode.height)
-        }
-
-        override fun getType(): Int = TYPE_RASTER_SCREEN
-        override fun getIDstring(): String = "MockMonitor"
-        override fun getConfigurations(): Array<GraphicsConfiguration> = arrayOf(config)
-        override fun getDefaultConfiguration(): GraphicsConfiguration = config
-        override fun getDisplayMode(): DisplayMode = mode
+    val config: GraphicsConfiguration = object : GraphicsConfiguration() {
+        override fun getDevice(): GraphicsDevice = this@MockDisplayDevice
+        override fun getColorModel(): ColorModel = ColorModel.getRGBdefault()
+        override fun getColorModel(transparency: Int): ColorModel = ColorModel.getRGBdefault()
+        override fun getDefaultTransform(): AffineTransform = AffineTransform()
+        override fun getNormalizingTransform(): AffineTransform = AffineTransform()
+        override fun getBounds(): Rectangle = Rectangle(0, 0, mode.width, mode.height)
     }
 
-    private class MockMonitorPanel(
-        initialGc: GraphicsConfiguration?
-    ) : JPanel() {
-        @Volatile
-        var currentGc: GraphicsConfiguration? = initialGc
+    override fun getType(): Int = TYPE_RASTER_SCREEN
+    override fun getIDstring(): String = "MockMonitor"
+    override fun getConfigurations(): Array<GraphicsConfiguration> = arrayOf(config)
+    override fun getDefaultConfiguration(): GraphicsConfiguration = config
+    override fun getDisplayMode(): DisplayMode = mode
+}
+private class MockMonitorPanel(
+    initialGc: GraphicsConfiguration?
+) : JPanel() {
+    @Volatile
+    var currentGc: GraphicsConfiguration? = initialGc
 
-        override fun getGraphicsConfiguration(): GraphicsConfiguration? = currentGc
+    override fun getGraphicsConfiguration(): GraphicsConfiguration? = currentGc
 
-        fun moveToDisplay(newGc: GraphicsConfiguration?) {
-            val old = currentGc
-            currentGc = newGc
-            firePropertyChange("graphicsConfiguration", old, newGc)
-        }
+    fun moveToDisplay(newGc: GraphicsConfiguration?) {
+        val old = currentGc
+        currentGc = newGc
+        firePropertyChange("graphicsConfiguration", old, newGc)
     }
-
-    private fun runEdtAware(block: () -> Unit) {
-        if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
-            block()
-        } else {
-            SwingUtilities.invokeAndWait { block() }
-        }
+}
+private fun runEdtAware(block: () -> Unit) {
+    if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
+        block()
+    } else {
+        SwingUtilities.invokeAndWait { block() }
     }
-
-    private fun awaitCondition(timeoutMs: Long = 1_500L, predicate: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (System.nanoTime() < deadline) {
-            if (predicate()) return true
-            Thread.sleep(10L)
-        }
-        return predicate()
+}
+private fun awaitCondition(timeoutMs: Long = 1_500L, predicate: () -> Boolean): Boolean {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+    while (System.nanoTime() < deadline) {
+        if (predicate()) return true
+        Thread.sleep(10L)
     }
+    return predicate()
+}
 
-    @Test
-    fun swingAnimationNativeImplTracksMonitorRefreshRatesAcrossDisplaysAndUnknownFallback() {
+@JestSuite
+val swingAnimationAndCompositingSuite: JestSuiteNode = jestSuite("SwingAnimationAndCompositingTest") {
+
+    it("swingAnimationNativeImplTracksMonitorRefreshRatesAcrossDisplaysAndUnknownFallback") {
+
         val factory = SwingNativeFactory()
         val created = factory.createAnimationScheduler()
-        assertTrue(created is SwingAnimationNativeImpl)
-        val scheduler = created
+        expect(created is SwingAnimationNativeImpl).toBe(true)
+        val scheduler = created as SwingAnimationNativeImpl
 
         try {
             val defaultFallback = scheduler.getRefreshRateHz()
-            assertTrue(defaultFallback >= 1.0, "Default/headless refresh rate must be positive, got $defaultFallback")
+            expect(defaultFallback >= 1.0).toBe(true)
             if (GraphicsEnvironment.isHeadless()) {
-                assertEquals(60.0, defaultFallback)
+                expect(defaultFallback).toEqual(60.0)
             }
 
             val dev60 = MockDisplayDevice(60)
@@ -116,45 +115,47 @@ class SwingAnimationAndCompositingTest {
 
             val win1 = MockMonitorPanel(dev60.config)
             scheduler.registerWindow(win1)
-            assertEquals(60.0, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(60.0)
 
             // Simulate moving win1 onto 120Hz ProMotion monitor
             win1.moveToDisplay(dev120.config)
-            assertEquals(120.0, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(120.0)
 
             // Simulate moving win1 onto 144Hz monitor, then 240Hz monitor
             win1.moveToDisplay(dev144.config)
-            assertEquals(144.0, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(144.0)
 
             win1.moveToDisplay(dev240.config)
-            assertEquals(240.0, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(240.0)
 
             // Second window on 120Hz becomes most-recently registered; unregistering falls back to win1 (240Hz)
             val win2 = MockMonitorPanel(dev120.config)
             scheduler.registerWindow(win2)
-            assertEquals(120.0, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(120.0)
 
             scheduler.unregisterWindow(win2)
-            assertEquals(240.0, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(240.0)
 
             // REFRESH_RATE_UNKNOWN falls back cleanly to default screen device or 60.0
             win1.moveToDisplay(devUnknown.config)
-            assertEquals(defaultFallback, scheduler.getRefreshRateHz())
+            expect(scheduler.getRefreshRateHz()).toEqual(defaultFallback)
         } finally {
             scheduler.dispose()
         }
+
     }
 
-    @Test
-    fun swingAnimationNativeImplDrivesVBlankTicksParksWhenIdleAndDisposesCleanly() {
+
+    it("swingAnimationNativeImplDrivesVBlankTicksParksWhenIdleAndDisposesCleanly") {
+
         val scheduler = SwingAnimationNativeImpl()
         try {
             val dev120 = MockDisplayDevice(120)
             scheduler.registerWindow(MockMonitorPanel(dev120.config))
 
             // Idle before any consumer is registered: pacer has not started or is parked
-            assertFalse(scheduler.hasActiveVBlankWork)
-            assertFalse(scheduler.isPacerThreadAlive)
+            expect(scheduler.hasActiveVBlankWork).toBe(false)
+            expect(scheduler.isPacerThreadAlive).toBe(false)
 
             val tickLatch = CountDownLatch(3)
             val frameNumbers = Collections.synchronizedList(mutableListOf<Long>())
@@ -170,20 +171,17 @@ class SwingAnimationAndCompositingTest {
                 tickLatch.countDown()
             }
 
-            assertTrue(scheduler.hasActiveVBlankWork)
-            assertTrue(scheduler.isPacerThreadAlive)
-            assertTrue(tickLatch.await(3, TimeUnit.SECONDS), "Expected live Swing VBlank ticks on EDT")
-            assertTrue(ranOnEdt.get(), "Swing VBlank ticks must dispatch on the Swing EDT")
-            assertTrue(frameNumbers.size >= 3 && frameNumbers[0] < frameNumbers[1])
-            assertTrue(deltas.all { it > 0.0 })
+            expect(scheduler.hasActiveVBlankWork).toBe(true)
+            expect(scheduler.isPacerThreadAlive).toBe(true)
+            expect(tickLatch.await(3, TimeUnit.SECONDS)).toBe(true)
+            expect(ranOnEdt.get()).toBe(true)
+            expect(frameNumbers.size >= 3 && frameNumbers[0] < frameNumbers[1]).toBe(true)
+            expect(deltas.all { it > 0.0 }).toBe(true)
 
             // Unwatching VBlank returns hasActiveVBlankWork to false and parks pacer thread at 0% CPU
             scheduler.unwatchVBlank(watcherId)
-            assertFalse(scheduler.hasActiveVBlankWork)
-            assertTrue(
-                awaitCondition(1_500L) { scheduler.pacerThreadState == Thread.State.WAITING },
-                "Idle pacer thread should park in WAITING state, got ${scheduler.pacerThreadState}"
-            )
+            expect(scheduler.hasActiveVBlankWork).toBe(false)
+            expect(awaitCondition(1_500L) { scheduler.pacerThreadState == Thread.State.WAITING }).toBe(true)
 
             // Timed animation wakes pacer, completes via live ticks, then returns pacer to WAITING
             val updates = AtomicInteger(0)
@@ -195,35 +193,32 @@ class SwingAnimationAndCompositingTest {
                     if (!cancelled) animDone.countDown()
                 }
             )
-            assertTrue(animDone.await(3, TimeUnit.SECONDS), "Timed animation should complete on live VBlank")
-            assertFalse(handle.isRunning)
-            assertTrue(updates.get() >= 1)
-            assertTrue(
-                awaitCondition(1_500L) { scheduler.pacerThreadState == Thread.State.WAITING },
-                "Pacer thread should park back into WAITING after animation completes"
-            )
+            expect(animDone.await(3, TimeUnit.SECONDS)).toBe(true)
+            expect(handle.isRunning).toBe(false)
+            expect(updates.get() >= 1).toBe(true)
+            expect(awaitCondition(1_500L) { scheduler.pacerThreadState == Thread.State.WAITING }).toBe(true)
 
             scheduler.dispose()
-            assertFalse(scheduler.isPacerThreadAlive, "dispose() must cleanly shut down pacer thread")
+            expect(scheduler.isPacerThreadAlive).toBe(false)
         } finally {
             scheduler.dispose()
         }
+
     }
 
-    @Test
-    fun swingBaseNativeImplDisablesNativeTransitionStubsAndCssTransitionStepsSmoothly() {
+
+    it("swingBaseNativeImplDisablesNativeTransitionStubsAndCssTransitionStepsSmoothly") {
+
         val baseImpl = SwingBaseNativeImpl()
-        assertFalse(baseImpl.supportsNativeTransitions())
-        assertFalse(
-            baseImpl.runNativeTransition(
+        expect(baseImpl.supportsNativeTransitions()).toBe(false)
+        expect(baseImpl.runNativeTransition(
                 property = "opacity",
                 fromValue = "1.0",
                 toValue = "0.0",
-                spec = CssTransitionSpec("opacity", 200f),
+                spec = CssTransitionSpec(CssTransitionProperty.Property(CssProperty.OPACITY), CssLength.ms(200f)),
                 onComplete = {}
-            )
-        )
-        assertFalse(SwingTabContainerImpl().supportsNativeFadeTransition)
+            )).toBe(false)
+        expect(SwingTabContainerImpl().supportsNativeFadeTransition).toBe(false)
         baseImpl.dispose()
 
         val prevFactory = GenericUI.activeFactory
@@ -234,8 +229,8 @@ class SwingAnimationAndCompositingTest {
         }
         try {
             val hud = StyledContainer().apply {
-                widthPx = 200
-                heightPx = 80
+                style.width = CssLength.px(200)
+                style.height = CssLength.px(80)
             }
             win.setContent(hud)
             win.show(factory)
@@ -243,45 +238,36 @@ class SwingAnimationAndCompositingTest {
             val nativeHud = hud.ensureNativeImpl() as SwingStyledContainerImpl
             val baseStyle = ComputedStyle(
                 opacity = 1.0f,
-                transition = "opacity 400ms linear"
+                transitions = listOf(CssTransitionSpec(CssTransitionProperty.Property(CssProperty.OPACITY), CssLength.ms(400f), CssTimingFunction.LINEAR))
             )
             val hiddenStyle = ComputedStyle(
                 opacity = 0.0f,
-                transition = "opacity 400ms linear"
+                transitions = listOf(CssTransitionSpec(CssTransitionProperty.Property(CssProperty.OPACITY), CssLength.ms(400f), CssTimingFunction.LINEAR))
             )
 
             hud.applyComputedStyle(baseStyle)
             GenericUiThreading.flushAllQueues()
             runEdtAware {}
-            assertEquals(1.0f, nativeHud.getOpacity(), 0.001f)
+            expect(kotlin.math.abs((nativeHud.getOpacityInternal()) - (1.0f)) <= (0.001f)).toBe(true)
 
             // Transitioning opacity via ComputedStyle must NOT snap to 0.0f on frame 0
             hud.applyComputedStyle(hiddenStyle)
             GenericUiThreading.flushAllQueues()
             runEdtAware {}
-            assertTrue(
-                hud.transitionController.hasActiveSoftwareTransition("opacity"),
-                "Swing must run software CssTransitionController opacity transition"
-            )
-            assertTrue(
-                nativeHud.getOpacity() >= 0.85f,
-                "Initial transition frame must stay near start opacity 1.0f instead of snapping to 0.0f, got ${nativeHud.getOpacity()}"
-            )
+            expect(hud.transitionController.hasActiveSoftwareTransition("opacity")).toBe(true)
+            expect(nativeHud.getOpacityInternal() >= 0.85f).toBe(true)
 
             Animator.advanceTimeBy(200.0)
             GenericUiThreading.flushAllQueues()
             runEdtAware {}
-            val midOpacity = nativeHud.getOpacity()
-            assertTrue(
-                midOpacity in 0.25f..0.75f,
-                "Expected mid-transition Swing opacity near 0.5f at 200ms, got $midOpacity"
-            )
+            val midOpacity = nativeHud.getOpacityInternal()
+            expect(midOpacity in 0.25f..0.75f).toBe(true)
 
             Animator.flushAll()
             GenericUiThreading.flushAllQueues()
             runEdtAware {}
-            assertEquals(0.0f, nativeHud.getOpacity(), 0.001f)
-            assertFalse(hud.transitionController.hasActiveSoftwareTransition("opacity"))
+            expect(kotlin.math.abs((nativeHud.getOpacityInternal()) - (0.0f)) <= (0.001f)).toBe(true)
+            expect(hud.transitionController.hasActiveSoftwareTransition("opacity")).toBe(false)
         } finally {
             Animator.cancelAllAnimations()
             win.close()
@@ -289,10 +275,12 @@ class SwingAnimationAndCompositingTest {
             GenericUI.resetForTests()
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun swingStyledContainerSkipsBackdropBlurWhenTransparentAndAlphaCompositesMidFade() {
+
+    it("swingStyledContainerSkipsBackdropBlurWhenTransparentAndAlphaCompositesMidFade") {
+
         val parent = JPanel(null).apply {
             setBounds(0, 0, 200, 100)
             isOpaque = false
@@ -331,7 +319,7 @@ class SwingAnimationAndCompositingTest {
         parent.add(splitBackdrop)
 
         fun renderAtOpacity(alpha: Float): BufferedImage {
-            hudGlass.setOpacity(alpha)
+            hudGlass.setOpacityInternal(alpha)
             val bmp = BufferedImage(200, 100, BufferedImage.TYPE_INT_ARGB)
             val g2 = bmp.createGraphics()
             try {
@@ -349,8 +337,8 @@ class SwingAnimationAndCompositingTest {
                 val seamPixel = hiddenBmp.getRGB(99, 50)
                 val redCh = (seamPixel ushr 16) and 0xFF
                 val blueCh = seamPixel and 0xFF
-                assertEquals(255, redCh, "At opacity=$hiddenAlpha left seam should stay pure red")
-                assertEquals(0, blueCh, "At opacity=$hiddenAlpha backdrop blur must be skipped (blue=$blueCh)")
+                expect(redCh).toEqual(255)
+                expect(blueCh).toEqual(0)
             }
 
             // 2. At opacity = 0.5f, backdrop blur composites smoothly at half strength compared to 1.0f
@@ -359,19 +347,18 @@ class SwingAnimationAndCompositingTest {
 
             val midBlue = midBmp.getRGB(99, 50) and 0xFF
             val fullBlue = fullBmp.getRGB(99, 50) and 0xFF
-            assertTrue(fullBlue > 30, "Full-opacity backdrop blur should pull blue across seam, got $fullBlue")
-            assertTrue(
-                midBlue in 10 until fullBlue,
-                "Half-opacity backdrop blur ($midBlue) must be strictly between 0 and full-opacity ($fullBlue)"
-            )
+            expect(fullBlue > 30).toBe(true)
+            expect(midBlue in 10 until fullBlue).toBe(true)
         } finally {
             hudLabel.dispose()
             hudGlass.dispose()
         }
+
     }
 
-    @Test
-    fun swingWindowFullscreenBeforeShowAndAlwaysOnTopDeiconifyRestoreBehaveCleanly() {
+
+    it("swingWindowFullscreenBeforeShowAndAlwaysOnTopDeiconifyRestoreBehaveCleanly") {
+
         val scheduler = SwingAnimationNativeImpl()
         try {
             val baseTracked = scheduler.getTrackedWindowCount()
@@ -382,38 +369,29 @@ class SwingAnimationAndCompositingTest {
                     win.setAlwaysOnTop(true)
                     win.showWindow()
 
-                    assertTrue(
-                        scheduler.getTrackedWindowCount() >= baseTracked + 1,
-                        "SwingWindowImpl.showWindow() must register window with SwingAnimationNativeImpl"
-                    )
+                    expect(scheduler.getTrackedWindowCount() >= baseTracked + 1).toBe(true)
 
                     val frame = win.jFrame
                     if (frame != null) {
-                        assertTrue(frame.isUndecorated, "Fullscreen JFrame must be undecorated on showWindow()")
+                        expect(frame.isUndecorated).toBe(true)
                         // Verify windowDeiconified restores isAlwaysOnTop when alwaysOnTopFlag is true
                         frame.isAlwaysOnTop = false
                         val deiconifiedEvent = WindowEvent(frame, WindowEvent.WINDOW_DEICONIFIED)
                         frame.windowListeners.forEach { it.windowDeiconified(deiconifiedEvent) }
-                        assertTrue(
-                            frame.isAlwaysOnTop,
-                            "windowDeiconified must restore JFrame.isAlwaysOnTop when alwaysOnTopFlag is true"
-                        )
+                        expect(frame.isAlwaysOnTop).toBe(true)
                     } else {
-                        assertTrue(win.isFullscreen())
-                        assertTrue(win.isAlwaysOnTop())
+                        expect(win.isFullscreen()).toBe(true)
+                        expect(win.isAlwaysOnTop()).toBe(true)
                     }
                 } finally {
                     win.closeWindow()
                     win.dispose()
                 }
             }
-            assertEquals(
-                baseTracked,
-                scheduler.getTrackedWindowCount(),
-                "SwingWindowImpl.closeWindow()/dispose() must unregister window cleanly"
-            )
+            expect(scheduler.getTrackedWindowCount()).toEqual(baseTracked)
         } finally {
             scheduler.dispose()
         }
+
     }
 }

@@ -168,8 +168,7 @@ class SwingStyledTextInputImpl(
         rootPanel.putClientProperty("backdropFilter", current.backdropFilter)
         rootPanel.putClientProperty(
             "-webkit-backdrop-filter",
-            current.backdropFilter?.toCssString()
-                ?: current.backdropBlurPx?.takeIf { it > 0f }?.let { "blur(${it}px)" }
+            current.backdropBlurPx?.takeIf { it > 0f }?.let { "blur(${it}px)" }
         )
         rootPanel.putClientProperty("styledInputVisuals", current)
         rootPanel.putClientProperty("styledInputFocused", focusedNow)
@@ -198,9 +197,9 @@ class SwingStyledTextInputImpl(
         val computedOpacity = lastAppliedComputedOpacity
         val preserveTransitionOpacity = computedOpacity != null &&
             current.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacity() - computedOpacity) > 0.0001f
+            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
         if (!preserveTransitionOpacity) {
-            current.opacity?.let { setOpacity(it) }
+            current.opacity?.let { setOpacityInternal(it) }
         }
 
         val pad = current.padding ?: lastComputedStyle?.padding?.toEdgeInsets() ?: DEFAULT_INPUT_PADDING

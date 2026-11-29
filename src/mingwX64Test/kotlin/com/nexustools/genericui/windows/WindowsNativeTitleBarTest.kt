@@ -58,119 +58,103 @@ import platform.windows.WM_NCMOUSELEAVE
 import platform.windows.WM_NCMOUSEMOVE
 import platform.windows.WM_VSCROLL
 import platform.windows.WS_VSCROLL
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WindowsNativeTitleBarTest {
+@JestSuite
+val windowsNativeTitleBarSuite: JestSuiteNode = jestSuite("WindowsNativeTitleBarTest") {
 
-    @Test
-    fun testVisualStyleGenerationDetectionAcrossAllWindowsVersions() {
-        assertEquals(
-            Win32VisualStyleGeneration.WIN11_MICA_FLUENT,
-            Win32DwmUxThemeBridge.detectVisualStyleGeneration(
+    it("testVisualStyleGenerationDetectionAcrossAllWindowsVersions") {
+
+        expect(Win32DwmUxThemeBridge.detectVisualStyleGeneration(
                 forceMajor = 10,
                 forceMinor = 0,
                 forceBuild = 22631,
                 dwmEnabled = true,
                 uxThemeActive = true
-            )
-        )
-        assertEquals(
-            Win32VisualStyleGeneration.WIN10_FLUENT,
-            Win32DwmUxThemeBridge.detectVisualStyleGeneration(
+            )).toEqual(Win32VisualStyleGeneration.WIN11_MICA_FLUENT)
+        expect(Win32DwmUxThemeBridge.detectVisualStyleGeneration(
                 forceMajor = 10,
                 forceMinor = 0,
                 forceBuild = 19045,
                 dwmEnabled = true,
                 uxThemeActive = true
-            )
-        )
-        assertEquals(
-            Win32VisualStyleGeneration.WIN8_AERO,
-            Win32DwmUxThemeBridge.detectVisualStyleGeneration(
+            )).toEqual(Win32VisualStyleGeneration.WIN10_FLUENT)
+        expect(Win32DwmUxThemeBridge.detectVisualStyleGeneration(
                 forceMajor = 6,
                 forceMinor = 3,
                 forceBuild = 9600,
                 dwmEnabled = true,
                 uxThemeActive = true
-            )
-        )
-        assertEquals(
-            Win32VisualStyleGeneration.VISTA_7_AERO_GLASS,
-            Win32DwmUxThemeBridge.detectVisualStyleGeneration(
+            )).toEqual(Win32VisualStyleGeneration.WIN8_AERO)
+        expect(Win32DwmUxThemeBridge.detectVisualStyleGeneration(
                 forceMajor = 6,
                 forceMinor = 1,
                 forceBuild = 7601,
                 dwmEnabled = true,
                 uxThemeActive = true
-            )
-        )
-        assertEquals(
-            Win32VisualStyleGeneration.UXTHEME_BASIC,
-            Win32DwmUxThemeBridge.detectVisualStyleGeneration(
+            )).toEqual(Win32VisualStyleGeneration.VISTA_7_AERO_GLASS)
+        expect(Win32DwmUxThemeBridge.detectVisualStyleGeneration(
                 forceMajor = 6,
                 forceMinor = 1,
                 forceBuild = 7601,
                 dwmEnabled = false,
                 uxThemeActive = true
-            )
-        )
-        assertEquals(
-            Win32VisualStyleGeneration.WIN32_CLASSIC,
-            Win32DwmUxThemeBridge.detectVisualStyleGeneration(
+            )).toEqual(Win32VisualStyleGeneration.UXTHEME_BASIC)
+        expect(Win32DwmUxThemeBridge.detectVisualStyleGeneration(
                 forceMajor = 6,
                 forceMinor = 1,
                 forceBuild = 7601,
                 dwmEnabled = false,
                 uxThemeActive = false
-            )
-        )
+            )).toEqual(Win32VisualStyleGeneration.WIN32_CLASSIC)
+
     }
 
-    @Test
-    fun testTitleBarKindDistinguishesStandardWindowAndToolWindow() {
+
+    it("testTitleBarKindDistinguishesStandardWindowAndToolWindow") {
+
         val standard = Win32TitleBarKind.STANDARD_WINDOW
         val tool = Win32TitleBarKind.TOOL_WINDOW
         val dialog = Win32TitleBarKind.DIALOG_WINDOW
         val dockedHeader = Win32TitleBarKind.DOCKED_PANEL_HEADER
 
-        assertFalse(standard.usesSmallCaptionMetrics)
-        assertTrue(standard.allowMinimizeMaximizeButtons)
-        assertTrue(standard.defaultShowWindowIcon)
-        assertTrue(standard.defaultShowMinimizeButton)
-        assertTrue(standard.defaultShowMaximizeButton)
-        assertTrue(standard.defaultShowCloseButton)
-        assertEquals(46, standard.defaultCaptionButtonWidthPx)
-        assertEquals(10, standard.defaultGlyphSizePx)
-        assertEquals(Win32DwmUxThemeBridge.WP_CAPTION, standard.uxThemeCaptionPartId)
-        assertEquals(Win32DwmUxThemeBridge.WP_CLOSEBUTTON, standard.uxThemeCloseButtonPartId)
-        assertEquals(Win32DwmUxThemeBridge.DWMWCP_ROUND, standard.win11CornerPreference)
-        assertEquals(Win32DwmUxThemeBridge.DWMSBT_MAINWINDOW, standard.win11BackdropType)
+        expect(standard.usesSmallCaptionMetrics).toBe(false)
+        expect(standard.allowMinimizeMaximizeButtons).toBe(true)
+        expect(standard.defaultShowWindowIcon).toBe(true)
+        expect(standard.defaultShowMinimizeButton).toBe(true)
+        expect(standard.defaultShowMaximizeButton).toBe(true)
+        expect(standard.defaultShowCloseButton).toBe(true)
+        expect(standard.defaultCaptionButtonWidthPx).toEqual(46)
+        expect(standard.defaultGlyphSizePx).toEqual(10)
+        expect(standard.uxThemeCaptionPartId).toEqual(Win32DwmUxThemeBridge.WP_CAPTION)
+        expect(standard.uxThemeCloseButtonPartId).toEqual(Win32DwmUxThemeBridge.WP_CLOSEBUTTON)
+        expect(standard.win11CornerPreference).toEqual(Win32DwmUxThemeBridge.DWMWCP_ROUND)
+        expect(standard.win11BackdropType).toEqual(Win32DwmUxThemeBridge.DWMSBT_MAINWINDOW)
 
-        assertTrue(tool.usesSmallCaptionMetrics)
-        assertFalse(tool.allowMinimizeMaximizeButtons)
-        assertFalse(tool.defaultShowWindowIcon)
-        assertFalse(tool.defaultShowMinimizeButton)
-        assertFalse(tool.defaultShowMaximizeButton)
-        assertTrue(tool.defaultShowCloseButton)
-        assertEquals(28, tool.defaultCaptionButtonWidthPx)
-        assertEquals(8, tool.defaultGlyphSizePx)
-        assertEquals(Win32DwmUxThemeBridge.WP_SMALLCAPTION, tool.uxThemeCaptionPartId)
-        assertEquals(Win32DwmUxThemeBridge.WP_SMALLCLOSEBUTTON, tool.uxThemeCloseButtonPartId)
-        assertEquals(Win32DwmUxThemeBridge.DWMWCP_ROUNDSMALL, tool.win11CornerPreference)
-        assertEquals(Win32DwmUxThemeBridge.DWMSBT_TRANSIENTWINDOW, tool.win11BackdropType)
+        expect(tool.usesSmallCaptionMetrics).toBe(true)
+        expect(tool.allowMinimizeMaximizeButtons).toBe(false)
+        expect(tool.defaultShowWindowIcon).toBe(false)
+        expect(tool.defaultShowMinimizeButton).toBe(false)
+        expect(tool.defaultShowMaximizeButton).toBe(false)
+        expect(tool.defaultShowCloseButton).toBe(true)
+        expect(tool.defaultCaptionButtonWidthPx).toEqual(28)
+        expect(tool.defaultGlyphSizePx).toEqual(8)
+        expect(tool.uxThemeCaptionPartId).toEqual(Win32DwmUxThemeBridge.WP_SMALLCAPTION)
+        expect(tool.uxThemeCloseButtonPartId).toEqual(Win32DwmUxThemeBridge.WP_SMALLCLOSEBUTTON)
+        expect(tool.win11CornerPreference).toEqual(Win32DwmUxThemeBridge.DWMWCP_ROUNDSMALL)
+        expect(tool.win11BackdropType).toEqual(Win32DwmUxThemeBridge.DWMSBT_TRANSIENTWINDOW)
 
-        assertTrue(tool.defaultFallbackHeightPx < standard.defaultFallbackHeightPx)
-        assertFalse(dialog.allowMinimizeMaximizeButtons)
-        assertFalse(dockedHeader.defaultShowCloseButton)
+        expect(tool.defaultFallbackHeightPx < standard.defaultFallbackHeightPx).toBe(true)
+        expect(dialog.allowMinimizeMaximizeButtons).toBe(false)
+        expect(dockedHeader.defaultShowCloseButton).toBe(false)
+
     }
 
-    @Test
-    fun testPanelWindowAndDockWindowUseToolTitleBarKindWithSharedComponentEmbedding() {
+
+    it("testPanelWindowAndDockWindowUseToolTitleBarKindWithSharedComponentEmbedding") {
+
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = false
         try {
@@ -181,37 +165,39 @@ class WindowsNativeTitleBarTest {
             mainWindow.setTitleBar(TitleBar(customTitleBar = true).addLeading(mainBackBtn))
             mainWindow.show()
             val mainImpl = mainWindow.ensureNativeImpl() as WindowsWindowNativeImpl
-            assertEquals(Win32TitleBarKind.STANDARD_WINDOW, mainImpl.titleBarKind)
-            assertEquals(1, mainImpl.getTitleBarInstructions()?.leadingComponents?.size)
+            expect(mainImpl.titleBarKind).toEqual(Win32TitleBarKind.STANDARD_WINDOW)
+            expect(mainImpl.getTitleBarInstructions()?.leadingComponents?.size).toEqual(1)
 
             val panelWindow = PanelWindow(title = "Layers Tool Panel", ownerWindow = mainWindow)
             val panelActionBtn = Button(text = "+ Layer")
             panelWindow.setTitleBar(TitleBar(customTitleBar = true).addTrailing(panelActionBtn))
             panelWindow.show()
             val panelImpl = panelWindow.ensureNativeImpl() as WindowsWindowNativeImpl
-            assertTrue(panelImpl.isToolModalWindow)
-            assertEquals(Win32TitleBarKind.TOOL_WINDOW, panelImpl.titleBarKind)
-            assertEquals(false, panelImpl.getTitleBarInstructions()?.showMinimizeButton)
-            assertEquals(false, panelImpl.getTitleBarInstructions()?.showMaximizeButton)
-            assertEquals(false, panelImpl.getTitleBarInstructions()?.showWindowIcon)
-            assertEquals(1, panelImpl.getTitleBarInstructions()?.trailingComponents?.size)
-            assertTrue((panelImpl.nativeWidget.dwExStyle and Win32HwndHandle.WS_EX_TOOLWINDOW) != 0L)
-            assertEquals(0L, panelImpl.nativeWidget.dwStyle and Win32HwndHandle.WS_MINIMIZEBOX)
-            assertEquals(0L, panelImpl.nativeWidget.dwStyle and Win32HwndHandle.WS_MAXIMIZEBOX)
+            expect(panelImpl.isToolModalWindow).toBe(true)
+            expect(panelImpl.titleBarKind).toEqual(Win32TitleBarKind.TOOL_WINDOW)
+            expect(panelImpl.getTitleBarInstructions()?.showMinimizeButton).toEqual(false)
+            expect(panelImpl.getTitleBarInstructions()?.showMaximizeButton).toEqual(false)
+            expect(panelImpl.getTitleBarInstructions()?.showWindowIcon).toEqual(false)
+            expect(panelImpl.getTitleBarInstructions()?.trailingComponents?.size).toEqual(1)
+            expect((panelImpl.nativeWidget.dwExStyle and Win32HwndHandle.WS_EX_TOOLWINDOW) != 0L).toBe(true)
+            expect(panelImpl.nativeWidget.dwStyle and Win32HwndHandle.WS_MINIMIZEBOX).toEqual(0L)
+            expect(panelImpl.nativeWidget.dwStyle and Win32HwndHandle.WS_MAXIMIZEBOX).toEqual(0L)
 
             val dockWindowImpl = WindowsDockWindowNativeImpl()
             dockWindowImpl.applyTitleBarInstructions(TitleBar().addLeading(Button(text = "Dock Action")))
-            assertEquals(Win32TitleBarKind.TOOL_WINDOW, dockWindowImpl.titleBarKind)
-            assertEquals(1, dockWindowImpl.getTitleBarInstructions()?.leadingComponents?.size)
-            assertEquals(false, dockWindowImpl.getTitleBarInstructions()?.showMinimizeButton)
-            assertEquals(false, dockWindowImpl.getTitleBarInstructions()?.showMaximizeButton)
+            expect(dockWindowImpl.titleBarKind).toEqual(Win32TitleBarKind.TOOL_WINDOW)
+            expect(dockWindowImpl.getTitleBarInstructions()?.leadingComponents?.size).toEqual(1)
+            expect(dockWindowImpl.getTitleBarInstructions()?.showMinimizeButton).toEqual(false)
+            expect(dockWindowImpl.getTitleBarInstructions()?.showMaximizeButton).toEqual(false)
         } finally {
             WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun testPaletteResolutionAcrossThemesAndAccentLuminance() {
+
+    it("testPaletteResolutionAcrossThemesAndAccentLuminance") {
+
         val win11Dark = Win32DwmUxThemeBridge.resolveTitleBarPalette(
             hwnd = null,
             isWindowActive = true,
@@ -221,10 +207,10 @@ class WindowsNativeTitleBarTest {
             colorPrevalence = false,
             accentColorRef = null
         )
-        assertTrue(win11Dark.isDark)
-        assertEquals(Win32DwmUxThemeBridge.colorRefRgb(32, 32, 32), win11Dark.captionBgColor)
-        assertEquals(Win32DwmUxThemeBridge.colorRefRgb(255, 255, 255), win11Dark.captionTextColor)
-        assertEquals(46, win11Dark.captionButtonWidthPx)
+        expect(win11Dark.isDark).toBe(true)
+        expect(win11Dark.captionBgColor).toEqual(Win32DwmUxThemeBridge.colorRefRgb(32, 32, 32))
+        expect(win11Dark.captionTextColor).toEqual(Win32DwmUxThemeBridge.colorRefRgb(255, 255, 255))
+        expect(win11Dark.captionButtonWidthPx).toEqual(46)
 
         val win11ToolLight = Win32DwmUxThemeBridge.resolveTitleBarPalette(
             hwnd = null,
@@ -236,9 +222,9 @@ class WindowsNativeTitleBarTest {
             colorPrevalence = false,
             accentColorRef = null
         )
-        assertFalse(win11ToolLight.isDark)
-        assertEquals(Win32DwmUxThemeBridge.colorRefRgb(243, 243, 243), win11ToolLight.captionBgColor)
-        assertEquals(28, win11ToolLight.captionButtonWidthPx)
+        expect(win11ToolLight.isDark).toBe(false)
+        expect(win11ToolLight.captionBgColor).toEqual(Win32DwmUxThemeBridge.colorRefRgb(243, 243, 243))
+        expect(win11ToolLight.captionButtonWidthPx).toEqual(28)
 
         // Bright yellow accent with ColorPrevalence -> dark text for contrast
         val brightAccent = Win32DwmUxThemeBridge.colorRefRgb(250, 235, 60)
@@ -251,9 +237,9 @@ class WindowsNativeTitleBarTest {
             colorPrevalence = true,
             accentColorRef = brightAccent
         )
-        assertTrue(accentedLight.hasAccentColorOnTitleBar)
-        assertEquals(brightAccent, accentedLight.captionBgColor)
-        assertEquals(Win32DwmUxThemeBridge.colorRefRgb(0, 0, 0), accentedLight.captionTextColor)
+        expect(accentedLight.hasAccentColorOnTitleBar).toBe(true)
+        expect(accentedLight.captionBgColor).toEqual(brightAccent)
+        expect(accentedLight.captionTextColor).toEqual(Win32DwmUxThemeBridge.colorRefRgb(0, 0, 0))
 
         // Vista/7 Aero Glass -> transparent DWM backdrop + Aero text glow
         val aeroGlass = Win32DwmUxThemeBridge.resolveTitleBarPalette(
@@ -262,116 +248,93 @@ class WindowsNativeTitleBarTest {
             kind = Win32TitleBarKind.STANDARD_WINDOW,
             generation = Win32VisualStyleGeneration.VISTA_7_AERO_GLASS
         )
-        assertTrue(aeroGlass.useTransparentDwmBackdrop)
-        assertTrue(aeroGlass.drawAeroTextGlow)
-        assertTrue(aeroGlass.dwmDrawsCaptionButtons)
+        expect(aeroGlass.useTransparentDwmBackdrop).toBe(true)
+        expect(aeroGlass.drawAeroTextGlow).toBe(true)
+        expect(aeroGlass.dwmDrawsCaptionButtons).toBe(true)
+
     }
 
-    @Test
-    fun testHitTestingStandardWindowVsToolWindowAndEmbeddedComponents() {
+
+    it("testHitTestingStandardWindowVsToolWindowAndEmbeddedComponents") {
+
         val winW = 800
 
         // Standard Window (34px height, 46px buttons: Minimize, Maximize, Close + left icon)
-        assertEquals(
-            HTSYSMENU,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = 14,
                 cy = 16,
                 windowWidth = winW,
                 titleBarHeight = 34,
                 kind = Win32TitleBarKind.STANDARD_WINDOW
-            )
-        )
-        assertEquals(
-            HTCLOSE,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+            )).toEqual(HTSYSMENU)
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = winW - 10,
                 cy = 16,
                 windowWidth = winW,
                 titleBarHeight = 34,
                 kind = Win32TitleBarKind.STANDARD_WINDOW
-            )
-        )
-        assertEquals(
-            HTMAXBUTTON,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+            )).toEqual(HTCLOSE)
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = winW - 60,
                 cy = 16,
                 windowWidth = winW,
                 titleBarHeight = 34,
                 kind = Win32TitleBarKind.STANDARD_WINDOW
-            )
-        )
-        assertEquals(
-            HTMINBUTTON,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+            )).toEqual(HTMAXBUTTON)
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = winW - 110,
                 cy = 16,
                 windowWidth = winW,
                 titleBarHeight = 34,
                 kind = Win32TitleBarKind.STANDARD_WINDOW
-            )
-        )
-        assertEquals(
-            HTCLIENT,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+            )).toEqual(HTMINBUTTON)
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = 60,
                 cy = 16,
                 windowWidth = winW,
                 titleBarHeight = 34,
                 kind = Win32TitleBarKind.STANDARD_WINDOW,
                 hasInteractiveComponentAtPoint = true
-            )
-        )
+            )).toEqual(HTCLIENT)
 
         // Tool Window (26px height, 28px close button only, no icon, no minimize/maximize)
-        assertEquals(
-            HTCAPTION,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = 14,
                 cy = 12,
                 windowWidth = 400,
                 titleBarHeight = 26,
                 kind = Win32TitleBarKind.TOOL_WINDOW
-            )
-        )
-        assertEquals(
-            HTCLOSE,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+            )).toEqual(HTCAPTION)
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = 400 - 10,
                 cy = 12,
                 windowWidth = 400,
                 titleBarHeight = 26,
                 kind = Win32TitleBarKind.TOOL_WINDOW
-            )
-        )
+            )).toEqual(HTCLOSE)
         // Area to the left of the 28px tool close button is HTCAPTION (not HTMAXBUTTON/HTMINBUTTON!)
-        assertEquals(
-            HTCAPTION,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = 400 - 40,
                 cy = 12,
                 windowWidth = 400,
                 titleBarHeight = 26,
                 kind = Win32TitleBarKind.TOOL_WINDOW
-            )
-        )
+            )).toEqual(HTCAPTION)
         // Embedded component in tool titlebar returns HTCLIENT
-        assertEquals(
-            HTCLIENT,
-            Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+        expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                 cx = 400 - 50,
                 cy = 12,
                 windowWidth = 400,
                 titleBarHeight = 26,
                 kind = Win32TitleBarKind.TOOL_WINDOW,
                 hasInteractiveComponentAtPoint = true
-            )
-        )
+            )).toEqual(HTCLIENT)
+
     }
 
-    @Test
-    fun testClassTokenCacheAndInteractiveCardPageScrollbarHoverDragAndWheel() {
+
+    it("testClassTokenCacheAndInteractiveCardPageScrollbarHoverDragAndWheel") {
+
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         val prevVisualTest = Win32NativeWindowHost.visualTestMode
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = true
@@ -413,16 +376,16 @@ class WindowsNativeTitleBarTest {
             val rootImpl = rootContainer.ensureNativeImpl() as DesktopBaseNativeImpl<*>
             val firstTokenSet = rootImpl.getClassTokensSet()
             val secondTokenSet = rootImpl.getClassTokensSet()
-            assertSame(firstTokenSet, secondTokenSet)
-            assertTrue(rootImpl.hasClass("w-100"))
-            assertFalse(rootImpl.hasClass("non-existent-class"))
+            expect(secondTokenSet === firstTokenSet).toBe(true)
+            expect(rootImpl.hasClass("w-100")).toBe(true)
+            expect(rootImpl.hasClass("non-existent-class")).toBe(false)
 
             val hwnd = Win32NativeWindowHost.activeHwnd
-            assertTrue(hwnd != null, "Expected active Win32 HWND")
+            expect(hwnd).toBeNotNull(); if (hwnd == null) throw AssertionError("Expected activeHwnd to be non-null")
             val scrollViewImpl = scrollView.ensureNativeImpl() as WindowsScrollViewNativeImpl
             val svHwnd = scrollViewImpl.nativeWidget.hwnd
-            assertNotNull(svHwnd, "Expected retained ScrollView HWND")
-            assertTrue((GetWindowLongW(svHwnd, GWL_STYLE) and WS_VSCROLL) != 0, "ScrollView HWND must expose WS_VSCROLL")
+            expect(svHwnd).toBeNotNull(); if (svHwnd == null) throw AssertionError("Expected svHwnd to be non-null")
+            expect((GetWindowLongW(svHwnd, GWL_STYLE) and WS_VSCROLL) != 0).toBe(true)
 
             fun queryScrollInfo(targetHwnd: HWND): Triple<Int, Int, Int> = memScoped {
                 val si = alloc<SCROLLINFO>()
@@ -434,9 +397,9 @@ class WindowsNativeTitleBarTest {
 
             val (maxRange, pageSize, initialPos) = queryScrollInfo(svHwnd)
             val maxScroll = (maxRange + 1 - pageSize).coerceAtLeast(0)
-            assertTrue(maxScroll > 0, "Expected positive Win32 SCROLLINFO maxScroll for 45 cards, got max=$maxRange page=$pageSize")
-            assertEquals(0, initialPos)
-            assertEquals(0, scrollViewImpl.currentScrollY())
+            expect(maxScroll > 0).toBe(true)
+            expect(initialPos).toEqual(0)
+            expect(scrollViewImpl.currentScrollY()).toEqual(0)
 
             val svBounds = scrollViewImpl.nativeWidget.bounds
             val svCenterX = svBounds.x + svBounds.width / 2
@@ -444,37 +407,39 @@ class WindowsNativeTitleBarTest {
 
             // 1. Hover over the retained child HWND hierarchy inside ScrollView
             val hoveredTarget = Win32ControlMessageRouter.findDeepestHitChildHwnd(hwnd, svCenterX, svCenterY)
-            assertTrue(hoveredTarget != hwnd, "Expected hover hit inside ScrollView retained child hierarchy")
+            expect(hoveredTarget != hwnd).toBe(true)
             Win32NativeWindowHost.simulateMouseMove(svCenterX, svCenterY, hwnd)
 
             // 2. Native WM_VSCROLL paging -> updates ScrollView offset and Win32 SCROLLINFO.nPos
             SendMessageW(svHwnd, WM_VSCROLL.toUInt(), SB_PAGEDOWN.toULong(), 0L)
             Win32NativeWindowHost.pumpVisualWindowEvents(16L)
             val scrolledPos = scrollViewImpl.currentScrollY()
-            assertTrue(scrolledPos > 0, "Expected WM_VSCROLL SB_PAGEDOWN to increase scrollY, got $scrolledPos")
+            expect(scrolledPos > 0).toBe(true)
             val (_, _, win32PosAfterPage) = queryScrollInfo(svHwnd)
-            assertEquals(scrolledPos, win32PosAfterPage, "SCROLLINFO nPos must stay synchronized with ScrollView scrollY")
+            expect(win32PosAfterPage).toEqual(scrolledPos)
 
             // 3. Mouse wheel down -> scrollY increases further via WM_MOUSEWHEEL bubbling
             Win32NativeWindowHost.handleMouseWheelAt(hwnd, svCenterX, svCenterY, -120)
             Win32NativeWindowHost.pumpVisualWindowEvents(16L)
             val afterWheelScrollY = scrollViewImpl.currentScrollY()
-            assertTrue(afterWheelScrollY > scrolledPos, "Expected wheel to advance scrollY from $scrolledPos, got $afterWheelScrollY")
+            expect(afterWheelScrollY > scrolledPos).toBe(true)
 
             // 4. Programmatic scrollView.scrollTo(0, 0) -> resets scrollY and Win32 SCROLLINFO.nPos to 0
             scrollView.scrollTo(0, 0)
             RedrawWindow(hwnd, null, null, (RDW_INVALIDATE or RDW_UPDATENOW or RDW_ALLCHILDREN).toUInt())
-            assertEquals(0, scrollViewImpl.currentScrollY())
-            assertEquals(0, queryScrollInfo(svHwnd).third)
+            expect(scrollViewImpl.currentScrollY()).toEqual(0)
+            expect(queryScrollInfo(svHwnd).third).toEqual(0)
         } finally {
             Win32NativeWindowHost.closeAllVisualWindows()
             Win32NativeWindowHost.visualTestMode = prevVisualTest
             WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun testAssetPanelRenderingAndInteractionLagBenchmark() {
+
+    it("testAssetPanelRenderingAndInteractionLagBenchmark") {
+
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         val prevVisualTest = Win32NativeWindowHost.visualTestMode
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = true
@@ -531,10 +496,10 @@ class WindowsNativeTitleBarTest {
             Win32NativeWindowHost.pumpVisualWindowEvents(24L)
 
             val hwnd = Win32NativeWindowHost.activeHwnd
-            assertTrue(hwnd != null, "Expected active Win32 HWND for Asset Panel benchmark")
+            expect(hwnd).toBeNotNull(); if (hwnd == null) throw AssertionError("Expected activeHwnd to be non-null")
             val scrollViewImpl = scrollView.ensureNativeImpl() as WindowsScrollViewNativeImpl
             val svHwnd = scrollViewImpl.nativeWidget.hwnd
-            assertNotNull(svHwnd, "Expected retained ScrollView HWND for Asset Panel benchmark")
+            expect(svHwnd).toBeNotNull(); if (svHwnd == null) throw AssertionError("Expected svHwnd to be non-null")
 
             // Warm-up frames
             repeat(3) {
@@ -548,10 +513,7 @@ class WindowsNativeTitleBarTest {
                 GetScrollInfo(svHwnd, SB_VERT, si.ptr)
                 (si.nMax + 1 - si.nPage.toInt()).coerceAtLeast(0)
             }
-            assertTrue(
-                maxScroll > 0,
-                "Expected positive maxScrollY for 60 nested DCApp Asset Manager cards, got $maxScroll"
-            )
+            expect(maxScroll > 0).toBe(true)
 
             val clock = kotlin.time.TimeSource.Monotonic
 
@@ -619,31 +581,21 @@ class WindowsNativeTitleBarTest {
                     "wheel(avg=${avgWheelMs}ms, p95=${p95WheelMs}ms)"
             )
 
-            assertTrue(
-                avgPaintMs < 2.5,
-                "Expected Asset Panel full paint avg < 2.5ms for native responsiveness, got ${avgPaintMs}ms (p95=${p95PaintMs}ms)"
-            )
-            assertTrue(
-                avgHoverMs < 1.0,
-                "Expected Asset Panel mouse hover avg < 1.0ms for native responsiveness, got ${avgHoverMs}ms (p95=${p95HoverMs}ms)"
-            )
-            assertTrue(
-                avgDragMs < 2.5,
-                "Expected Asset Panel scrollbar drag step avg < 2.5ms for native responsiveness, got ${avgDragMs}ms (p95=${p95DragMs}ms)"
-            )
-            assertTrue(
-                avgWheelMs < 2.5,
-                "Expected Asset Panel wheel scroll step avg < 2.5ms for native responsiveness, got ${avgWheelMs}ms (p95=${p95WheelMs}ms)"
-            )
+            expect(avgPaintMs < 2.5).toBe(true)
+            expect(avgHoverMs < 1.0).toBe(true)
+            expect(avgDragMs < 2.5).toBe(true)
+            expect(avgWheelMs < 2.5).toBe(true)
         } finally {
             Win32NativeWindowHost.closeAllVisualWindows()
             Win32NativeWindowHost.visualTestMode = prevVisualTest
             WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun testDialogWindowCreatesSeparateAttachedNativeWindowInsteadOfOverlay() {
+
+    it("testDialogWindowCreatesSeparateAttachedNativeWindowInsteadOfOverlay") {
+
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = false
         try {
@@ -659,30 +611,32 @@ class WindowsNativeTitleBarTest {
             dialog.setWindowSize(com.nexustools.genericui.geometry.Size(480, 320))
             dialog.open(mainWindow)
 
-            assertTrue(dialog.isWindowShown)
-            assertTrue(mainWindow.attachedDialogWindows.contains(dialog))
-            assertTrue(mainWindow.childWindows.contains(dialog))
+            expect(dialog.isWindowShown).toBe(true)
+            expect(mainWindow.attachedDialogWindows.contains(dialog)).toBe(true)
+            expect(mainWindow.childWindows.contains(dialog)).toBe(true)
 
             @Suppress("UNCHECKED_CAST")
             val dialogImpl = dialog.ensureNativeImpl() as DesktopDialogWindowNativeImpl<Win32HwndHandle>
-            assertEquals(true, dialogImpl.nativeWidget.attributes["isSeparateNativeWindow"])
-            assertEquals(false, dialogImpl.nativeWidget.attributes["inWindowOverlay"])
-            assertEquals(true, dialogImpl.nativeWidget.attributes["attachedToMainWindow"])
-            assertTrue((dialogImpl.nativeWidget.dwExStyle and Win32HwndHandle.WS_EX_DLGMODALFRAME) != 0L)
+            expect(dialogImpl.nativeWidget.attributes["isSeparateNativeWindow"]).toEqual(true)
+            expect(dialogImpl.nativeWidget.attributes["inWindowOverlay"]).toEqual(false)
+            expect(dialogImpl.nativeWidget.attributes["attachedToMainWindow"]).toEqual(true)
+            expect((dialogImpl.nativeWidget.dwExStyle and Win32HwndHandle.WS_EX_DLGMODALFRAME) != 0L).toBe(true)
 
             mainWindow.bringToFront()
-            assertTrue(dialogImpl.zOrderLayer > mainImpl.zOrderLayer)
+            expect(dialogImpl.zOrderLayer > mainImpl.zOrderLayer).toBe(true)
 
             dialog.close()
-            assertFalse(dialog.isWindowShown)
-            assertFalse(mainWindow.attachedDialogWindows.contains(dialog))
+            expect(dialog.isWindowShown).toBe(false)
+            expect(mainWindow.attachedDialogWindows.contains(dialog)).toBe(false)
         } finally {
             WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun testWin32DialogBackdropDismissPopupMouseCaptureAndTextInputFocusTracking() {
+
+    it("testWin32DialogBackdropDismissPopupMouseCaptureAndTextInputFocusTracking") {
+
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = false
         com.nexustools.genericui.event.PopupMouseCaptureManager.clear()
@@ -724,70 +678,72 @@ class WindowsNativeTitleBarTest {
 
             // 1. Popup Mouse Capture & Outside-Click Swallow
             popupPanel.isVisible = true
-            assertTrue(com.nexustools.genericui.event.PopupMouseCaptureManager.hasActivePopup)
+            expect(com.nexustools.genericui.event.PopupMouseCaptureManager.hasActivePopup).toBe(true)
             val popupChildImpl = popupChildButton.ensureNativeImpl() as DesktopBaseNativeImpl<*>
 
             // Clicking a child button inside the popup executes its click handler and keeps the popup open
             popupChildImpl.dispatchClick()
-            assertEquals(1, popupChildClicks)
-            assertTrue(popupPanel.isVisible)
+            expect(popupChildClicks).toEqual(1)
+            expect(popupPanel.isVisible).toBe(true)
 
             // Clicking the underlying button outside the popup swallows the click and dismisses the popup
             val outsidePt = com.nexustools.genericui.event.PointerEvent(x = 200f, y = 200f)
             underlyingImpl.dispatchPointerDown(outsidePt)
             underlyingImpl.dispatchPointerUp(outsidePt)
             underlyingImpl.dispatchClick()
-            assertEquals(0, underlyingClicks)
-            assertFalse(popupPanel.isVisible)
-            assertFalse(com.nexustools.genericui.event.PopupMouseCaptureManager.hasActivePopup)
+            expect(underlyingClicks).toEqual(0)
+            expect(popupPanel.isVisible).toBe(false)
+            expect(com.nexustools.genericui.event.PopupMouseCaptureManager.hasActivePopup).toBe(false)
 
             // Subsequent click on the underlying button now fires normally
             underlyingImpl.dispatchClick()
-            assertEquals(1, underlyingClicks)
+            expect(underlyingClicks).toEqual(1)
 
             // 2. Modal Dialog Backdrop Dismiss
             val dialog = DialogWindow(title = "Details", modal = true)
             dialog.open(mainWindow)
-            assertTrue(dialog.isWindowShown)
+            expect(dialog.isWindowShown).toBe(true)
 
             @Suppress("UNCHECKED_CAST")
             val dialogImpl = dialog.ensureNativeImpl() as DesktopDialogWindowNativeImpl<Win32HwndHandle>
-            assertTrue(dialogImpl.isBackdropDismissAllowed())
+            expect(dialogImpl.isBackdropDismissAllowed()).toBe(true)
             dialogImpl.dismissOnBackdropClick()
-            assertFalse(dialog.isWindowShown)
+            expect(dialog.isWindowShown).toBe(false)
 
             // 3. TextInput Focus & Window Shortcut Suppression
             var shortcutHits = 0
             root.onKeyDown = { shortcutHits++ }
 
             searchImpl.setFocusedState(true)
-            assertTrue(com.nexustools.genericui.event.InputFocusManager.isTypingInTextInput)
+            expect(com.nexustools.genericui.event.InputFocusManager.isTypingInTextInput).toBe(true)
             rootImpl.dispatchKeyDown(com.nexustools.genericui.event.KeyEvent(key = " ", code = "Space"))
-            assertEquals(0, shortcutHits)
+            expect(shortcutHits).toEqual(0)
 
             searchImpl.setFocusedState(false)
-            assertFalse(com.nexustools.genericui.event.InputFocusManager.isTypingInTextInput)
+            expect(com.nexustools.genericui.event.InputFocusManager.isTypingInTextInput).toBe(false)
             rootImpl.dispatchKeyDown(com.nexustools.genericui.event.KeyEvent(key = " ", code = "Space"))
-            assertEquals(1, shortcutHits)
+            expect(shortcutHits).toEqual(1)
         } finally {
             com.nexustools.genericui.event.PopupMouseCaptureManager.clear()
             com.nexustools.genericui.event.InputFocusManager.reset()
             WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun testDwmExtendTopMarginCollapsesToOnePixelOnSolidWin10And11TitleBars() {
+
+    it("testDwmExtendTopMarginCollapsesToOnePixelOnSolidWin10And11TitleBars") {
+
         val win11Palette = Win32DwmUxThemeBridge.resolveTitleBarPalette(
             hwnd = null,
             generation = Win32VisualStyleGeneration.WIN11_MICA_FLUENT,
             isDark = true,
             colorPrevalence = false
         )
-        assertFalse(win11Palette.useTransparentDwmBackdrop)
-        assertFalse(win11Palette.dwmDrawsCaptionButtons)
-        assertEquals(1, Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(40, win11Palette))
-        assertEquals(0, Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(0, win11Palette))
+        expect(win11Palette.useTransparentDwmBackdrop).toBe(false)
+        expect(win11Palette.dwmDrawsCaptionButtons).toBe(false)
+        expect(Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(40, win11Palette)).toEqual(1)
+        expect(Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(0, win11Palette)).toEqual(0)
 
         val win10Palette = Win32DwmUxThemeBridge.resolveTitleBarPalette(
             hwnd = null,
@@ -795,7 +751,7 @@ class WindowsNativeTitleBarTest {
             isDark = false,
             colorPrevalence = false
         )
-        assertEquals(1, Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(40, win10Palette))
+        expect(Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(40, win10Palette)).toEqual(1)
 
         val aeroGlassPalette = Win32DwmUxThemeBridge.resolveTitleBarPalette(
             hwnd = null,
@@ -803,13 +759,15 @@ class WindowsNativeTitleBarTest {
             isDark = false,
             colorPrevalence = false
         )
-        assertTrue(aeroGlassPalette.useTransparentDwmBackdrop)
-        assertTrue(aeroGlassPalette.dwmDrawsCaptionButtons)
-        assertEquals(40, Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(40, aeroGlassPalette))
+        expect(aeroGlassPalette.useTransparentDwmBackdrop).toBe(true)
+        expect(aeroGlassPalette.dwmDrawsCaptionButtons).toBe(true)
+        expect(Win32DwmUxThemeBridge.resolveEffectiveExtendTopMarginPx(40, aeroGlassPalette)).toEqual(40)
+
     }
 
-    @Test
-    fun testCustomCaptionButtonsEatNcHoverAndDragOffCancelOnLiveHwnd() {
+
+    it("testCustomCaptionButtonsEatNcHoverAndDragOffCancelOnLiveHwnd") {
+
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         val prevVisualTest = Win32NativeWindowHost.visualTestMode
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = true
@@ -835,48 +793,46 @@ class WindowsNativeTitleBarTest {
             Win32NativeWindowHost.pumpVisualWindowEvents(24L)
 
             val mainImpl = mainWindow.ensureNativeImpl() as WindowsWindowNativeImpl
-            val hwnd = assertNotNull(Win32NativeWindowHost.resolveHwndForWindow(mainImpl))
-            assertTrue(IsWindow(hwnd) != 0)
-            assertEquals(0, Win32ControlMessageRouter.batchingHostLayoutDepth)
+            val hwnd = (Win32NativeWindowHost.resolveHwndForWindow(mainImpl)).also { expect(it).toBeNotNull() }!!
+            expect(IsWindow(hwnd) != 0).toBe(true)
+            expect(Win32ControlMessageRouter.batchingHostLayoutDepth).toEqual(0)
 
             // Icon disabled -> icon hit-test must yield HTCAPTION instead of HTSYSMENU
-            assertEquals(
-                HTCAPTION,
-                Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
+            expect(Win32NativeTitleBarRenderer.hitTestLocalCoordinates(
                     cx = 16,
                     cy = 16,
                     windowWidth = 480,
                     titleBarHeight = 40,
                     showWindowIcon = false
-                )
-            )
-            assertFalse(Win32NativeTitleBarRenderer.isPointInCaptionButtonOrIcon(hwnd, 16, 16))
-            assertTrue(Win32NativeTitleBarRenderer.isPointInCaptionButtonOrIcon(hwnd, 468, 16))
+                )).toEqual(HTCAPTION)
+            expect(Win32NativeTitleBarRenderer.isPointInCaptionButtonOrIcon(hwnd, 16, 16)).toBe(false)
+            expect(Win32NativeTitleBarRenderer.isPointInCaptionButtonOrIcon(hwnd, 468, 16)).toBe(true)
 
             val dwmButtons = Win32NativeTitleBarRenderer.doesDwmDrawCaptionButtons(hwnd)
             if (!dwmButtons) {
                 val moveRes = Win32NativeWindowHost.handleHostWndProc(hwnd, WM_NCMOUSEMOVE.toUInt(), HTCLOSE.toULong(), 0L)
-                assertEquals(0L, moveRes, "WM_NCMOUSEMOVE over custom close button must return 0L to prevent DefWindowProcW ghost buttons")
-                assertEquals(HTCLOSE, Win32NativeTitleBarRenderer.getHoveredNcButton(hwnd))
+                expect(moveRes).toEqual(0L)
+                expect(Win32NativeTitleBarRenderer.getHoveredNcButton(hwnd)).toEqual(HTCLOSE)
 
                 val leaveRes = Win32NativeWindowHost.handleHostWndProc(hwnd, WM_NCMOUSELEAVE.toUInt(), 0uL, 0L)
-                assertEquals(0L, leaveRes, "WM_NCMOUSELEAVE must return 0L when custom caption buttons are active")
-                assertEquals(0, Win32NativeTitleBarRenderer.getHoveredNcButton(hwnd))
+                expect(leaveRes).toEqual(0L)
+                expect(Win32NativeTitleBarRenderer.getHoveredNcButton(hwnd)).toEqual(0)
             }
 
             // Press close, drag off to HTCAPTION, release -> must cancel safely without closing window
             val downRes = Win32NativeWindowHost.handleHostWndProc(hwnd, WM_NCLBUTTONDOWN.toUInt(), HTCLOSE.toULong(), 0L)
-            assertEquals(0L, downRes)
-            assertEquals(HTCLOSE, Win32NativeTitleBarRenderer.getPressedNcButton(hwnd))
+            expect(downRes).toEqual(0L)
+            expect(Win32NativeTitleBarRenderer.getPressedNcButton(hwnd)).toEqual(HTCLOSE)
 
             val dragOffUpRes = Win32NativeWindowHost.handleHostWndProc(hwnd, WM_NCLBUTTONUP.toUInt(), HTCAPTION.toULong(), 0L)
-            assertEquals(0L, dragOffUpRes, "Dragged-off WM_NCLBUTTONUP must consume message cleanly without closing")
-            assertEquals(0, Win32NativeTitleBarRenderer.getPressedNcButton(hwnd))
-            assertTrue(IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0)
+            expect(dragOffUpRes).toEqual(0L)
+            expect(Win32NativeTitleBarRenderer.getPressedNcButton(hwnd)).toEqual(0)
+            expect(IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0).toBe(true)
         } finally {
             Win32NativeWindowHost.closeAllVisualWindows()
             Win32NativeWindowHost.visualTestMode = prevVisualTest
             WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = prevInteractive
         }
+
     }
 }

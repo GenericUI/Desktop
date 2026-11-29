@@ -151,10 +151,6 @@ class SwingStyledComponentImpl(
         nativeWidget.isOpaque = false
         nativeWidget.putClientProperty("backdropBlurPx", current.backdropBlurPx)
         nativeWidget.putClientProperty("backdropFilter", effBackdrop ?: current.backdropFilter)
-        nativeWidget.putClientProperty(
-            "-webkit-backdrop-filter",
-            effBackdrop?.toCssString()
-        )
         nativeWidget.putClientProperty("styledComponentVisuals", current)
         nativeWidget.putClientProperty("styledComponentFocused", focused)
         nativeWidget.putClientProperty("backgroundColor", current.backgroundColor)
@@ -175,9 +171,9 @@ class SwingStyledComponentImpl(
         val computedOpacity = lastAppliedComputedOpacity
         val preserveTransitionOpacity = computedOpacity != null &&
             current.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacity() - computedOpacity) > 0.0001f
+            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
         if (!preserveTransitionOpacity) {
-            current.opacity?.let { setOpacity(it) }
+            current.opacity?.let { setOpacityInternal(it) }
         }
         current.padding?.let { pad ->
             nativeWidget.border = BorderFactory.createEmptyBorder(pad.top, pad.left, pad.bottom, pad.right)

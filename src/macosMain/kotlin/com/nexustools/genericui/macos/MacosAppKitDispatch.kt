@@ -13,17 +13,17 @@ import kotlinx.cinterop.useContents
 import platform.AppKit.NSView
 import platform.AppKit.NSWindowAbove
 import platform.AppKit.frameForAlignmentRect
+import platform.CoreGraphics.CGAffineTransformMake
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSOrderedAscending
 import platform.Foundation.NSOrderedDescending
 import platform.Foundation.NSOrderedSame
 import platform.Foundation.NSThread
 import platform.QuartzCore.CATransaction
+import platform.QuartzCore.CATransform3DConcat
 import platform.QuartzCore.CATransform3DIdentity
+import platform.QuartzCore.CATransform3DMakeAffineTransform
 import platform.QuartzCore.CATransform3DMakeTranslation
-import platform.QuartzCore.CATransform3DRotate
-import platform.QuartzCore.CATransform3DScale
-import platform.QuartzCore.CATransform3DTranslate
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import kotlin.math.PI
@@ -288,11 +288,13 @@ internal object MacosAppKitDispatch {
 
         val w = bounds.width.coerceAtLeast(0).toDouble()
         val h = bounds.height.coerceAtLeast(0).toDouble()
-        val hasLayerTransform = transform != null &&
-            !transform.isIdentity &&
-            (transform.scaleX != 1f || transform.scaleY != 1f || transform.rotateDeg != 0f) &&
-            w > 0.0 &&
-            h > 0.0
+        val affine = if (transform != null && !transform.isIdentity && w > 0.0 && h > 0.0) {
+            transform.toAffineMatrix2D(w.toFloat(), h.toFloat())
+        } else {
+            null
+        }
+        val hasLayerTransform = affine != null &&
+            (affine.a != 1f || affine.b != 0f || affine.c != 0f || affine.d != 1f)
 
         if (handle?.hasNonIdentityLayerTransform == true || (handle == null && transform != null && !hasLayerTransform)) {
             view.layer?.let { layer ->
@@ -342,10 +344,7 @@ internal object MacosAppKitDispatch {
             }
         }
 
-        if (hasLayerTransform) {
-            val sx = transform!!.scaleX.toDouble()
-            val sy = transform.scaleY.toDouble()
-            val rotRad = transform.rotateDeg.toDouble() * (PI / 180.0)
+        if (hasLayerTransform && affine != null) {
             view.setWantsLayer(true)
             val layer = view.layer
             if (layer != null) {
@@ -354,15 +353,19 @@ internal object MacosAppKitDispatch {
                 val cx = (0.5 - ax) * w
                 val cy = (0.5 - ay) * h
 
-                var matrix = CATransform3DMakeTranslation(cx, cy, 0.0)
-                if (rotRad != 0.0) {
-                    matrix = CATransform3DRotate(matrix, rotRad, 0.0, 0.0, 1.0)
-                }
-                if (sx != 1.0 || sy != 1.0) {
-                    matrix = CATransform3DScale(matrix, sx, sy, 1.0)
-                }
-                matrix = CATransform3DTranslate(matrix, -cx, -cy, 0.0)
-                layer.transform = matrix
+                val t1 = CATransform3DMakeTranslation(cx, cy, 0.0)
+                val core = CATransform3DMakeAffineTransform(
+                    CGAffineTransformMake(
+                        affine.a.toDouble(),
+                        affine.b.toDouble(),
+                        affine.c.toDouble(),
+                        affine.d.toDouble(),
+                        0.0,
+                        0.0
+                    )
+                )
+                val t2 = CATransform3DMakeTranslation(-cx, -cy, 0.0)
+                layer.transform = CATransform3DConcat(CATransform3DConcat(t2, core), t1)
             }
         }
 

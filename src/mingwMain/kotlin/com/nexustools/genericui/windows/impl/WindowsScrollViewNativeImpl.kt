@@ -9,6 +9,7 @@ import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.dialog.DesktopDialogWindowNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopPopoverNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopScrollViewNativeImpl
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -153,6 +154,7 @@ class WindowsScrollViewNativeImpl(
                 relayoutChildrenOffset(sorted)
             }
         }
+        syncOverflowPolicy(OverflowBehavior.AUTO, OverflowBehavior.AUTO)
         nativeWidget.onScrollCallback = { msg, wParam, _ ->
             handleScrollMessage(msg.toInt(), wParam)
         }
@@ -215,6 +217,27 @@ class WindowsScrollViewNativeImpl(
         return fallbackW to fallbackH
     }
 
+    override fun getScrollX(): Int = scrollX
+
+    override fun getScrollY(): Int = scrollY
+
+    override fun getScrollWidth(): Int = max(contentW, resolveViewportSize().first)
+
+    override fun getScrollHeight(): Int = max(contentH, resolveViewportSize().second)
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean {
+        scrollToInternal(x, y, skipMetricsSync = false)
+        return true
+    }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        val nextX = if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) 0 else scrollX
+        val nextY = if (overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE) 0 else scrollY
+        if (nextX != scrollX || nextY != scrollY) {
+            scrollToInternal(nextX, nextY, skipMetricsSync = false)
+        }
+    }
+
     override fun scrollTo(x: Int, y: Int) {
         scrollToInternal(x, y, skipMetricsSync = false)
     }
@@ -235,11 +258,20 @@ class WindowsScrollViewNativeImpl(
         }
         val maxX = max(0, contentW - viewW)
         val maxY = max(0, contentH - viewH)
-        val targetX = x.coerceIn(0, maxX)
-        val targetY = y.coerceIn(0, maxY)
+        val targetX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) {
+            0
+        } else {
+            x.coerceIn(0, maxX)
+        }
+        val targetY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) {
+            0
+        } else {
+            y.coerceIn(0, maxY)
+        }
         if (targetX == scrollX && targetY == scrollY) return
         scrollX = targetX
         scrollY = targetY
+        setStoredScrollPosition(targetX, targetY, fireListener = true)
         nativeWidget.hwnd?.let { hwnd ->
             updateScrollBarInfo(hwnd, viewW, viewH)
         }

@@ -19,62 +19,97 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.system.PermissionStatus
 import com.nexustools.genericui.enums.system.PermissionType
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class DesktopCommonBasesAndLayoutTest {
+@JestSuite
+val desktopCommonBasesAndLayoutSuite: JestSuiteNode = jestSuite("DesktopCommonBasesAndLayoutTest") {
 
-    @Test
-    fun desktopLayoutFactoryCreatesLargeScreenDesktopImpls() {
+    it("desktopLayoutFactoryCreatesLargeScreenDesktopImpls") {
+
         val impl = DesktopLayoutFactory.createAdaptiveCardLayout(AdaptiveCardLayout())
-        assertTrue(impl is DesktopAdaptiveCardLayoutImpl)
+        expect(impl is DesktopAdaptiveCardLayoutImpl).toBe(true)
+
     }
 
-    @Test
-    fun unimplementedDesktopOsServiceBasesFailFastWithoutSilentStubs() {
+
+    it("unimplementedDesktopOsServiceBasesFailFastWithoutSilentStubs") {
+
         val dialogs = DesktopStandardDialogsNativeImpl("TestToolkit")
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure1: Throwable? = null
+        try {
             dialogs.showAlert(null, "Title", "Body", BootstrapType.INFO, "OK") {}
+        } catch (t: Throwable) {
+            caughtFailure1 = t
         }
-        assertFailsWith<UnsupportedOperationException> {
+        expect(caughtFailure1 is UnsupportedOperationException).toBe(true)
+        var caughtFailure2: Throwable? = null
+        try {
             dialogs.showConfirm(null, "Title", "Body", "Yes", "No", BootstrapType.WARNING) {}
+        } catch (t: Throwable) {
+            caughtFailure2 = t
         }
-        assertFailsWith<UnsupportedOperationException> {
+        expect(caughtFailure2 is UnsupportedOperationException).toBe(true)
+        var caughtFailure3: Throwable? = null
+        try {
             dialogs.showColorChooser(null, "Color", RgbaColor(10, 20, 30, 255)) {}
+        } catch (t: Throwable) {
+            caughtFailure3 = t
         }
+        expect(caughtFailure3 is UnsupportedOperationException).toBe(true)
 
         val network = DesktopNetworkMonitorNativeImpl("TestToolkit")
-        assertFailsWith<UnsupportedOperationException> { network.isOnline() }
+        var caughtFailure4: Throwable? = null
+        try {
+            network.isOnline()
+        } catch (t: Throwable) {
+            caughtFailure4 = t
+        }
+        expect(caughtFailure4 is UnsupportedOperationException).toBe(true)
         val changes = mutableListOf<Boolean>()
         network.setOnConnectivityChanged { changes.add(it) }
         network.setSimulatedOnlineState(false)
-        assertFalse(network.isOnline())
+        expect(network.isOnline()).toBe(false)
         network.setSimulatedOnlineState(true)
-        assertTrue(network.isOnline())
-        assertEquals(listOf(false, true), changes)
+        expect(network.isOnline()).toBe(true)
+        expect(changes).toEqual(listOf(false, true))
 
         val notifications = DesktopNotificationManagerNativeImpl("TestToolkit")
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure5: Throwable? = null
+        try {
             notifications.showNotification(Notification(id = "n1", title = "Hi", body = "Test"))
+        } catch (t: Throwable) {
+            caughtFailure5 = t
         }
+        expect(caughtFailure5 is UnsupportedOperationException).toBe(true)
 
         val permissions = DesktopPermissionManagerNativeImpl("TestToolkit")
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure6: Throwable? = null
+        try {
             permissions.checkPermission(PermissionType.CAMERA)
+        } catch (t: Throwable) {
+            caughtFailure6 = t
         }
+        expect(caughtFailure6 is UnsupportedOperationException).toBe(true)
         permissions.setPermissionOverride(PermissionType.CAMERA, PermissionStatus.DENIED)
-        assertEquals(PermissionStatus.DENIED, permissions.checkPermission(PermissionType.CAMERA))
+        expect(permissions.checkPermission(PermissionType.CAMERA)).toEqual(PermissionStatus.DENIED)
 
         val tray = DesktopSystemTrayNativeImpl()
-        assertFalse(tray.isSupported)
-        assertFailsWith<UnsupportedOperationException> { tray.setTooltip("Test") }
+        expect(tray.isSupported).toBe(false)
+        var caughtFailure7: Throwable? = null
+        try {
+            tray.setTooltip("Test")
+        } catch (t: Throwable) {
+            caughtFailure7 = t
+        }
+        expect(caughtFailure7 is UnsupportedOperationException).toBe(true)
+
     }
 
-    @Test
-    fun fileBrowserBaseFailsWithoutSimulatedPathsAndDispatchesExplicitSelections() {
+
+    it("fileBrowserBaseFailsWithoutSimulatedPathsAndDispatchesExplicitSelections") {
+
         val browser = DesktopFileBrowserDialogNativeImpl("TestDialog")
         val req = FileBrowserRequest(title = "Open")
         var selectedNames = emptyList<String>()
@@ -85,23 +120,30 @@ class DesktopCommonBasesAndLayoutTest {
 
             override fun onCancelled() {}
         }
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure8: Throwable? = null
+        try {
             browser.showFileBrowser(null, req, cb)
+        } catch (t: Throwable) {
+            caughtFailure8 = t
         }
+        expect(caughtFailure8 is UnsupportedOperationException).toBe(true)
         browser.simulatedSelectedPaths = listOf("/tmp/sample.txt")
         browser.showFileBrowser(null, req, cb)
-        assertEquals(listOf("sample.txt"), selectedNames)
+        expect(selectedNames).toEqual(listOf("sample.txt"))
+
     }
 
-    @Test
-    fun uiTimerSchedulesAndAdvances() {
+
+    it("uiTimerSchedulesAndAdvances") {
+
         val timer = DesktopUiTimerNativeImpl("TestTimer")
         var fired = 0
         timer.setTimeout(50) { fired++ }
         timer.advanceTimeBy(40)
-        assertEquals(0, fired)
+        expect(fired).toEqual(0)
         timer.advanceTimeBy(15)
-        assertEquals(1, fired)
+        expect(fired).toEqual(1)
         timer.dispose()
+
     }
 }

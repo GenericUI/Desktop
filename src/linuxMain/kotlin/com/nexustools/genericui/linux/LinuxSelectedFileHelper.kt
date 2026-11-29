@@ -53,16 +53,6 @@ internal object LinuxSelectedFileHelper {
                 suspend { listDirectoryChildren(fullPath, includeHidden) }
             } else {
                 null
-            },
-            readableOpener = if (!isDir) {
-                suspend { LinuxPosixFileReadableNativeImpl(fullPath) }
-            } else {
-                null
-            },
-            writableOpener = if (!isDir) {
-                suspend { append -> LinuxPosixFileWritableNativeImpl(fullPath, append) }
-            } else {
-                null
             }
         )
     }

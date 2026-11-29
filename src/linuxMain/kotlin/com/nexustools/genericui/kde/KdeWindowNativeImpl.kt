@@ -568,8 +568,8 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
         if (property.equals("opacity", ignoreCase = true)) {
-            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
-            setOpacity(targetAlpha)
+            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
+            setOpacityInternal(targetAlpha)
             if (spec.durationMs <= 0f) onComplete()
         }
         return handled

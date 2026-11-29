@@ -6,6 +6,7 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.css.CssPointerEvents
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.windows.impl.WindowsButtonNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsContainerNativeImpl
@@ -30,87 +31,92 @@ import platform.windows.RECT
 import platform.windows.SendMessageW
 import platform.windows.WM_COMMAND
 import platform.windows.WM_NCHITTEST
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WindowsRetainedHwndControlsTest {
+private fun readWin32ClassName(hwnd: HWND): String = memScoped {
+    val buf = allocArray<UShortVar>(128)
+    GetClassNameW(hwnd, buf, 128)
+    buf.toKString()
+}
 
-    private fun readWin32ClassName(hwnd: HWND): String = memScoped {
-        val buf = allocArray<UShortVar>(128)
-        GetClassNameW(hwnd, buf, 128)
-        buf.toKString()
-    }
+@JestSuite
+val windowsRetainedHwndControlsSuite: JestSuiteNode = jestSuite("WindowsRetainedHwndControlsTest") {
 
-    @Test
-    fun buttonUsesNativeSystemButtonClassAndSwapsDynamicallyWithBootstrapMode() {
+    it("buttonUsesNativeSystemButtonClassAndSwapsDynamicallyWithBootstrapMode") {
+
         val prevVisual = Win32NativeWindowHost.visualTestMode
         Win32NativeWindowHost.visualTestMode = true
         val container = WindowsContainerNativeImpl()
         val btn = WindowsButtonNativeImpl()
         try {
-            assertTrue(btn.isNativeDefaultButtonMode())
-            assertEquals("Button", btn.nativeWidget.actualWin32ClassName)
-            val defaultHwnd = assertNotNull(btn.nativeWidget.hwnd)
-            assertEquals("Button", readWin32ClassName(defaultHwnd))
-            assertEquals(Win32ControlMessageRouter.getOrCreateParkingHwnd(), GetParent(defaultHwnd))
+            expect(btn.isNativeDefaultButtonMode()).toBe(true)
+            expect(btn.nativeWidget.actualWin32ClassName).toEqual("Button")
+            val defaultHwnd = (btn.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(defaultHwnd)).toEqual("Button")
+            expect(GetParent(defaultHwnd)).toEqual(Win32ControlMessageRouter.getOrCreateParkingHwnd())
 
             container.addChildNative(btn)
-            val containerHwnd = assertNotNull(container.nativeWidget.hwnd)
-            assertEquals(containerHwnd, GetParent(defaultHwnd))
+            val containerHwnd = (container.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            expect(GetParent(defaultHwnd)).toEqual(containerHwnd)
 
-            btn.setType(BootstrapType.PRIMARY)
-            assertFalse(btn.isNativeDefaultButtonMode())
-            assertEquals("Button", btn.nativeWidget.actualWin32ClassName)
-            val styledHwnd = assertNotNull(btn.nativeWidget.hwnd)
-            assertEquals("Button", readWin32ClassName(styledHwnd))
-            assertEquals(containerHwnd, GetParent(styledHwnd))
+            btn.applyComponentBootstrap(ComponentBootstrap().apply { type = BootstrapType.PRIMARY })
+            expect(btn.isNativeDefaultButtonMode()).toBe(false)
+            expect(btn.nativeWidget.actualWin32ClassName).toEqual("Button")
+            val styledHwnd = (btn.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(styledHwnd)).toEqual("Button")
+            expect(GetParent(styledHwnd)).toEqual(containerHwnd)
 
-            btn.setOutline(true)
-            assertEquals("Button", btn.nativeWidget.actualWin32ClassName)
+            btn.applyComponentBootstrap(ComponentBootstrap().apply {
+                type = BootstrapType.PRIMARY
+                outline = true
+            })
+            expect(btn.nativeWidget.actualWin32ClassName).toEqual("Button")
 
-            btn.setOutline(false)
-            btn.setType(BootstrapType.NONE)
-            assertTrue(btn.isNativeDefaultButtonMode())
-            val restoredHwnd = assertNotNull(btn.nativeWidget.hwnd)
-            assertEquals("Button", readWin32ClassName(restoredHwnd))
-            assertEquals(containerHwnd, GetParent(restoredHwnd))
+            btn.applyComponentBootstrap(ComponentBootstrap().apply {
+                type = BootstrapType.NONE
+                outline = false
+            })
+            expect(btn.isNativeDefaultButtonMode()).toBe(true)
+            val restoredHwnd = (btn.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(restoredHwnd)).toEqual("Button")
+            expect(GetParent(restoredHwnd)).toEqual(containerHwnd)
         } finally {
             btn.dispose()
             container.dispose()
             Win32NativeWindowHost.closeAllVisualWindows()
             Win32NativeWindowHost.visualTestMode = prevVisual
         }
+
     }
 
-    @Test
-    fun selectComboBoxAppliesDropdownHeightRuleAndItemHeight() = memScoped {
-        val select = WindowsSelectNativeImpl()
-        try {
-            select.setOptions(listOf("alpha" to "Alpha", "beta" to "Beta", "gamma" to "Gamma"))
-            select.setSelectedValue("beta")
-            select.setBounds(Rect(12, 14, 180, 32))
 
-            val hwnd = assertNotNull(select.nativeWidget.hwnd)
-            assertEquals("ComboBox", readWin32ClassName(hwnd))
-            val r = alloc<RECT>()
-            assertTrue(
-                SendMessageW(hwnd, 0x0152u /* CB_GETDROPPEDCONTROLRECT */, 0uL, r.ptr.toLong()) != 0L,
-                "CB_GETDROPPEDCONTROLRECT should succeed on ComboBox HWND"
-            )
-            assertTrue((r.bottom - r.top) >= 260, "ComboBox dropdown rect height must accommodate dropdown list (got ${r.bottom - r.top})")
+    it("selectComboBoxAppliesDropdownHeightRuleAndItemHeight") {
+        memScoped {
+                val select = WindowsSelectNativeImpl()
+                try {
+                    select.setOptions(listOf("alpha" to "Alpha", "beta" to "Beta", "gamma" to "Gamma"))
+                    select.setSelectedValue("beta")
+                    select.setBounds(Rect(12, 14, 180, 32))
 
-            val itemH = SendMessageW(hwnd, CB_GETITEMHEIGHT.toUInt(), (-1L).toULong(), 0L).toInt()
-            assertEquals(26, itemH)
-        } finally {
-            select.dispose()
-        }
+                    val hwnd = (select.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+                    expect(readWin32ClassName(hwnd)).toEqual("ComboBox")
+                    val r = alloc<RECT>()
+                    expect(SendMessageW(hwnd, 0x0152u /* CB_GETDROPPEDCONTROLRECT */, 0uL, r.ptr.toLong()) != 0L).toBe(true)
+                    expect((r.bottom - r.top) >= 260).toBe(true)
+
+                    val itemH = SendMessageW(hwnd, CB_GETITEMHEIGHT.toUInt(), (-1L).toULong(), 0L).toInt()
+                    expect(itemH).toEqual(26)
+                } finally {
+                    select.dispose()
+                }
+            }
     }
 
-    @Test
-    fun preMountAttachHitTestTransparentOverlayAndSyntheticClickForwardingWork() {
+
+    it("preMountAttachHitTestTransparentOverlayAndSyntheticClickForwardingWork") {
+
         val prevVisual = Win32NativeWindowHost.visualTestMode
         Win32NativeWindowHost.visualTestMode = true
         val win = WindowsWindowNativeImpl()
@@ -122,7 +128,7 @@ class WindowsRetainedHwndControlsTest {
             btn.setText("Save")
             btn.setTooltipText("Save document")
             btn.setEnabled(true)
-            btn.setOpacity(0.95f)
+            btn.applyComponentStyle(ComponentStyle().apply { opacity = 0.95f })
             btn.setOnClick { clickedCount++ }
 
             val overlayStyle = ComponentStyle().apply {
@@ -138,14 +144,14 @@ class WindowsRetainedHwndControlsTest {
             Win32NativeWindowHost.createAndShowWin32Window(win, startHidden = true)
             Win32NativeWindowHost.pumpVisualWindowEvents(16L)
 
-            val hostHwnd = assertNotNull(Win32NativeWindowHost.resolveHwndForWindow(win))
-            val rootHwnd = assertNotNull(root.nativeWidget.hwnd)
-            val btnHwnd = assertNotNull(btn.nativeWidget.hwnd)
-            val overlayHwnd = assertNotNull(passThroughOverlay.nativeWidget.hwnd)
+            val hostHwnd = (Win32NativeWindowHost.resolveHwndForWindow(win)).also { expect(it).toBeNotNull() }!!
+            val rootHwnd = (root.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            val btnHwnd = (btn.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            val overlayHwnd = (passThroughOverlay.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
 
-            assertEquals(hostHwnd, GetParent(rootHwnd))
-            assertEquals(rootHwnd, GetParent(btnHwnd))
-            assertEquals(rootHwnd, GetParent(overlayHwnd))
+            expect(GetParent(rootHwnd)).toEqual(hostHwnd)
+            expect(GetParent(btnHwnd)).toEqual(rootHwnd)
+            expect(GetParent(overlayHwnd)).toEqual(rootHwnd)
 
             val topOffset = Win32NativeWindowHost.getMainWindowTitleBarHeight(win)
             root.setBounds(Rect(0, topOffset, 400, (300 - topOffset).coerceAtLeast(100)))
@@ -157,7 +163,7 @@ class WindowsRetainedHwndControlsTest {
             Win32ControlMessageRouter.layoutChildrenBatch(rootHwnd, listOf(btn, passThroughOverlay))
 
             val hitOverlay = SendMessageW(overlayHwnd, WM_NCHITTEST.toUInt(), 0uL, 0L)
-            assertEquals(HTTRANSPARENT.toLong(), hitOverlay)
+            expect(hitOverlay).toEqual(HTTRANSPARENT.toLong())
 
             Win32NativeWindowHost.simulateMouseClick(
                 x = 60,
@@ -165,15 +171,17 @@ class WindowsRetainedHwndControlsTest {
                 targetHwnd = hostHwnd
             )
             Win32NativeWindowHost.pumpVisualWindowEvents(16L)
-            assertEquals(1, clickedCount)
+            expect(clickedCount).toEqual(1)
         } finally {
             Win32NativeWindowHost.closeAllVisualWindows()
             Win32NativeWindowHost.visualTestMode = prevVisual
         }
+
     }
 
-    @Test
-    fun splitDropdownAndNumericUpDownBuddyWireNatively() {
+
+    it("splitDropdownAndNumericUpDownBuddyWireNatively") {
+
         val container = WindowsContainerNativeImpl()
         val dropdown = WindowsDropdownNativeImpl()
         val numeric = WindowsTextInputNativeImpl()
@@ -190,19 +198,20 @@ class WindowsRetainedHwndControlsTest {
             container.addChildNative(dropdown)
             container.addChildNative(numeric)
 
-            val containerHwnd = assertNotNull(container.nativeWidget.hwnd)
-            val ddHwnd = assertNotNull(dropdown.nativeWidget.hwnd)
-            assertEquals("Button", readWin32ClassName(ddHwnd))
-            val buddyHwnd = assertNotNull(numeric.nativeWidget.buddyHwnd)
-            assertEquals("msctls_updown32", readWin32ClassName(buddyHwnd))
+            val containerHwnd = (container.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            val ddHwnd = (dropdown.nativeWidget.hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(ddHwnd)).toEqual("Button")
+            val buddyHwnd = (numeric.nativeWidget.buddyHwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(buddyHwnd)).toEqual("msctls_updown32")
 
             val wParam = (BN_CLICKED.toLong() shl 16).toULong()
             SendMessageW(containerHwnd, WM_COMMAND.toUInt(), wParam, ddHwnd.toLong())
-            assertEquals(1, primaryFired)
+            expect(primaryFired).toEqual(1)
         } finally {
             dropdown.dispose()
             numeric.dispose()
             container.dispose()
         }
+
     }
 }

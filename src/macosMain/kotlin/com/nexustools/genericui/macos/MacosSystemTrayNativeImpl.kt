@@ -447,7 +447,11 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         return ImageLoader.activeNativeCodec?.decode(
             ImageSource.fromBytes(bytes),
             ImageDecodeOptions(antialiasing = true)
-        ) ?: runCatching { LibPngCodec.decode(bytes) }.getOrNull()
+        ) ?: try {
+            LibPngCodec.decode(bytes)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun imageBufferToBitmapRep(buffer: ImageBuffer, pointW: Double, pointH: Double): NSBitmapImageRep? {

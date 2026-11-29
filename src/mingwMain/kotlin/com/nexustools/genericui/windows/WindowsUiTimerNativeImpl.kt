@@ -4,6 +4,7 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.nativeimpl.system.DefaultUiTimerNativeImpl
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.runtime.KNodePlatformLock
 import platform.windows.HWND
 import platform.windows.IsWindow
 import platform.windows.KillTimer
@@ -25,7 +26,7 @@ class WindowsUiTimerNativeImpl : DefaultUiTimerNativeImpl() {
         var armedHwnd: HWND? = null
     )
 
-    private val lock = WindowsSpinLock()
+    private val lock = KNodePlatformLock()
     private val nativeTimers = LinkedHashMap<Int, NativeTimerRecord>()
 
     init {
@@ -98,10 +99,15 @@ class WindowsUiTimerNativeImpl : DefaultUiTimerNativeImpl() {
             repeating = repeating,
             callback = callback
         )
-        lock.withLock {
-            if (isDisposed) return
-            nativeTimers[timerId] = record
+        val registered = lock.withLock {
+            if (isDisposed) {
+                false
+            } else {
+                nativeTimers[timerId] = record
+                true
+            }
         }
+        if (!registered) return
         val hostHwnd = Win32NativeWindowHost.resolveTimerHostHwnd()
         if (hostHwnd != null && IsWindow(hostHwnd) != 0) {
             val res = SetTimer(hostHwnd, timerId.toULong(), normalizedPeriod.toUInt(), null)
@@ -192,7 +198,7 @@ class WindowsUiTimerNativeImpl : DefaultUiTimerNativeImpl() {
     }
 
     companion object {
-        private val schedulersLock = WindowsSpinLock()
+        private val schedulersLock = KNodePlatformLock()
         private val activeSchedulers = mutableListOf<WindowsUiTimerNativeImpl>()
 
         internal fun dispatchWin32Timer(timerId: Int): Boolean {

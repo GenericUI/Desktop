@@ -284,7 +284,10 @@ object WindowsCurCodec {
      */
     fun clearCursorCache() {
         for ((_, handle) in cursorCache) {
-            runCatching { DestroyIcon(handle) }
+            try {
+                DestroyIcon(handle)
+            } catch (_: Throwable) {
+            }
         }
         cursorCache.clear()
     }

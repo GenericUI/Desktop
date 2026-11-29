@@ -9,7 +9,7 @@ import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopContainerNativeImpl
-import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -225,8 +225,13 @@ open class GtkContainerNativeImpl(
             return
         }
         // Replace plain GtkBox cleanly with GtkOverlay(bgDrawingArea + contentBox) preserving children/bounds.
+        val hadScrolled = nativeWidget.scrolledWindowPtr != null
+        if (hadScrolled) {
+            GtkRetainedContainerSupport.syncOverflowPolicy(this, OverflowBehavior.HIDDEN, OverflowBehavior.HIDDEN)
+        }
+        val basePtr = nativeWidget.realGtkWidgetPtr ?: return
         val detachedChildren = mutableListOf<COpaquePointer>()
-        var cur = Gtk4DynamicBindings.gtkWidgetGetFirstChild(existingPtr)
+        var cur = Gtk4DynamicBindings.gtkWidgetGetFirstChild(basePtr)
         while (cur != null) {
             val next = Gtk4DynamicBindings.gtkWidgetGetNextSibling(cur)
             Gtk4DynamicBindings.gtkWidgetUnparent(cur)
@@ -248,9 +253,19 @@ open class GtkContainerNativeImpl(
                     Gtk4DynamicBindings.gtkWidgetInsertAfter(c, layoutBox, null)
                 }
             }
-            GtkWidgetLifecycleBridge.swapLiveWidgetInParent(this, existingPtr, newPtr)
+            GtkWidgetLifecycleBridge.swapLiveWidgetInParent(this, basePtr, newPtr)
+            if (hadScrolled) {
+                GtkRetainedContainerSupport.syncOverflowPolicy(this, overflowXState, overflowYState)
+            }
         }
     }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        GtkRetainedContainerSupport.syncOverflowPolicy(this, overflowX, overflowY)
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean =
+        GtkRetainedContainerSupport.setScrollPosition(this, x, y)
 
     override fun onChildAddedNative(childImpl: NativeImpl<*>, index: Int) {
         GtkRetainedContainerSupport.attachChildWidgetIfRealized(this, childImpl)
@@ -266,26 +281,6 @@ open class GtkContainerNativeImpl(
 
     override fun setAttribute(name: String, value: String?) {
         super.setAttribute(name, value)
-        onNativeStyleSynced()
-    }
-
-    override fun setType(type: BootstrapType?) {
-        super.setType(type)
-        onNativeStyleSynced()
-    }
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        super.setBackgroundType(type)
-        onNativeStyleSynced()
-    }
-
-    override fun setTextColorType(type: BootstrapType?) {
-        super.setTextColorType(type)
-        onNativeStyleSynced()
-    }
-
-    override fun setOutline(outline: Boolean) {
-        super.setOutline(outline)
         onNativeStyleSynced()
     }
 
@@ -315,8 +310,13 @@ open class GtkContainerNativeImpl(
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
 
     override fun onNativeStyleSynced() {
-        GtkRetainedContainerSupport.syncOverflowPolicy(this)
+        GtkRetainedContainerSupport.syncOverflowPolicy(this, overflowXState, overflowYState)
         upgradeSurfaceOverlayIfNeeded()
         GtkWidgetLifecycleBridge.onStyleSynced(this)
+    }
+
+    override fun dispose() {
+        GtkRetainedContainerSupport.releaseOverflowBinding(nativeWidget)
+        super.dispose()
     }
 }

@@ -15,6 +15,7 @@ import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssFilter
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.FastBackdropBlurKernel
 import com.nexustools.genericui.style.css.GradientStopNormalizer
 import com.nexustools.genericui.style.css.StyledVisualSpec
@@ -341,7 +342,7 @@ object Win32StyledWidgetHelper {
             focused = owner.isFocusedState(),
             fontHandle = entry.fontHandle,
             text = buildButtonLabel(owner),
-            textColorOverride = spec.textColor ?: BootstrapColorPalette.resolveForegroundOn(owner.getType() ?: BootstrapType.NONE, isDark),
+            textColorOverride = spec.textColor ?: BootstrapColorPalette.resolveForegroundOn(owner.getStyleSnapshot().type ?: BootstrapType.NONE, isDark),
             iconBuffer = iconBuffer
         )
     }
@@ -427,8 +428,8 @@ object Win32StyledWidgetHelper {
         buttonImpl: DesktopButtonNativeImpl<*>,
         isDark: Boolean
     ): StyledVisualSpec {
-        val type = buttonImpl.getType() ?: BootstrapType.NONE
-        val outline = buttonImpl.isOutline()
+        val type = buttonImpl.getStyleSnapshot().type ?: BootstrapType.NONE
+        val outline = buttonImpl.getStyleSnapshot().outline
         val enabled = buttonImpl.isEnabled()
         val hovered = buttonImpl.isHoveredState()
         val pressed = buttonImpl.isActivePressedState()
@@ -504,7 +505,7 @@ object Win32StyledWidgetHelper {
         textImpl: DesktopTextNativeImpl<*>,
         isDark: Boolean
     ): StyledVisualSpec {
-        val type = textImpl.getBackgroundType() ?: textImpl.getType() ?: BootstrapType.SECONDARY
+        val type = textImpl.getStyleSnapshot().backgroundType ?: textImpl.getStyleSnapshot().type ?: BootstrapType.SECONDARY
         val bg = BootstrapColorPalette.resolveTintOrNull(type, isDark)
             ?: if (isDark) RgbaColor(73, 80, 87) else RgbaColor(108, 117, 125)
         val fg = BootstrapColorPalette.resolveForegroundOn(type, isDark)
@@ -559,7 +560,7 @@ object Win32StyledWidgetHelper {
             owner.isHoveredState() -> eff?.hoverStyle
             else -> null
         }
-        val compR = owner.getComponentStyle()?.getBorderRadius()
+        val compR = owner.getComponentStyle()?.borderRadius
         val refMin = min(width, height).toFloat().coerceAtLeast(1f)
 
         fun resolveCorner(explicitStatePx: Float?, stateRadiiLen: com.nexustools.genericui.style.css.CssLength?, effPx: Float?, effLen: com.nexustools.genericui.style.css.CssLength?, compLen: com.nexustools.genericui.style.css.CssLength?): Float? {
@@ -582,10 +583,10 @@ object Win32StyledWidgetHelper {
 
         val stateR = activeState?.borderRadius
         val effR = eff?.borderRadius
-        var tl = resolveCorner(activeState?.borderRadiusTopLeftPx, stateR?.topLeft, eff?.borderRadiusTopLeftPx, effR?.topLeft, compR?.topLeft) ?: baseFallback
-        var tr = resolveCorner(activeState?.borderRadiusTopRightPx, stateR?.topRight, eff?.borderRadiusTopRightPx, effR?.topRight, compR?.topRight) ?: baseFallback
-        var br = resolveCorner(activeState?.borderRadiusBottomRightPx, stateR?.bottomRight, eff?.borderRadiusBottomRightPx, effR?.bottomRight, compR?.bottomRight) ?: baseFallback
-        var bl = resolveCorner(activeState?.borderRadiusBottomLeftPx, stateR?.bottomLeft, eff?.borderRadiusBottomLeftPx, effR?.bottomLeft, compR?.bottomLeft) ?: baseFallback
+        var tl = resolveCorner(null, stateR?.topLeft, null, effR?.topLeft, compR?.topLeft) ?: baseFallback
+        var tr = resolveCorner(null, stateR?.topRight, null, effR?.topRight, compR?.topRight) ?: baseFallback
+        var br = resolveCorner(null, stateR?.bottomRight, null, effR?.bottomRight, compR?.bottomRight) ?: baseFallback
+        var bl = resolveCorner(null, stateR?.bottomLeft, null, effR?.bottomLeft, compR?.bottomLeft) ?: baseFallback
 
         val isRawAllSame = abs(tl - tr) <= 0.1f && abs(tr - br) <= 0.1f && abs(br - bl) <= 0.1f
         if (isRawAllSame && spec.borderRadiusPx != null && abs(tl - baseFallback) > 0.1f) {
@@ -1624,16 +1625,21 @@ object Win32StyledWidgetHelper {
 
     internal fun resolveStyledSpecFromOwner(owner: DesktopBaseNativeImpl<*>): StyledVisualSpec {
         val eff = owner.resolveEffectiveStyle()
+        val ctx = CssResolveContext(
+            densityScale = Win32OverflowScrollController.resolveDensityScale(
+                (owner.nativeWidget as? Win32HwndHandle)?.hwnd
+            )
+        )
         return StyledVisualSpec(
             backgroundColor = owner.getEffectiveBackgroundColor(),
             backgroundGradient = owner.getEffectiveBackgroundGradient(),
             textColor = owner.getEffectiveTextColor(),
             borderColor = eff?.borderColor,
-            borderWidthPx = eff?.borderWidthPx,
-            borderRadiusPx = eff?.borderRadiusPx,
+            borderWidthPx = eff?.borderWidth?.top?.resolvePx(ctx),
+            borderRadiusPx = eff?.borderRadius?.topLeft?.resolvePx(ctx),
             opacity = eff?.opacity,
             focusRingColor = eff?.focusRingColor,
-            focusRingWidthPx = eff?.focusRingWidthPx,
+            focusRingWidthPx = eff?.focusRingWidth?.resolvePx(ctx),
             backdropFilter = eff?.backdropFilter,
             filter = eff?.filter
         )
@@ -1648,7 +1654,7 @@ object Win32StyledWidgetHelper {
     ): RgbaColor? {
         if (spec.textColor != null) return spec.textColor
         if (resolvedClass == "Button" && owner is DesktopButtonNativeImpl<*>) {
-            val t = owner.getType() ?: BootstrapType.NONE
+            val t = owner.getStyleSnapshot().type ?: BootstrapType.NONE
             return BootstrapColorPalette.resolveForegroundOn(t, isDark)
         }
         return owner.getEffectiveTextColor()

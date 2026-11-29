@@ -190,11 +190,6 @@ open class GtkLazyGridNativeImpl(
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
-    override fun setType(type: BootstrapType?) {
-        super.setType(type)
-        onNativeStyleSynced()
-    }
-
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
         super.applyComponentBootstrap(bootstrap)
         onNativeStyleSynced()

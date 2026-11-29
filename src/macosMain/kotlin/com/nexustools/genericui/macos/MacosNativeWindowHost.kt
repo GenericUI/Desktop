@@ -274,11 +274,18 @@ object MacosNativeWindowHost {
 
     private inline fun <T> runOnMainSync(crossinline block: () -> T): T {
         if (NSThread.isMainThread) return block()
-        var result: Result<T>? = null
+        var value: Any? = null
+        var failure: Throwable? = null
         dispatch_sync(dispatch_get_main_queue()) {
-            result = runCatching { block() }
+            try {
+                value = block()
+            } catch (t: Throwable) {
+                failure = t
+            }
         }
-        return result!!.getOrThrow()
+        failure?.let { throw it }
+        @Suppress("UNCHECKED_CAST")
+        return value as T
     }
 
     private fun centerPanelOnActiveScreen(panel: NSWindow) {

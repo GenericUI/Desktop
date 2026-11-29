@@ -117,10 +117,10 @@ class KdeTextNativeImpl(
             heightPx = h,
             spec = spec,
             radii = computed?.borderRadius,
-            opacity = getOpacity()
+            opacity = getOpacityInternal()
         )
         if (textContent.isNotEmpty()) {
-            val fontSize = computed?.fontSizePx ?: 12f
+            val fontSize = computed?.fontSize?.resolvePx() ?: 12f
             KdeDynamicBindings.painterDrawText(
                 p = painter,
                 text = textContent,
@@ -132,7 +132,7 @@ class KdeTextNativeImpl(
                 fontSizePx = fontSize,
                 fontWeight = computed?.fontWeightNumeric ?: 700,
                 italic = computed?.fontStyle == CssFontStyle.ITALIC,
-                fontFamily = computed?.fontFamily,
+                fontFamily = computed?.fontFamily?.resolvedPrimaryName(),
                 alignmentFlags = KdeDynamicBindings.ALIGN_CENTER
             )
         }
@@ -146,7 +146,7 @@ class KdeTextNativeImpl(
             return
         }
         val computed = lastComputedStyle
-        val align = when (computed?.textAlign?.trim()?.lowercase()) {
+        val align = when (computed?.textAlign?.name?.lowercase()) {
             "center" -> KdeDynamicBindings.ALIGN_HCENTER or KdeDynamicBindings.ALIGN_VCENTER
             "right", "end" -> KdeDynamicBindings.ALIGN_RIGHT or KdeDynamicBindings.ALIGN_VCENTER
             else -> KdeDynamicBindings.ALIGN_LEFT or KdeDynamicBindings.ALIGN_VCENTER
@@ -155,8 +155,8 @@ class KdeTextNativeImpl(
         KdeDynamicBindings.setLabelState(ptr, textContent, wrap = wrap, alignFlags = align)
         KdeDynamicBindings.setWidgetFontStyle(
             ptr,
-            computed?.fontFamily,
-            computed?.fontSizePx,
+            computed?.fontFamily?.resolvedPrimaryName(),
+            computed?.fontSize?.resolvePx(),
             bold = (computed?.fontWeightNumeric ?: 400) >= 600,
             italic = computed?.fontStyle == CssFontStyle.ITALIC
         )
@@ -183,7 +183,7 @@ class KdeTextNativeImpl(
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
-        val fontSize = lastComputedStyle?.fontSizePx ?: if (activeBadgeMode) 12f else 14f
+        val fontSize = lastComputedStyle?.fontSize?.resolvePx() ?: if (activeBadgeMode) 12f else 14f
         val weight = lastComputedStyle?.fontWeightNumeric ?: if (activeBadgeMode) 700 else 400
         val italic = lastComputedStyle?.fontStyle == CssFontStyle.ITALIC
         val measured = KdeDynamicBindings.measureTextSize(
@@ -191,7 +191,7 @@ class KdeTextNativeImpl(
             fontSize,
             fontWeight = weight,
             italic = italic,
-            fontFamily = lastComputedStyle?.fontFamily
+            fontFamily = lastComputedStyle?.fontFamily?.resolvedPrimaryName()
         )
         val padW = if (activeBadgeMode) 16.0 else 4.0
         val padH = if (activeBadgeMode) 8.0 else 4.0
@@ -205,13 +205,13 @@ class KdeTextNativeImpl(
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
     override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
     override fun onNativeStyleSynced() { rebuildOrSyncWidget(forceCreate = false) }

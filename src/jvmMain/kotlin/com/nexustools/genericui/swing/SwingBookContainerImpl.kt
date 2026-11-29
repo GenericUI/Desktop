@@ -122,7 +122,7 @@ class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
             return true
         }
 
-        return runCatching {
+        return try {
             val job = PrinterJob.getPrinterJob()
             job.jobName = documentTitle.ifBlank { "Document" }
             val pageFormat = job.defaultPage()
@@ -172,6 +172,8 @@ class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
             } else {
                 false
             }
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

@@ -12,20 +12,18 @@ import com.nexustools.genericui.desktop.system.DesktopPermissionManagerNativeImp
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageLoader
-import com.nexustools.genericui.linux.LinuxCurlHttpClientNativeImpl
 import com.nexustools.genericui.linux.LinuxDbusNotificationManagerNativeImpl
 import com.nexustools.genericui.linux.LinuxGdkPixbufImageCodecNativeImpl
 import com.nexustools.genericui.linux.LinuxGioNetworkMonitorNativeImpl
-import com.nexustools.genericui.linux.LinuxPosixFileSystemNativeImpl
-import com.nexustools.genericui.linux.LinuxPosixTcpSocketNativeImpl
-import com.nexustools.genericui.linux.LinuxPosixUdpSocketNativeImpl
 import com.nexustools.genericui.linux.LinuxResourceResolverImpl
-import com.nexustools.genericui.linux.LinuxRfc6455WebSocketNativeImpl
 import com.nexustools.genericui.linux.LinuxSqliteDatabaseNativeImpl
 import com.nexustools.genericui.linux.LinuxX11WindowHintsBridge
 import com.nexustools.genericui.linux.LinuxXdgCacheDirectoryImpl
 import com.nexustools.genericui.linux.LinuxXdgConfigDirectoryImpl
 import com.nexustools.genericui.linux.LinuxXdgPreferenceStoreImpl
+import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.knode.desktop.linux.LinuxDesktopRuntime
+import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
@@ -49,7 +47,6 @@ import com.nexustools.genericui.nativeimpl.form.RangeSliderNativeImpl
 import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 import com.nexustools.genericui.nativeimpl.form.StyledTextInputNativeImpl
 import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileSystemNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
@@ -59,10 +56,6 @@ import com.nexustools.genericui.nativeimpl.lazy.LazyListNativeImpl
 import com.nexustools.genericui.nativeimpl.lazy.TreeViewNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.NavbarNativeImpl
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
-import com.nexustools.genericui.nativeimpl.net.TcpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.UdpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.WebSocketNativeImpl
 import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ApplicationNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
@@ -105,13 +98,12 @@ class KdeNativeFactory : NativeFactory {
 
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
-    override fun supportsTcp(): Boolean = true
-
-    override fun supportsUdp(): Boolean = true
-
-    override fun supportsMulticastUdp(): Boolean = true
-
     override val supportsWindowStatePersistence: Boolean = true
+
+    override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
+        LinuxDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+    }
 
     override fun getPrimaryMonitorBounds(): Rect? = LinuxX11WindowHintsBridge.getPrimaryScreenBounds()
 
@@ -292,9 +284,6 @@ class KdeNativeFactory : NativeFactory {
     override fun createCacheDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl =
         LinuxXdgCacheDirectoryImpl(appName, subdirectory)
 
-    override fun createFileSystem(): FileSystemNativeImpl =
-        LinuxPosixFileSystemNativeImpl { KdeFileBrowserDialogNativeImpl() }
-
     override fun createDatabase(
         databaseName: String,
         filePath: String?,
@@ -306,12 +295,4 @@ class KdeNativeFactory : NativeFactory {
     )
 
     override fun createResourceResolver(): ResourceResolverNativeImpl = LinuxResourceResolverImpl()
-
-    override fun createTcpSocket(): TcpSocketNativeImpl = LinuxPosixTcpSocketNativeImpl()
-
-    override fun createUdpSocket(): UdpSocketNativeImpl = LinuxPosixUdpSocketNativeImpl()
-
-    override fun createHttpClient(): HttpClientNativeImpl = LinuxCurlHttpClientNativeImpl()
-
-    override fun createWebSocket(): WebSocketNativeImpl = LinuxRfc6455WebSocketNativeImpl()
 }

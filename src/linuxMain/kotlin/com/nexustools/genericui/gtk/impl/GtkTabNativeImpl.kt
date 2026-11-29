@@ -379,16 +379,6 @@ open class GtkTabNativeImpl(
         rebuildChipIfLive()
     }
 
-    override fun setType(type: BootstrapType?) {
-        super.setType(type)
-        onHeaderChanged?.invoke()
-    }
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        super.setBackgroundType(type)
-        onHeaderChanged?.invoke()
-    }
-
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
         super.applyComponentBootstrap(bootstrap)
         onHeaderChanged?.invoke()

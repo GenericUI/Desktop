@@ -95,9 +95,9 @@ class SwingNotificationManagerImpl : NotificationManagerNativeImpl {
         ownedTrayIcon = null
         if (icon != null) {
             if (listener != null) {
-                runCatching { icon.removeActionListener(listener) }
+                try { icon.removeActionListener(listener) } catch (_: Throwable) {}
             }
-            runCatching { SystemTray.getSystemTray().remove(icon) }
+            try { SystemTray.getSystemTray().remove(icon) } catch (_: Throwable) {}
         }
     }
 }

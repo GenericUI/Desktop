@@ -157,6 +157,8 @@ open class MacosContainerNativeImpl(
     internal var containerView: MacosContainerView? = null
         private set
 
+    private val overflowSupport = MacosOverflowScrollSupport(this)
+
     internal fun hasWheelListener(): Boolean = onWheelListener != null
     private var lastVisualBoundsW: Int = -1
     private var lastVisualBoundsH: Int = -1
@@ -230,22 +232,40 @@ open class MacosContainerNativeImpl(
         lastVisualBoundsH = nativeWidget.bounds.height
         val darkTheme = MacosAppKitAppearance.isDarkTheme(nativeWidget)
         val semanticSpec = resolveSemanticSurfaceSpec(darkTheme)
-        val computed = lastComputedStyle
-        val compStyle = getComponentStyle()
         val classTokens = getClassTokensSet()
-        val clipOverflow = computed?.overflowX == OverflowBehavior.HIDDEN ||
-            computed?.overflowY == OverflowBehavior.HIDDEN ||
-            computed?.overflow.equals("hidden", ignoreCase = true) ||
-            compStyle?.overflowX == OverflowBehavior.HIDDEN ||
-            compStyle?.overflowY == OverflowBehavior.HIDDEN ||
-            compStyle?.overflow == OverflowBehavior.HIDDEN ||
+        val clipOverflow = overflowSupport.clipsOverflow() ||
             "overflow-hidden" in classTokens ||
             "gui-layered-container" in classTokens
         lastSemanticSpec = semanticSpec
         lastSemanticClipOverflow = clipOverflow
         view.isClippingOverflow = clipOverflow
+        overflowSupport.syncViewConfiguration(view)
         view.surfaceSupport.applySemanticSurface(semanticSpec, clipOverflow = clipOverflow)
         hasActiveSemanticSurface = semanticSpec != null || view.surfaceSupport.activeSurfaceSpec != StyledVisualSpec()
+    }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        if (!MacosAppKitDispatch.isMainThread()) {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) overflowSupport.syncOverflowPolicy(containerView, overflowXState, overflowYState)
+            }
+            return
+        }
+        overflowSupport.syncOverflowPolicy(containerView, overflowX, overflowY)
+        syncSemanticSurfaceAppearance()
+        nativeWidget.requestRetainedRelayout()
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean =
+        overflowSupport.setScrollPosition(containerView, x, y)
+
+    override fun onNativeLayoutOverflowMetricsUpdated(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        contentWidth: Int,
+        contentHeight: Int
+    ) {
+        overflowSupport.updateOverflowMetrics(containerView, viewportWidth, viewportHeight, contentWidth, contentHeight)
     }
 
     private fun syncInteractiveSurfaceAttachment() {
@@ -328,7 +348,7 @@ open class MacosContainerNativeImpl(
                 childViews.add(childView)
             }
         }
-        MacosAppKitDispatch.syncChildViewHierarchy(parentView, childViews, pinnedBack)
+        overflowSupport.syncChildViews(parentView, childViews, pinnedBack)
         lastSyncedChildOrder = orderedChildren
         lastSyncedBackdropCount = backdropPinned.size
         lastSyncedHasInteractiveSurface = parentView.interactiveSurfaceView != null
@@ -383,7 +403,7 @@ open class MacosContainerNativeImpl(
                     val childView = MacosAppKitDispatch.resolveOrCreateChildNsView(child) ?: continue
                     MacosAppKitDispatch.applyFrameAndTransform(
                         view = childView,
-                        bounds = child.nativeWidget.bounds,
+                        bounds = overflowSupport.applyChildFrameOffset(child.nativeWidget.bounds),
                         transform = (child.nativeWidget as? MacosViewHandle)?.cssTransform,
                         useAlignmentRectExpansion = child.usesNativeControlAlignmentExpansion(),
                         knownHandle = child.nativeWidget as? MacosViewHandle
@@ -408,10 +428,14 @@ open class MacosContainerNativeImpl(
                     lastSyncedBackdropCount != backdropPinned.size ||
                     ordered.size != lastSyncedChildOrder.size ||
                     ordered.indices.any { ordered[it] !== lastSyncedChildOrder[it] } ||
-                    !MacosAppKitDispatch.isChildViewHierarchyInSync(view, expectedChildViews, pinnedBack)
+                    !overflowSupport.isChildViewHierarchyInSync(view, expectedChildViews, pinnedBack)
                 if (needsOrderSync) {
                     syncSubviewsWithOrder(ordered)
+                } else {
+                    overflowSupport.syncViewConfiguration(view)
                 }
+            } else {
+                overflowSupport.syncViewConfiguration(view)
             }
         }
     }
@@ -518,31 +542,6 @@ open class MacosContainerNativeImpl(
         }
     }
 
-    override fun setBackgroundGradient(gradient: Gradient?) {
-        super.setBackgroundGradient(gradient)
-        syncMacosContainerAppearance()
-    }
-
-    override fun setType(type: BootstrapType?) {
-        super.setType(type)
-        syncMacosContainerAppearance()
-    }
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        super.setBackgroundType(type)
-        syncMacosContainerAppearance()
-    }
-
-    override fun setTextColorType(type: BootstrapType?) {
-        super.setTextColorType(type)
-        syncMacosContainerAppearance()
-    }
-
-    override fun setOutline(outline: Boolean) {
-        super.setOutline(outline)
-        syncMacosContainerAppearance()
-    }
-
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
         super.applyComponentBootstrap(bootstrap)
         syncMacosContainerAppearance()
@@ -567,11 +566,11 @@ open class MacosContainerNativeImpl(
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
         if (property.equals("opacity", ignoreCase = true)) {
-            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
-            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
+            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
+            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
-            setOpacity(targetAlpha)
+            setOpacityInternal(targetAlpha)
             if (spec.durationMs <= 0f) {
                 onComplete()
             }
@@ -584,6 +583,7 @@ open class MacosContainerNativeImpl(
         val view = containerView
         containerView = null
         MacosAppKitDispatch.onMainOrDefer {
+            overflowSupport.dispose()
             view?.interactiveSurfaceView?.disposeResources()
             view?.removeFromSuperview()
         }

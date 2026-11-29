@@ -21,17 +21,15 @@ import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
 import platform.AppKit.NSScreen
 import kotlin.math.abs
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MacosStandaloneDialogAndStageTest {
+@JestSuite
+val macosStandaloneDialogAndStageSuite: JestSuiteNode = jestSuite("MacosStandaloneDialogAndStageTest") {
 
-    @Test
-    fun standaloneDialogOpensWithoutMainWindowFallbackAndHandlesWillClose() {
+    it("standaloneDialogOpensWithoutMainWindowFallbackAndHandlesWillClose") {
+
         val factory = MacosNativeFactory()
         val prevFactory = GenericUI.activeFactory
         val prevApp = Application.current
@@ -57,36 +55,24 @@ class MacosStandaloneDialogAndStageTest {
             standaloneDialog.open()
 
             val dialogImpl = standaloneDialog.ensureNativeImpl() as MacosDialogWindowNativeImpl
-            assertFalse(dialogImpl.attachedToMainWindow)
-            assertNull(MacosNativeWindowHost.dialogSessionOwnerKey(dialogImpl))
+            expect(dialogImpl.attachedToMainWindow).toBe(false)
+            expect(MacosNativeWindowHost.dialogSessionOwnerKey(dialogImpl)).toBeNull()
 
-            val panel = assertNotNull(
-                MacosNativeWindowHost.dialogSessionNsWindow(dialogImpl),
-                "Standalone DialogWindow must create a native NSPanel session"
-            )
-            assertNull(panel.parentWindow, "Standalone dialog must not attach as child window of unrelated mainWindow")
+            val panel = (MacosNativeWindowHost.dialogSessionNsWindow(dialogImpl)).also { expect(it).toBeNotNull() }!!
+            expect(panel.parentWindow).toBeNull()
 
             val mainScreen = NSScreen.mainScreen ?: (NSScreen.screens.firstOrNull() as? NSScreen)
             if (mainScreen != null) {
                 val visibleFrame = mainScreen.visibleFrame
                 val screenMidX = visibleFrame.useContents { origin.x + size.width * 0.5 }
                 val panelMidX = panel.frame.useContents { origin.x + size.width * 0.5 }
-                assertTrue(abs(screenMidX - panelMidX) < 120.0, "Standalone dialog should center cleanly on screen")
+                expect(abs(screenMidX - panelMidX) < 120.0).toBe(true)
             }
 
             mainWindow.close()
-            assertTrue(
-                MacosNativeWindowHost.hasAnyVisiblePresentationWindowForTest(),
-                "Visible standalone dialog must count as active presentation window after mainWindow closes"
-            )
-            assertEquals(
-                NSApplicationActivationPolicy.NSApplicationActivationPolicyRegular,
-                MacosNativeWindowHost.computeProductionActivationPolicy()
-            )
-            assertEquals(
-                NSApplicationActivationPolicy.NSApplicationActivationPolicyAccessory,
-                NSApplication.sharedApplication.activationPolicy()
-            )
+            expect(MacosNativeWindowHost.hasAnyVisiblePresentationWindowForTest()).toBe(true)
+            expect(MacosNativeWindowHost.computeProductionActivationPolicy()).toEqual(NSApplicationActivationPolicy.NSApplicationActivationPolicyRegular)
+            expect(NSApplication.sharedApplication.activationPolicy()).toEqual(NSApplicationActivationPolicy.NSApplicationActivationPolicyAccessory)
 
             MacosNativeWindowHost.onNativeWindowWillClose(
                 windowKey = dialogImpl.nativeWidget.nativePointer,
@@ -94,9 +80,9 @@ class MacosStandaloneDialogAndStageTest {
             )
             GenericUiThreading.flushAllQueues()
 
-            assertFalse(standaloneDialog.isWindowShown)
-            assertFalse(MacosNativeWindowHost.hasAnyVisiblePresentationWindowForTest())
-            assertEquals(1, closedCount)
+            expect(standaloneDialog.isWindowShown).toBe(false)
+            expect(MacosNativeWindowHost.hasAnyVisiblePresentationWindowForTest()).toBe(false)
+            expect(closedCount).toEqual(1)
         } finally {
             if (standaloneDialog.isWindowShown) {
                 standaloneDialog.close()
@@ -110,10 +96,12 @@ class MacosStandaloneDialogAndStageTest {
             Application.current = prevApp
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun stageOverlayHitRegionPrefersOverlayRootWithoutDuplicateClicks() {
+
+    it("stageOverlayHitRegionPrefersOverlayRootWithoutDuplicateClicks") {
+
         val factory = MacosNativeFactory()
         val prevFactory = GenericUI.activeFactory
         val prevApp = Application.current
@@ -168,23 +156,19 @@ class MacosStandaloneDialogAndStageTest {
 
             MacosNativeWindowHost.flushPendingDisplay()
 
-            val rootView = assertNotNull((winImpl.nativeWidget as MacosViewHandle).nsView as? MacosWindowRootView)
+            val rootView = ((winImpl.nativeWidget as MacosViewHandle).nsView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
             val hitView = rootView.hitTestClientPoint(400.0, 240.0)
-            val overlayView = assertNotNull((overlayNative as MacosViewHandle).nsView)
-            assertEquals(
-                overlayView,
-                hitView,
-                "AppKit hitTest on stage center zone spacer must resolve to overlayBox NSView"
-            )
+            val overlayView = ((overlayNative as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+            expect(hitView).toEqual(overlayView)
 
             MacosNativeWindowHost.simulateMouseClick(400f, 240f, button = 0, clickCount = 1)
             GenericUiThreading.flushAllQueues()
-            assertEquals(1, overlayClicks, "Single stage click must fire once on overlayBox")
-            assertEquals(0, centerClicks, "Stage click must not double-fire into centerZone")
+            expect(overlayClicks).toEqual(1)
+            expect(centerClicks).toEqual(0)
 
             MacosNativeWindowHost.simulateMouseClick(400f, 240f, button = 0, clickCount = 2)
             GenericUiThreading.flushAllQueues()
-            assertEquals(1, overlayDoubleClicks, "Double click must dispatch cleanly to overlayBox")
+            expect(overlayDoubleClicks).toEqual(1)
         } finally {
             window.close()
             GenericUiThreading.flushAllQueues()
@@ -193,10 +177,12 @@ class MacosStandaloneDialogAndStageTest {
             Application.current = prevApp
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun undecoratedStageClickDoubleClickAndDragSlopWorkEndToEnd() {
+
+    it("undecoratedStageClickDoubleClickAndDragSlopWorkEndToEnd") {
+
         val factory = MacosNativeFactory()
         val prevFactory = GenericUI.activeFactory
         val prevApp = Application.current
@@ -252,18 +238,18 @@ class MacosStandaloneDialogAndStageTest {
             MacosNativeWindowHost.flushPendingDisplay()
 
             MacosNativeWindowHost.simulateMouseClick(180f, 160f, button = 0, clickCount = 1)
-            assertEquals(1, clicks)
-            assertEquals(0, doubleClicks)
+            expect(clicks).toEqual(1)
+            expect(doubleClicks).toEqual(0)
 
             MacosNativeWindowHost.simulateMouseClick(180f, 160f, button = 0, clickCount = 2)
-            assertEquals(1, clicks, "Double click must not increment single click count")
-            assertEquals(1, doubleClicks)
+            expect(clicks).toEqual(1)
+            expect(doubleClicks).toEqual(1)
 
             val moveCountBeforeDrag = moveEvents.size
             MacosNativeWindowHost.simulateMouseDrag(fromX = 180f, fromY = 160f, toX = 210f, toY = 184f, steps = 4)
             val dragMoves = moveEvents.drop(moveCountBeforeDrag)
-            assertTrue(dragMoves.any { (it.buttonsMask and 1) != 0 }, "Drag motion must deliver pressed buttonsMask=1")
-            assertEquals(1, clicks, "Drag beyond 5px slop must suppress release click")
+            expect(dragMoves.any { (it.buttonsMask and 1) != 0 }).toBe(true)
+            expect(clicks).toEqual(1)
         } finally {
             window.close()
             GenericUiThreading.flushAllQueues()
@@ -272,5 +258,6 @@ class MacosStandaloneDialogAndStageTest {
             Application.current = prevApp
             GenericUI.activeFactory = prevFactory
         }
+
     }
 }

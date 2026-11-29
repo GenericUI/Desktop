@@ -42,29 +42,26 @@ import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.transition.CssTimingFunction
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class LinuxAnimationSeekBarAndBlurTest {
+@JestSuite
+val linuxAnimationSeekBarAndBlurSuite: JestSuiteNode = jestSuite("LinuxAnimationSeekBarAndBlurTest") {
 
-    @Test
-    fun testGtkAndKdeNativeFactoriesCreateNativeAnimationSchedulersWithCleanIdleLifecycle() {
+    it("testGtkAndKdeNativeFactoriesCreateNativeAnimationSchedulersWithCleanIdleLifecycle") {
+
         val gtkFactory = GtkNativeFactory()
         GenericUI.initialize(gtkFactory)
         val gtkScheduler = gtkFactory.createAnimationScheduler()
-        assertTrue(gtkScheduler is GtkAnimationNativeImpl)
+        expect(gtkScheduler is GtkAnimationNativeImpl).toBe(true)
         try {
-            assertTrue(gtkScheduler.getRefreshRateHz() in 10.0..500.0)
+            expect(gtkScheduler.getRefreshRateHz() in 10.0..500.0).toBe(true)
             var ticks = 0
             val watchId = gtkScheduler.watchVBlank { _, _, _ -> ticks++ }
-            assertEquals(1, gtkScheduler.activeVBlankConsumerCount)
+            expect(gtkScheduler.activeVBlankConsumerCount).toEqual(1)
             gtkScheduler.stepFrame(16.0)
-            assertTrue(ticks > 0)
+            expect(ticks > 0).toBe(true)
 
             var done = false
             val anim = gtkScheduler.startAnimation(
@@ -74,42 +71,46 @@ class LinuxAnimationSeekBarAndBlurTest {
                 onComplete = { cancelled -> if (!cancelled) done = true }
             )
             gtkScheduler.advanceTimeBy(120.0)
-            assertTrue(done)
+            expect(done).toBe(true)
             gtkScheduler.unwatchVBlank(watchId)
-            assertFalse(anim.isRunning)
-            assertEquals(0, gtkScheduler.activeVBlankConsumerCount)
+            expect(anim.isRunning).toBe(false)
+            expect(gtkScheduler.activeVBlankConsumerCount).toEqual(0)
         } finally {
             gtkScheduler.dispose()
-            assertTrue(gtkScheduler.isDisposed)
+            expect(gtkScheduler.isDisposed).toBe(true)
         }
 
         val kdeFactory = KdeNativeFactory()
         GenericUI.initialize(kdeFactory)
         val kdeScheduler = kdeFactory.createAnimationScheduler()
-        assertTrue(kdeScheduler is KdeAnimationNativeImpl)
+        expect(kdeScheduler is KdeAnimationNativeImpl).toBe(true)
         try {
-            assertTrue(kdeScheduler.getRefreshRateHz() in 10.0..500.0)
+            expect(kdeScheduler.getRefreshRateHz() in 10.0..500.0).toBe(true)
             var kdeTicks = 0
             val watchId = kdeScheduler.watchVBlank { _, _, _ -> kdeTicks++ }
-            assertEquals(1, kdeScheduler.activeVBlankConsumerCount)
+            expect(kdeScheduler.activeVBlankConsumerCount).toEqual(1)
             kdeScheduler.stepFrame(16.0)
-            assertTrue(kdeTicks > 0)
+            expect(kdeTicks > 0).toBe(true)
             kdeScheduler.unwatchVBlank(watchId)
-            assertEquals(0, kdeScheduler.activeVBlankConsumerCount)
+            expect(kdeScheduler.activeVBlankConsumerCount).toEqual(0)
         } finally {
             kdeScheduler.dispose()
-            assertTrue(kdeScheduler.isDisposed)
+            expect(kdeScheduler.isDisposed).toBe(true)
         }
+
     }
 
-    @Test
-    fun testLinuxTabContainersDisableNativeFadeTransitionFlag() {
-        assertFalse(GtkTabContainerNativeImpl().supportsNativeFadeTransition)
-        assertFalse(KdeTabContainerNativeImpl().supportsNativeFadeTransition)
+
+    it("testLinuxTabContainersDisableNativeFadeTransitionFlag") {
+
+        expect(GtkTabContainerNativeImpl().supportsNativeFadeTransition).toBe(false)
+        expect(KdeTabContainerNativeImpl().supportsNativeFadeTransition).toBe(false)
+
     }
 
-    @Test
-    fun testLinuxOverlayTitleBarResolverDoesNotForceBlurWhenZero() {
+
+    it("testLinuxOverlayTitleBarResolverDoesNotForceBlurWhenZero") {
+
         val profile = LinuxThemePaletteCatalog.resolveLibadwaitaProfile(
             isDark = true,
             accentKey = null,
@@ -126,12 +127,12 @@ class LinuxAnimationSeekBarAndBlurTest {
             isUndecoratedWindow = true,
             isMaximized = false
         )
-        assertNotNull(unsetAppearance.backdropFilter?.blur, "Unset translucent titlebar preserves default 12px blur")
+        expect(unsetAppearance.backdropFilter?.blur).toBeNotNull()
 
         val zeroBlurBar = DesktopNativeWidget("OverlayTitleBar", "div").apply {
             attributes["backdropBlurPx"] = 0f
         }
-        assertNull(LinuxOverlayTitleBarResolver.resolveBackdropFilter(zeroBlurBar))
+        expect(LinuxOverlayTitleBarResolver.resolveBackdropFilter(zeroBlurBar)).toBeNull()
         val zeroAppearance = LinuxOverlayTitleBarResolver.resolveAppearance(
             windowTitleBar = zeroBlurBar,
             titleLabelWidget = null,
@@ -140,7 +141,7 @@ class LinuxAnimationSeekBarAndBlurTest {
             isUndecoratedWindow = true,
             isMaximized = false
         )
-        assertNull(zeroAppearance.backdropFilter, "Explicit backdropBlurPx=0 must not force 12px CPU blur")
+        expect(zeroAppearance.backdropFilter).toBeNull()
 
         val zeroDataAttrBar = DesktopNativeWidget("OverlayTitleBar", "div").apply {
             attributes["data-backdrop-blur-px"] = "0px"
@@ -153,11 +154,13 @@ class LinuxAnimationSeekBarAndBlurTest {
             isUndecoratedWindow = true,
             isMaximized = false
         )
-        assertNull(zeroDataAppearance.backdropFilter, "Explicit data-backdrop-blur-px=0px must not force 12px CPU blur")
+        expect(zeroDataAppearance.backdropFilter).toBeNull()
+
     }
 
-    @Test
-    fun testGtkAndKdeStyledSliderProximalRelativeZIndexPointerEventsAndWideRangeSlider() {
+
+    it("testGtkAndKdeStyledSliderProximalRelativeZIndexPointerEventsAndWideRangeSlider") {
+
         val gtkFactory = GtkNativeFactory()
         val kdeFactory = KdeNativeFactory()
 
@@ -175,62 +178,62 @@ class LinuxAnimationSeekBarAndBlurTest {
 
         fun buildProximalScene(): List<Any> {
             val viewportRoot = Container().apply {
-                style.setPosition(CssPosition.STATIC)
-                style.setWidthPx(800)
-                style.setHeightPx(120)
+                style.position = CssPosition.STATIC
+                style.width = CssLength.px(800)
+                style.height = CssLength.px(120)
             }
             val relAncestor = Container().apply {
-                style.setPosition(CssPosition.RELATIVE)
-                style.setMarginLeft(CssLength.px(100))
-                style.setMarginTop(CssLength.px(20))
-                style.setWidthPx(400)
-                style.setHeightPx(60)
-                style.setCursor(CssCursor.POINTER)
+                style.position = CssPosition.RELATIVE
+                style.marginLeft = CssLength.px(100)
+                style.marginTop = CssLength.px(20)
+                style.width = CssLength.px(400)
+                style.height = CssLength.px(60)
+                style.cursor = CssCursor.POINTER
             }
             val staticMiddle = Container().apply {
-                style.setPosition(CssPosition.STATIC)
-                style.setWidthPx(400)
-                style.setHeightPx(60)
+                style.position = CssPosition.STATIC
+                style.width = CssLength.px(400)
+                style.height = CssLength.px(60)
             }
             val trackBtn = StyledButton(text = "").apply {
                 onClick = {}
                 style.apply {
-                    setPosition(CssPosition.ABSOLUTE)
-                    setLeft(CssLength.px(0))
-                    setTop(CssLength.percent(50f))
-                    setWidthPx(400)
-                    setHeightPx(4)
-                    setTransform(CssTransform.parse("translate(0px, -50%)")!!)
-                    setZIndex(1)
-                    setBackgroundColor(RgbaColor(40, 40, 40, 255))
+                    position = CssPosition.ABSOLUTE
+                    left = CssLength.px(0)
+                    top = CssLength.percent(50f)
+                    width = CssLength.px(400)
+                    height = CssLength.px(4)
+                    transform = CssTransform.parse("translate(0px, -50%)")!!
+                    zIndex = 1
+                    backgroundColor = RgbaColor(40, 40, 40, 255)
                 }
             }
             val progressLeaf = StyledComponent().apply {
                 style.apply {
-                    setPosition(CssPosition.ABSOLUTE)
-                    setLeft(CssLength.px(0))
-                    setTop(CssLength.percent(50f))
-                    setWidthPx(200)
-                    setHeightPx(4)
-                    setTransform(CssTransform.parse("translate(0px, -50%)")!!)
-                    setZIndex(3)
-                    setPointerEvents(CssPointerEvents.NONE)
-                    setCursor(CssCursor.NONE)
-                    setBackgroundColor(RgbaColor(240, 30, 30, 255))
+                    position = CssPosition.ABSOLUTE
+                    left = CssLength.px(0)
+                    top = CssLength.percent(50f)
+                    width = CssLength.px(200)
+                    height = CssLength.px(4)
+                    transform = CssTransform.parse("translate(0px, -50%)")!!
+                    zIndex = 3
+                    pointerEvents = CssPointerEvents.NONE
+                    cursor = CssCursor.NONE
+                    backgroundColor = RgbaColor(240, 30, 30, 255)
                 }
             }
             val knobBtn = StyledButton(text = "").apply {
                 onClick = {}
                 style.apply {
-                    setPosition(CssPosition.ABSOLUTE)
-                    setLeft(CssLength.percent(50f))
-                    setTop(CssLength.percent(50f))
-                    setWidthPx(14)
-                    setHeightPx(14)
-                    setBorderRadius(CssCornerRadii.percent(50))
-                    setTransform(CssTransform.parse("translate(-50%, -50%)")!!)
-                    setZIndex(4)
-                    setBackgroundColor(RgbaColor(255, 255, 255, 255))
+                    position = CssPosition.ABSOLUTE
+                    left = CssLength.percent(50f)
+                    top = CssLength.percent(50f)
+                    width = CssLength.px(14)
+                    height = CssLength.px(14)
+                    borderRadius = CssCornerRadii.percent(50)
+                    transform = CssTransform.parse("translate(-50%, -50%)")!!
+                    zIndex = 4
+                    backgroundColor = RgbaColor(255, 255, 255, 255)
                 }
             }
             staticMiddle.addChild(knobBtn)
@@ -244,14 +247,14 @@ class LinuxAnimationSeekBarAndBlurTest {
         // --- Part 1: GTK4 StyledComponent + StyledSlider + Proximal Layout + z-index + pointer-events: none ---
         GenericUI.initialize(gtkFactory)
         val gtkStyledComp = gtkFactory.createStyledComponent("styled-leaf", "div")
-        assertTrue(gtkStyledComp is GtkStyledComponentNativeImpl)
-        assertTrue(gtkStyledComp is DesktopStyledComponentNativeImpl<*>)
+        expect(gtkStyledComp is GtkStyledComponentNativeImpl).toBe(true)
+        expect(gtkStyledComp is DesktopStyledComponentNativeImpl<*>).toBe(true)
 
         val gtkSlider = StyledSlider(min = 0.0, max = 100.0, value = 25.0, step = 1.0)
         val gtkSliderHost = Window("GTK4 StyledSlider Host", Size(320, 48)).apply { addChild(gtkSlider) }
         try {
             gtkSliderHost.show(gtkFactory)
-            assertTrue(gtkSlider.ensureNativeImpl() is GtkStyledContainerNativeImpl)
+            expect(gtkSlider.ensureNativeImpl() is GtkStyledContainerNativeImpl).toBe(true)
         } finally {
             gtkSliderHost.close()
         }
@@ -264,24 +267,24 @@ class LinuxAnimationSeekBarAndBlurTest {
             gtkWin.show(gtkFactory)
             val gtkWinImpl = gtkWin.nativeImpl as GtkWindowNativeImpl
             val gtkShot = GtkNativeWindowHost.captureWindowScreenshot(gtkWinImpl, 800, 120)
-            assertNotNull(gtkShot)
+            expect(gtkShot).toBeNotNull(); if (gtkShot == null) throw AssertionError("Expected gtkShot to be non-null")
             val trW = ((gtkScene[1] as StyledButton).ensureNativeImpl() as DesktopBaseNativeImpl<*>).nativeWidget
             val prW = ((gtkScene[2] as StyledComponent).ensureNativeImpl() as DesktopBaseNativeImpl<*>).nativeWidget
             val knW = ((gtkScene[3] as StyledButton).ensureNativeImpl() as DesktopBaseNativeImpl<*>).nativeWidget
             val trRoot = windowRectOf(trW, gtkWinImpl.nativeWidget)
             val knRoot = windowRectOf(knW, gtkWinImpl.nativeWidget)
-            assertEquals(100, trRoot.x)
-            assertEquals(500, trRoot.right)
-            assertEquals(4, trRoot.height)
-            assertEquals(48, trRoot.y)
-            assertTrue(prW.isSelfPointerEventsNone())
-            assertEquals("none", prW.attributes["cursor"])
-            assertEquals(293, knRoot.x)
-            assertEquals(43, knRoot.y)
+            expect(trRoot.x).toEqual(100)
+            expect(trRoot.right).toEqual(500)
+            expect(trRoot.height).toEqual(4)
+            expect(trRoot.y).toEqual(48)
+            expect(prW.isSelfPointerEventsNone()).toBe(true)
+            expect(prW.attributes["cursor"]).toEqual("none")
+            expect(knRoot.x).toEqual(293)
+            expect(knRoot.y).toEqual(43)
             val orderedNonPassthrough = listOf(knW, prW, trW)
                 .filter { !it.isSelfPointerEventsNone() && windowRectOf(it, gtkWinImpl.nativeWidget).contains(150, 50) }
                 .sortedBy { it.effectiveZIndex() }
-            assertEquals(trW, orderedNonPassthrough.lastOrNull())
+            expect(orderedNonPassthrough.lastOrNull()).toEqual(trW)
         } finally {
             gtkWin.close()
         }
@@ -289,14 +292,14 @@ class LinuxAnimationSeekBarAndBlurTest {
         // --- Part 2: KDE StyledComponent + StyledSlider + Proximal Layout + z-index + pointer-events: none ---
         GenericUI.initialize(kdeFactory)
         val kdeStyledComp = kdeFactory.createStyledComponent("styled-leaf", "div")
-        assertTrue(kdeStyledComp is KdeStyledComponentNativeImpl)
-        assertTrue(kdeStyledComp is DesktopStyledComponentNativeImpl<*>)
+        expect(kdeStyledComp is KdeStyledComponentNativeImpl).toBe(true)
+        expect(kdeStyledComp is DesktopStyledComponentNativeImpl<*>).toBe(true)
 
         val kdeSlider = StyledSlider(min = 0.0, max = 100.0, value = 25.0, step = 1.0)
         val kdeSliderHost = Window("KDE StyledSlider Host", Size(320, 48)).apply { addChild(kdeSlider) }
         try {
             kdeSliderHost.show(kdeFactory)
-            assertTrue(kdeSlider.ensureNativeImpl() is KdeStyledContainerNativeImpl)
+            expect(kdeSlider.ensureNativeImpl() is KdeStyledContainerNativeImpl).toBe(true)
         } finally {
             kdeSliderHost.close()
         }
@@ -309,24 +312,24 @@ class LinuxAnimationSeekBarAndBlurTest {
             kdeWin.show(kdeFactory)
             val kdeWinImpl = kdeWin.nativeImpl as KdeWindowNativeImpl
             val shot = KdeNativeWindowHost.captureWindowScreenshot(kdeWinImpl, 800, 120)
-            assertNotNull(shot)
+            expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
             val trW = ((kdeScene[1] as StyledButton).ensureNativeImpl() as DesktopBaseNativeImpl<*>).nativeWidget
             val prW = ((kdeScene[2] as StyledComponent).ensureNativeImpl() as DesktopBaseNativeImpl<*>).nativeWidget
             val knW = ((kdeScene[3] as StyledButton).ensureNativeImpl() as DesktopBaseNativeImpl<*>).nativeWidget
             val trRoot = windowRectOf(trW, kdeWinImpl.nativeWidget)
             val knRoot = windowRectOf(knW, kdeWinImpl.nativeWidget)
-            assertEquals(100, trRoot.x)
-            assertEquals(500, trRoot.right)
-            assertEquals(4, trRoot.height)
-            assertEquals(48, trRoot.y)
-            assertTrue(prW.isSelfPointerEventsNone())
-            assertEquals("none", prW.attributes["cursor"])
-            assertEquals(293, knRoot.x)
-            assertEquals(43, knRoot.y)
+            expect(trRoot.x).toEqual(100)
+            expect(trRoot.right).toEqual(500)
+            expect(trRoot.height).toEqual(4)
+            expect(trRoot.y).toEqual(48)
+            expect(prW.isSelfPointerEventsNone()).toBe(true)
+            expect(prW.attributes["cursor"]).toEqual("none")
+            expect(knRoot.x).toEqual(293)
+            expect(knRoot.y).toEqual(43)
             val orderedNonPassthrough = listOf(knW, prW, trW)
                 .filter { !it.isSelfPointerEventsNone() && windowRectOf(it, kdeWinImpl.nativeWidget).contains(150, 50) }
                 .sortedBy { it.effectiveZIndex() }
-            assertEquals(trW, orderedNonPassthrough.lastOrNull())
+            expect(orderedNonPassthrough.lastOrNull()).toEqual(trW)
         } finally {
             kdeWin.close()
         }
@@ -336,25 +339,27 @@ class LinuxAnimationSeekBarAndBlurTest {
         gtkWideSlider.setRange(0.0, 100.0, 1.0)
         gtkWideSlider.setValue(0.0)
         gtkWideSlider.setBounds(Rect(0, 0, 1600, 32))
-        assertEquals("GtkScale", gtkWideSlider.nativeWidget.activeGtkClassName)
-        assertEquals(1600, gtkWideSlider.nativeWidget.bounds.width)
-        assertNull(gtkWideSlider.nativeWidget.attributes["seekBarLastRenderedMode"])
+        expect(gtkWideSlider.nativeWidget.activeGtkClassName).toEqual("GtkScale")
+        expect(gtkWideSlider.nativeWidget.bounds.width).toEqual(1600)
+        expect(gtkWideSlider.nativeWidget.attributes["seekBarLastRenderedMode"]).toBeNull()
         gtkWideSlider.setValue(75.0)
-        assertTrue(gtkWideSlider.getValue() > 60.0)
+        expect(gtkWideSlider.getValue() > 60.0).toBe(true)
 
         val kdeWideSlider = kdeFactory.createRangeSlider() as KdeRangeSliderNativeImpl
         kdeWideSlider.setRange(0.0, 100.0, 1.0)
         kdeWideSlider.setValue(0.0)
         kdeWideSlider.setBounds(Rect(0, 0, 1600, 32))
-        assertEquals("QSlider", kdeWideSlider.nativeWidget.activeKdeWidgetType)
-        assertEquals(1600, kdeWideSlider.nativeWidget.bounds.width)
-        assertNull(kdeWideSlider.nativeWidget.attributes["seekBarLastRenderedMode"])
+        expect(kdeWideSlider.nativeWidget.activeKdeWidgetType).toEqual("QSlider")
+        expect(kdeWideSlider.nativeWidget.bounds.width).toEqual(1600)
+        expect(kdeWideSlider.nativeWidget.attributes["seekBarLastRenderedMode"]).toBeNull()
         kdeWideSlider.setValue(75.0)
-        assertTrue(kdeWideSlider.getValue() > 60.0)
+        expect(kdeWideSlider.getValue() > 60.0).toBe(true)
+
     }
 
-    @Test
-    fun testKdeBackdropFilterHonorsCurrentOpacityWithoutSnap() {
+
+    it("testKdeBackdropFilterHonorsCurrentOpacityWithoutSnap") {
+
         val w = 80
         val h = 40
         fun makeSplitBuffer(): IntArray = IntArray(w * h) { idx ->
@@ -378,7 +383,7 @@ class LinuxAnimationSeekBarAndBlurTest {
             cornerRadiusPx = 0f,
             componentOpacity = 0f
         )
-        assertTrue(zeroBuf.contentEquals(expectedZero), "KDE backdrop blur at opacity=0 must be a no-op")
+        expect(zeroBuf.contentEquals(expectedZero)).toBe(true)
 
         val halfBuf = makeSplitBuffer()
         LinuxBackdropFilterController.shared.applyToPremulBgraBuffer(
@@ -411,8 +416,9 @@ class LinuxAnimationSeekBarAndBlurTest {
         )
 
         val seamIdx = (h / 2) * w + (w / 2 - 2)
-        assertNotEquals(expectedZero[seamIdx], fullBuf[seamIdx])
-        assertNotEquals(expectedZero[seamIdx], halfBuf[seamIdx])
-        assertNotEquals(fullBuf[seamIdx], halfBuf[seamIdx])
+        expect(fullBuf[seamIdx]).not.toEqual(expectedZero[seamIdx])
+        expect(halfBuf[seamIdx]).not.toEqual(expectedZero[seamIdx])
+        expect(halfBuf[seamIdx]).not.toEqual(fullBuf[seamIdx])
+
     }
 }

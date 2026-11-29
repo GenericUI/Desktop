@@ -64,7 +64,7 @@ open class GtkStyledButtonNativeImpl(
             height = height,
             visuals = visuals,
             cornerRadii = computed?.borderRadius,
-            opacity = visuals.opacity ?: getOpacity(),
+            opacity = visuals.opacity ?: getOpacityInternal(),
             focused = isFocusedState(),
             darkTheme = dark
         )
@@ -87,7 +87,7 @@ open class GtkStyledButtonNativeImpl(
                 fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD,
                 align = Gtk4DynamicBindings.PANGO_ALIGN_CENTER,
                 singleLine = true,
-                opacity = visuals.opacity ?: getOpacity()
+                opacity = visuals.opacity ?: getOpacityInternal()
             )
         }
     }

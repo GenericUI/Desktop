@@ -154,7 +154,7 @@ class WindowsFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
             ofn.lpstrFilter = filterWChars
             ofn.nFilterIndex = 1u
             initialDirectory?.trim()?.takeIf { it.isNotEmpty() }?.let { dir ->
-                ofn.lpstrInitialDir = WindowsIoHelper.normalizeWin32Path(dir).wcstr.ptr
+                ofn.lpstrInitialDir = dir.replace('/', '\\').wcstr.ptr
             }
             if (defaultExt != null) {
                 ofn.lpstrDefExt = defaultExt.wcstr.ptr

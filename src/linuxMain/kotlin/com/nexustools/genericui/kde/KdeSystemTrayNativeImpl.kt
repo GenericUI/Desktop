@@ -213,13 +213,17 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             pathOrUrl.startsWith("/") -> ImageSource.fromFile(pathOrUrl)
             else -> ImageSource.fromResource(pathOrUrl)
         }
-        val decoded = runCatching {
+        val decoded = try {
             ImageLoader.activeNativeCodec?.decode(src, ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true))
                 ?: ImageLoader.load(src, ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true))
-        }.getOrNull() ?: return null
-        return runCatching {
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        return try {
             ImageLoader.encode(decoded, ImageEncodeOptions(format = ImageFormat.PNG))
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun dispose() {

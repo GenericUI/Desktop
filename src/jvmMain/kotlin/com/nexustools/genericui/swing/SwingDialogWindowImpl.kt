@@ -180,8 +180,8 @@ class SwingDialogWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()
         nativeWidget.putClientProperty("fullscreen", fullscreen)
     }
 
-    override fun setPreferredSize(size: Size?) {
-        super.setPreferredSize(size)
+    fun setPreferredSize(size: Size?) {
+        setPreferredSizeInternal(size)
         if (size == null) {
             hasExplicitBounds = false
             nativeWidget.preferredSize = null

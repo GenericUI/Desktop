@@ -23,7 +23,7 @@ class DesktopStyledWidgetDelegate(
     private val visualsAttributeKey: String,
     allowsBootstrapTypeTint: Boolean,
     private val backendTarget: LayoutBackendTarget? = null,
-    private val onOpacitySynced: (Float) -> Unit = { op -> owner.setOpacity(op) },
+    private val onOpacitySynced: (Float) -> Unit = { op -> owner.setOpacityInternal(op, notifyTree = true) },
     private val onStyleSynced: () -> Unit = {}
 ) {
     internal val controller = StyledWidgetVisualController(allowsBootstrapTypeTint = allowsBootstrapTypeTint)

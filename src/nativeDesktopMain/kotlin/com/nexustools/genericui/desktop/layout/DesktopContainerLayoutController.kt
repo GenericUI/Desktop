@@ -12,9 +12,12 @@ import com.nexustools.genericui.desktop.widget.DesktopContainerNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopTextNativeImpl
 import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.AlignSelf
+import com.nexustools.genericui.enums.bootstrap.DisplayMode
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.enums.bootstrap.FlexWrap
 import com.nexustools.genericui.enums.bootstrap.JustifyContent
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
+import com.nexustools.genericui.enums.bootstrap.PositionMode
 import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.css.CssPosition
 import com.nexustools.genericui.enums.css.CssUnit
@@ -25,13 +28,15 @@ import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.style.css.CssProperty
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransformOp
 import com.nexustools.genericui.style.layout.BrowserLayoutEngine
 import com.nexustools.genericui.style.layout.ComputedLayoutBox
 import com.nexustools.genericui.style.layout.IntrinsicSizeMeasurer
 import com.nexustools.genericui.style.layout.LayoutNodeAdapter
 import com.nexustools.genericui.style.layout.LayoutStyleSnapshot
-import com.nexustools.genericui.style.transition.CssTransform2D
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -525,6 +530,25 @@ class DesktopContainerLayoutController(
             val capturedSnapshots = HashMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>()
             val engine = createEngine(host, measureMode = false, capturedSnapshots = capturedSnapshots)
             val result = engine.computeLayout(host, Rect(0, 0, safeW, safeH))
+            val rootSnap = capturedSnapshots[host]
+                ?: buildSnapshotFor(host, safeW, safeH, isLayoutRoot = true)
+            var maxContentRight = result.paddingBox.x
+            var maxContentBottom = result.paddingBox.y
+            for (cb in result.children) {
+                if (!cb.isVisibleInLayout) continue
+                maxContentRight = max(maxContentRight, cb.borderBox.right + cb.margin.right)
+                maxContentBottom = max(maxContentBottom, cb.borderBox.bottom + cb.margin.bottom)
+            }
+            val contentExtentW = (maxContentRight - result.paddingBox.x + rootSnap.padding.right)
+                .coerceAtLeast(result.paddingBox.width)
+            val contentExtentH = (maxContentBottom - result.paddingBox.y + rootSnap.padding.bottom)
+                .coerceAtLeast(result.paddingBox.height)
+            host.updateOverflowLayoutMetrics(
+                viewportWidth = result.paddingBox.width,
+                viewportHeight = result.paddingBox.height,
+                contentWidth = contentExtentW,
+                contentHeight = contentExtentH
+            )
             val children = logicalDesktopChildrenOf(host)
             val childBoxes = result.children
             val zEntries = ArrayList<Triple<DesktopBaseNativeImpl<*>, Int, Int>>(children.size)
@@ -919,9 +943,9 @@ class DesktopContainerLayoutController(
                 compStyle?.height?.unit == CssUnit.PERCENT ||
                     compStyle?.minHeight?.unit == CssUnit.PERCENT ||
                     compStyle?.maxHeight?.unit == CssUnit.PERCENT ||
-                    computed?.height?.endsWith('%') == true ||
-                    computed?.minHeight?.endsWith('%') == true ||
-                    computed?.maxHeight?.endsWith('%') == true ||
+                    computed?.height?.unit == CssUnit.PERCENT ||
+                    computed?.minHeight?.unit == CssUnit.PERCENT ||
+                    computed?.maxHeight?.unit == CssUnit.PERCENT ||
                     widget.hasHeightUtilityClass
                 )
             cacheKeyH = if (hasHeightConstraint) 0 else 1
@@ -981,84 +1005,7 @@ class DesktopContainerLayoutController(
         classes.addAll(impl.getClassTokensSet())
         classes.addAll(widget.cachedAllClassTokens)
         val styleProps = linkedMapOf<String, String>()
-        if (computed != null) {
-            computed.display?.let { styleProps["display"] = it }
-            computed.visibility?.cssValue?.let { styleProps["visibility"] = it }
-            computed.position?.let { styleProps["position"] = it }
-            computed.top?.let { styleProps["top"] = it }
-            computed.right?.let { styleProps["right"] = it }
-            computed.bottom?.let { styleProps["bottom"] = it }
-            computed.left?.let { styleProps["left"] = it }
-            computed.boxSizing?.cssValue?.let { styleProps["box-sizing"] = it }
-            computed.width?.let { styleProps["width"] = it }
-            computed.height?.let { styleProps["height"] = it }
-            computed.minWidth?.let { styleProps["min-width"] = it }
-            computed.minHeight?.let { styleProps["min-height"] = it }
-            computed.maxWidth?.let { styleProps["max-width"] = it }
-            computed.maxHeight?.let { styleProps["max-height"] = it }
-            computed.aspectRatio?.let { styleProps["aspect-ratio"] = it.toString() }
-            computed.padding?.toCssString()?.let { styleProps["padding"] = it }
-            computed.paddingTop?.toCssString()?.let { styleProps["padding-top"] = it }
-            computed.paddingRight?.toCssString()?.let { styleProps["padding-right"] = it }
-            computed.paddingBottom?.toCssString()?.let { styleProps["padding-bottom"] = it }
-            computed.paddingLeft?.toCssString()?.let { styleProps["padding-left"] = it }
-            computed.margin?.toCssString()?.let { styleProps["margin"] = it }
-            computed.marginTop?.toCssString()?.let { styleProps["margin-top"] = it }
-            computed.marginRight?.toCssString()?.let { styleProps["margin-right"] = it }
-            computed.marginBottom?.toCssString()?.let { styleProps["margin-bottom"] = it }
-            computed.marginLeft?.toCssString()?.let { styleProps["margin-left"] = it }
-            computed.borderWidthPx?.let { styleProps["border-width"] = "${it}px" }
-            computed.flexDirection?.let { styleProps["flex-direction"] = it.name.lowercase().replace('_', '-') }
-            computed.flexWrap?.let { styleProps["flex-wrap"] = it.name.lowercase().replace('_', '-') }
-            computed.justifyContent?.let {
-                styleProps["justify-content"] = when (it) {
-                    JustifyContent.START -> "flex-start"
-                    JustifyContent.END -> "flex-end"
-                    JustifyContent.CENTER -> "center"
-                    JustifyContent.BETWEEN -> "space-between"
-                    JustifyContent.AROUND -> "space-around"
-                    JustifyContent.EVENLY -> "space-evenly"
-                }
-            }
-            computed.alignItems?.let {
-                styleProps["align-items"] = when (it) {
-                    AlignItems.START -> "flex-start"
-                    AlignItems.END -> "flex-end"
-                    AlignItems.CENTER -> "center"
-                    AlignItems.BASELINE -> "baseline"
-                    AlignItems.STRETCH -> "stretch"
-                }
-            }
-            computed.alignSelf?.let {
-                styleProps["align-self"] = when (it) {
-                    AlignSelf.AUTO -> "auto"
-                    AlignSelf.START -> "flex-start"
-                    AlignSelf.END -> "flex-end"
-                    AlignSelf.CENTER -> "center"
-                    AlignSelf.BASELINE -> "baseline"
-                    AlignSelf.STRETCH -> "stretch"
-                }
-            }
-            computed.alignContent?.cssValue?.let { styleProps["align-content"] = it }
-            computed.flexGrow?.let { styleProps["flex-grow"] = it.toString() }
-            computed.flexShrink?.let { styleProps["flex-shrink"] = it.toString() }
-            computed.flexBasis?.toCssString()?.let { styleProps["flex-basis"] = it }
-            computed.order?.let { styleProps["order"] = it.toString() }
-            computed.gap?.toCssString()?.let { styleProps["gap"] = it }
-            computed.rowGap?.toCssString()?.let { styleProps["row-gap"] = it }
-            computed.columnGap?.toCssString()?.let { styleProps["column-gap"] = it }
-            computed.overflow?.let { styleProps["overflow"] = it }
-            computed.overflowX?.let { styleProps["overflow-x"] = it.name.lowercase() }
-            computed.overflowY?.let { styleProps["overflow-y"] = it.name.lowercase() }
-            computed.zIndex?.let { styleProps["z-index"] = it.toString() }
-            computed.transform?.let { styleProps["transform"] = it }
-            computed.transform2D?.let { styleProps.putIfMissing("transform", it.toCssString()) }
-        }
-
         val snapCompStyle = impl.getComponentStyle()
-        if (snapCompStyle != null && !snapCompStyle.isEmpty()) {
-            applyComponentStyleLayoutProps(snapCompStyle, styleProps)
-        }
 
         // Sync attributes written via NativeImpl.setAttribute or Bootstrap/layout sync
         attrs["display"]?.let { styleProps.putIfMissing("display", it) }
@@ -1088,22 +1035,27 @@ class DesktopContainerLayoutController(
         safeToFloatOrNull(attrs["gapPx"])?.roundToInt()?.let { styleProps.putIfMissing("gap", "${it}px") }
         safeToFloatOrNull(attrs["rowGapPx"])?.roundToInt()?.let { styleProps.putIfMissing("row-gap", "${it}px") }
         safeToFloatOrNull(attrs["columnGapPx"])?.roundToInt()?.let { styleProps.putIfMissing("column-gap", "${it}px") }
-        resolveEffectiveTransform(impl)?.let { tf ->
-            if (!tf.isIdentity) {
-                styleProps["transform"] = tf.toCssString()
-            }
-        }
+
+        val hasDisplaySpec = (snapCompStyle?.display ?: computed?.display) != null ||
+            impl.getStyleSnapshot().display != null
+        val hasFlexDirSpec = (snapCompStyle?.flexDirection ?: computed?.flexDirection) != null ||
+            impl.getStyleSnapshot().flexDirection != null
+        val hasGapSpec = (snapCompStyle?.gap ?: computed?.gap) != null
+        val hasRowGapSpec = (snapCompStyle?.rowGap ?: computed?.rowGap) != null
+        val hasColGapSpec = (snapCompStyle?.columnGap ?: computed?.columnGap) != null
 
         if (isLayoutRoot) {
-            if (defaultDisplay != null && "display" !in styleProps && classes.none { it.startsWith("d-") }) {
+            if (defaultDisplay != null && !hasDisplaySpec && "display" !in styleProps && classes.none { it.startsWith("d-") }) {
                 styleProps["display"] = defaultDisplay.name.lowercase().replace('_', '-')
             }
-            if (defaultFlexDirection != null && "flex-direction" !in styleProps &&
+            if (defaultFlexDirection != null && !hasFlexDirSpec && "flex-direction" !in styleProps &&
                 classes.none { it.startsWith("flex-row") || it.startsWith("flex-column") }
             ) {
                 styleProps["flex-direction"] = defaultFlexDirection.name.lowercase().replace('_', '-')
             }
-            if (defaultGapPx > 0 && "gap" !in styleProps && "row-gap" !in styleProps && "column-gap" !in styleProps) {
+            if (defaultGapPx > 0 && !hasGapSpec && !hasRowGapSpec && !hasColGapSpec &&
+                "gap" !in styleProps && "row-gap" !in styleProps && "column-gap" !in styleProps
+            ) {
                 styleProps["gap"] = "${defaultGapPx}px"
             }
         }
@@ -1284,14 +1236,14 @@ class DesktopContainerLayoutController(
         }
 
         val borderPx = safeToFloatOrNull(attrs["borderWidthPx"])?.roundToInt()
-            ?: snapCompStyle?.borderWidthPx?.roundToInt()
-            ?: computed?.borderWidthPx?.roundToInt()
+            ?: snapCompStyle?.borderWidth?.top?.resolvePx()?.roundToInt()
+            ?: computed?.borderWidth?.top?.resolvePx()?.roundToInt()
             ?: 0
         if (borderPx > 0 && "border-width" !in styleProps && "border" !in styleProps) {
             styleProps["border-width"] = "${borderPx}px"
         }
 
-        val snapResult = LayoutStyleSnapshot.fromAttributesAndStyles(
+        val baseSnap = LayoutStyleSnapshot.fromAttributesAndStyles(
             tagName = normalizedTag,
             classes = classes,
             attributes = attrs,
@@ -1302,6 +1254,17 @@ class DesktopContainerLayoutController(
             visible = impl.isVisible() && widget.visible,
             viewportWidthPx = viewportW,
             viewportHeightPx = viewportH
+        )
+        val snapResult = overlayTypedStylesOntoSnapshot(
+            base = baseSnap,
+            impl = impl,
+            comp = snapCompStyle,
+            sheet = computed,
+            viewportW = viewportW,
+            viewportH = viewportH,
+            isLayoutRoot = isLayoutRoot,
+            measureMode = measureMode,
+            defaultPadding = padding
         )
         if (widget.selfAttrMutationVersion == nodeAttrVer) {
             val cacheSlots = snapshotCache.getOrPut(impl) { arrayOfNulls(4) }
@@ -1390,30 +1353,30 @@ class DesktopContainerLayoutController(
     ): CssTransform? {
         val comp = impl.getComponentStyle()
         val computed = impl.resolveEffectiveStyle()
-        return comp?.transform?.let { CssTransform.fromTransform2D(it) }
-            ?: computed?.transform2D?.let { CssTransform.fromTransform2D(it) }
-            ?: (attrSnapshot["transform2D"] as? CssTransform2D)?.let { CssTransform.fromTransform2D(it) }
+        return comp?.transform
+            ?: computed?.transform
+            ?: (attrSnapshot["transform"] as? CssTransform)
             ?: (attrSnapshot["transform"] as? String)?.let { CssTransform.parse(it) }
-            ?: computed?.transform?.let { CssTransform.parse(it) }
     }
 
     private fun resolveEffectiveTransform(impl: DesktopBaseNativeImpl<*>): CssTransform? {
         val comp = impl.getComponentStyle()
         val computed = impl.resolveEffectiveStyle()
-        comp?.transform?.let { return CssTransform.fromTransform2D(it) }
-        computed?.transform2D?.let { return CssTransform.fromTransform2D(it) }
+        comp?.transform?.let { return it }
+        computed?.transform?.let { return it }
         if (impl.nativeWidget.hasTransformAttribute) {
-            val attrs = impl.nativeWidget.attributes
-            (attrs["transform2D"] as? CssTransform2D)?.let { return CssTransform.fromTransform2D(it) }
-            (attrs["transform"] as? String)?.let { return CssTransform.parse(it) }
+            val raw = impl.nativeWidget.attributes["transform"]
+            if (raw is CssTransform) return raw
+            if (raw is String) return CssTransform.parse(raw)
         }
-        return computed?.transform?.let { CssTransform.parse(it) }
+        return null
     }
 
     private fun applyScaleAroundCenter(bounds: Rect, transform: CssTransform): Rect {
-        if (transform.scaleX == 1f && transform.scaleY == 1f) return bounds
-        val scaledW = if (bounds.width <= 0) 0 else max(1, (bounds.width * abs(transform.scaleX)).roundToInt())
-        val scaledH = if (bounds.height <= 0) 0 else max(1, (bounds.height * abs(transform.scaleY)).roundToInt())
+        val (sx, sy) = transform.resolveScale()
+        if (sx == 1f && sy == 1f) return bounds
+        val scaledW = if (bounds.width <= 0) 0 else max(1, (bounds.width * abs(sx)).roundToInt())
+        val scaledH = if (bounds.height <= 0) 0 else max(1, (bounds.height * abs(sy)).roundToInt())
         val cx = bounds.x + bounds.width * 0.5f
         val cy = bounds.y + bounds.height * 0.5f
         return Rect(
@@ -1438,14 +1401,14 @@ class DesktopContainerLayoutController(
     private fun resolveExplicitCssWidthPx(impl: DesktopBaseNativeImpl<*>): Int? {
         val len = parseCssLengthAttr(impl.nativeWidget.attributes["styleWidth"])
             ?: impl.getComponentStyle()?.width
-            ?: impl.resolveEffectiveStyle()?.width?.let { CssLength.parse(it) }
+            ?: impl.resolveEffectiveStyle()?.width
         return resolveNonPercentPx(len)?.coerceAtLeast(0)
     }
 
     private fun resolveExplicitCssHeightPx(impl: DesktopBaseNativeImpl<*>): Int? {
         val len = parseCssLengthAttr(impl.nativeWidget.attributes["styleHeight"])
             ?: impl.getComponentStyle()?.height
-            ?: impl.resolveEffectiveStyle()?.height?.let { CssLength.parse(it) }
+            ?: impl.resolveEffectiveStyle()?.height
         return resolveNonPercentPx(len)?.coerceAtLeast(0)
     }
 
@@ -1611,77 +1574,195 @@ class DesktopContainerLayoutController(
         }
     }
 
-    private fun applyComponentStyleLayoutProps(compStyle: ComponentStyle, styleProps: MutableMap<String, String>) {
-        compStyle.display?.let { styleProps["display"] = it.cssValue }
-        compStyle.visibility?.let { styleProps["visibility"] = it.cssValue }
-        compStyle.position?.let { styleProps["position"] = it.cssValue }
-        compStyle.top?.let { styleProps["top"] = it.toCssString() }
-        compStyle.right?.let { styleProps["right"] = it.toCssString() }
-        compStyle.bottom?.let { styleProps["bottom"] = it.toCssString() }
-        compStyle.left?.let { styleProps["left"] = it.toCssString() }
-        compStyle.boxSizing?.let { styleProps["box-sizing"] = it.cssValue }
-        compStyle.width?.let { styleProps["width"] = it.toCssString() }
-        compStyle.height?.let { styleProps["height"] = it.toCssString() }
-        compStyle.minWidth?.let { styleProps["min-width"] = it.toCssString() }
-        compStyle.minHeight?.let { styleProps["min-height"] = it.toCssString() }
-        compStyle.maxWidth?.let { styleProps["max-width"] = it.toCssString() }
-        compStyle.maxHeight?.let { styleProps["max-height"] = it.toCssString() }
-        compStyle.aspectRatio?.let { styleProps["aspect-ratio"] = it.toCssString() }
-        compStyle.padding?.let { styleProps["padding"] = it.toCssString() }
-        compStyle.paddingTop?.let { styleProps["padding-top"] = it.toCssString() }
-        compStyle.paddingRight?.let { styleProps["padding-right"] = it.toCssString() }
-        compStyle.paddingBottom?.let { styleProps["padding-bottom"] = it.toCssString() }
-        compStyle.paddingLeft?.let { styleProps["padding-left"] = it.toCssString() }
-        compStyle.margin?.let { styleProps["margin"] = it.toCssString() }
-        compStyle.marginTop?.let { styleProps["margin-top"] = it.toCssString() }
-        compStyle.marginRight?.let { styleProps["margin-right"] = it.toCssString() }
-        compStyle.marginBottom?.let { styleProps["margin-bottom"] = it.toCssString() }
-        compStyle.marginLeft?.let { styleProps["margin-left"] = it.toCssString() }
-        compStyle.borderWidthPx?.let { styleProps["border-width"] = "${it}px" }
-        compStyle.flexDirection?.let { styleProps["flex-direction"] = it.name.lowercase().replace('_', '-') }
-        compStyle.flexWrap?.let { styleProps["flex-wrap"] = it.name.lowercase().replace('_', '-') }
-        compStyle.justifyContent?.let {
-            styleProps["justify-content"] = when (it) {
-                JustifyContent.START -> "flex-start"
-                JustifyContent.END -> "flex-end"
-                JustifyContent.CENTER -> "center"
-                JustifyContent.BETWEEN -> "space-between"
-                JustifyContent.AROUND -> "space-around"
-                JustifyContent.EVENLY -> "space-evenly"
+    private fun overlayTypedStylesOntoSnapshot(
+        base: LayoutStyleSnapshot,
+        impl: DesktopBaseNativeImpl<*>,
+        comp: ComponentStyle?,
+        sheet: ComputedStyle?,
+        viewportW: Int,
+        viewportH: Int,
+        isLayoutRoot: Boolean,
+        measureMode: Boolean,
+        defaultPadding: EdgeInsets
+    ): LayoutStyleSnapshot {
+        val snap = impl.getStyleSnapshot()
+        val ctx = CssResolveContext(
+            viewportWidthPx = viewportW.toFloat(),
+            viewportHeightPx = viewportH.toFloat()
+        )
+        fun pickLen(
+            prop: CssProperty,
+            compVal: CssLength?,
+            sheetVal: CssLength?,
+            fallback: CssLength?
+        ): CssLength? {
+            val impSheet = sheet?.isImportant(prop) == true
+            val impComp = comp?.isImportant(prop) == true
+            val chosen = if (impSheet && !impComp && sheetVal != null) sheetVal else (compVal ?: sheetVal ?: fallback)
+            return if (measureMode && !isLayoutRoot && viewportH <= 1 && chosen?.unit == CssUnit.PERCENT &&
+                (prop == CssProperty.HEIGHT || prop == CssProperty.MIN_HEIGHT || prop == CssProperty.MAX_HEIGHT)
+            ) {
+                null
+            } else if (isLayoutRoot && measureMode && chosen?.unit == CssUnit.PERCENT &&
+                (prop == CssProperty.MIN_WIDTH || prop == CssProperty.MAX_WIDTH || prop == CssProperty.MIN_HEIGHT || prop == CssProperty.MAX_HEIGHT)
+            ) {
+                null
+            } else {
+                chosen
             }
         }
-        compStyle.alignItems?.let {
-            styleProps["align-items"] = when (it) {
-                AlignItems.START -> "flex-start"
-                AlignItems.END -> "flex-end"
-                AlignItems.CENTER -> "center"
-                AlignItems.BASELINE -> "baseline"
-                AlignItems.STRETCH -> "stretch"
+
+        val effDisplay = comp?.display ?: sheet?.display ?: when (snap.display) {
+            DisplayMode.FLEX -> CssDisplay.FLEX
+            DisplayMode.INLINE_FLEX -> CssDisplay.INLINE_FLEX
+            DisplayMode.BLOCK -> CssDisplay.BLOCK
+            DisplayMode.INLINE -> CssDisplay.INLINE
+            DisplayMode.INLINE_BLOCK -> CssDisplay.INLINE_BLOCK
+            DisplayMode.GRID -> CssDisplay.GRID
+            DisplayMode.NONE -> CssDisplay.NONE
+            null -> base.display
+        }
+        val effVis = comp?.visibility ?: sheet?.visibility ?: base.visibility
+        val effPos = if (isLayoutRoot) {
+            CssPosition.STATIC
+        } else {
+            comp?.position ?: sheet?.position ?: when (snap.position) {
+                PositionMode.STATIC -> CssPosition.STATIC
+                PositionMode.RELATIVE -> CssPosition.RELATIVE
+                PositionMode.ABSOLUTE -> CssPosition.ABSOLUTE
+                PositionMode.FIXED -> CssPosition.FIXED
+                PositionMode.STICKY -> CssPosition.STICKY
+                null -> base.position
             }
         }
-        compStyle.alignSelf?.let {
-            styleProps["align-self"] = when (it) {
-                AlignSelf.AUTO -> "auto"
-                AlignSelf.START -> "flex-start"
-                AlignSelf.END -> "flex-end"
-                AlignSelf.CENTER -> "center"
-                AlignSelf.BASELINE -> "baseline"
-                AlignSelf.STRETCH -> "stretch"
+        val effBoxSizing = comp?.boxSizing ?: sheet?.boxSizing ?: base.boxSizing
+
+        val effW = if (isLayoutRoot && !measureMode) {
+            CssLength.px(viewportW.toFloat())
+        } else {
+            pickLen(CssProperty.WIDTH, comp?.width, sheet?.width, base.width)
+        }
+        val effH = if (isLayoutRoot && !measureMode) {
+            CssLength.px(viewportH.toFloat())
+        } else {
+            pickLen(CssProperty.HEIGHT, comp?.height, sheet?.height, base.height)
+        }
+        val effMinW = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MIN_WIDTH, comp?.minWidth, sheet?.minWidth, base.minWidth)
+        val effMinH = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MIN_HEIGHT, comp?.minHeight, sheet?.minHeight, base.minHeight)
+        val effMaxW = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MAX_WIDTH, comp?.maxWidth, sheet?.maxWidth, base.maxWidth)
+        val effMaxH = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MAX_HEIGHT, comp?.maxHeight, sheet?.maxHeight, base.maxHeight)
+
+        val effTop = if (isLayoutRoot) null else pickLen(CssProperty.TOP, comp?.top, sheet?.top, base.top)
+        val effRight = if (isLayoutRoot) null else pickLen(CssProperty.RIGHT, comp?.right, sheet?.right, base.right)
+        val effBottom = if (isLayoutRoot) null else pickLen(CssProperty.BOTTOM, comp?.bottom, sheet?.bottom, base.bottom)
+        val effLeft = if (isLayoutRoot) null else pickLen(CssProperty.LEFT, comp?.left, sheet?.left, base.left)
+
+        val effBorder = run {
+            val compEdges = comp?.borderWidth?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val sheetEdges = sheet?.borderWidth?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val t = comp?.borderTopWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.top
+                ?: sheet?.borderTopWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.top
+                ?: base.border.top
+            val r = comp?.borderRightWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.right
+                ?: sheet?.borderRightWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.right
+                ?: base.border.right
+            val b = comp?.borderBottomWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.bottom
+                ?: sheet?.borderBottomWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.bottom
+                ?: base.border.bottom
+            val l = comp?.borderLeftWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.left
+                ?: sheet?.borderLeftWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.left
+                ?: base.border.left
+            EdgeInsets(t, r, b, l)
+        }
+
+        val effMarTop = if (isLayoutRoot) null else (comp?.marginTop ?: comp?.margin?.top ?: sheet?.marginTop ?: sheet?.margin?.top ?: base.marginTop)
+        val effMarRight = if (isLayoutRoot) null else (comp?.marginRight ?: comp?.margin?.right ?: sheet?.marginRight ?: sheet?.margin?.right ?: base.marginRight)
+        val effMarBottom = if (isLayoutRoot) null else (comp?.marginBottom ?: comp?.margin?.bottom ?: sheet?.marginBottom ?: sheet?.margin?.bottom ?: base.marginBottom)
+        val effMarLeft = if (isLayoutRoot) null else (comp?.marginLeft ?: comp?.margin?.left ?: sheet?.marginLeft ?: sheet?.margin?.left ?: base.marginLeft)
+
+        val effRowGap = comp?.rowGap?.resolvePx(ctx)?.roundToInt()
+            ?: comp?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.rowGap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: base.rowGapPx
+        val effColGap = comp?.columnGap?.resolvePx(ctx)?.roundToInt()
+            ?: comp?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.columnGap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: base.columnGapPx
+
+        val rawOx = comp?.overflowX ?: comp?.overflow ?: sheet?.overflowX ?: sheet?.overflow ?: snap.overflow ?: base.overflowX
+        val rawOy = comp?.overflowY ?: comp?.overflow ?: sheet?.overflowY ?: sheet?.overflow ?: snap.overflow ?: base.overflowY
+        val (effOx, effOy) = ComputedStyle.EMPTY.copy(overflow = null, overflowX = rawOx, overflowY = rawOy)
+            .resolveEffectiveOverflowAxes(base.overflowX)
+
+        val tf = if (isLayoutRoot) null else (comp?.transform ?: sheet?.transform)
+        var txPct = base.translateXPercent
+        var tyPct = base.translateYPercent
+        var txPx = base.translateXPx
+        var tyPx = base.translateYPx
+        if (tf != null && !tf.isIdentity) {
+            txPct = 0f; tyPct = 0f; txPx = 0f; tyPx = 0f
+            for (op in tf.operations) {
+                if (op is CssTransformOp.Translate) {
+                    if (op.x.unit == CssUnit.PERCENT) txPct += op.x.value else txPx += op.x.resolvePx(ctx) ?: 0f
+                    if (op.y.unit == CssUnit.PERCENT) tyPct += op.y.value else tyPx += op.y.resolvePx(ctx) ?: 0f
+                }
             }
         }
-        compStyle.alignContent?.let { styleProps["align-content"] = it.cssValue }
-        compStyle.flexGrow?.let { styleProps["flex-grow"] = it.toString() }
-        compStyle.flexShrink?.let { styleProps["flex-shrink"] = it.toString() }
-        compStyle.flexBasis?.let { styleProps["flex-basis"] = it.toCssString() }
-        compStyle.order?.let { styleProps["order"] = it.toString() }
-        compStyle.gap?.let { styleProps["gap"] = it.toCssString() }
-        compStyle.rowGap?.let { styleProps["row-gap"] = it.toCssString() }
-        compStyle.columnGap?.let { styleProps["column-gap"] = it.toCssString() }
-        compStyle.overflow?.let { styleProps["overflow"] = it.name.lowercase() }
-        compStyle.overflowX?.let { styleProps["overflow-x"] = it.name.lowercase() }
-        compStyle.overflowY?.let { styleProps["overflow-y"] = it.name.lowercase() }
-        compStyle.zIndex?.let { styleProps["z-index"] = it.toString() }
-        compStyle.transform?.let { styleProps["transform"] = it.toCssString() }
+
+        val effFlexGrow = if (measureMode && !isLayoutRoot && measureIndefiniteColumnHeight) 0f else (comp?.flexGrow ?: sheet?.flexGrow ?: base.flexGrow)
+        val effFlexShrink = if (measureMode && !isLayoutRoot && measureIndefiniteColumnHeight) 0f else (comp?.flexShrink ?: sheet?.flexShrink ?: base.flexShrink)
+
+        return base.copy(
+            display = effDisplay,
+            visibility = effVis,
+            position = effPos,
+            top = effTop,
+            right = effRight,
+            bottom = effBottom,
+            left = effLeft,
+            boxSizing = effBoxSizing,
+            width = effW,
+            height = effH,
+            minWidth = effMinW,
+            minHeight = effMinH,
+            maxWidth = effMaxW,
+            maxHeight = effMaxH,
+            aspectRatio = comp?.aspectRatio?.numericRatio ?: sheet?.aspectRatio?.numericRatio ?: base.aspectRatio,
+            marginTop = effMarTop,
+            marginRight = effMarRight,
+            marginBottom = effMarBottom,
+            marginLeft = effMarLeft,
+            padding = defaultPadding,
+            border = effBorder,
+            flexDirection = comp?.flexDirection ?: sheet?.flexDirection ?: snap.flexDirection ?: base.flexDirection,
+            flexWrap = comp?.flexWrap ?: sheet?.flexWrap ?: snap.flexWrap ?: base.flexWrap,
+            justifyContent = comp?.justifyContent ?: sheet?.justifyContent ?: snap.justifyContent ?: base.justifyContent,
+            alignItems = comp?.alignItems ?: sheet?.alignItems ?: snap.alignItems ?: base.alignItems,
+            alignSelf = comp?.alignSelf ?: sheet?.alignSelf ?: snap.alignSelf ?: base.alignSelf,
+            alignContent = comp?.alignContent ?: sheet?.alignContent ?: base.alignContent,
+            flexGrow = effFlexGrow,
+            flexShrink = effFlexShrink,
+            flexBasis = comp?.flexBasis ?: sheet?.flexBasis ?: base.flexBasis,
+            rowGapPx = effRowGap,
+            columnGapPx = effColGap,
+            overflowX = effOx,
+            overflowY = effOy,
+            zIndex = comp?.zIndex ?: sheet?.zIndex ?: base.zIndex,
+            translateXPercent = txPct,
+            translateYPercent = tyPct,
+            translateXPx = txPx,
+            translateYPx = tyPx
+        )
     }
 
     private fun safeToFloatOrNull(raw: String?): Float? {

@@ -17,21 +17,18 @@ import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.codec.LibJpegCodec
 import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.image.codec.LibWebpCodec
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
 import com.nexustools.genericui.res.DataUrlCodec
 import com.nexustools.genericui.res.Resources
+import com.nexustools.knode.KNode
 import kotlinx.coroutines.runBlocking
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.abs
 
 open class LinuxGdkPixbufImageCodecNativeImpl(
-    httpClient: HttpClientNativeImpl? = null,
     codecName: String = "GdkPixbuf+LibWebP+LibJpegCodec"
 ) : DesktopLibJpegImageCodecImpl(codecName) {
     private val lock = LinuxReentrantLock()
-    private val ownsHttpClient = httpClient == null
-    private val effectiveHttpClient: HttpClientNativeImpl = httpClient ?: LinuxCurlHttpClientNativeImpl()
 
     override fun probeMetadata(source: ImageSource): ImageMetadata? {
         if (isDisposed) return null
@@ -187,13 +184,6 @@ open class LinuxGdkPixbufImageCodecNativeImpl(
         }
     }
 
-    override fun dispose() {
-        super.dispose()
-        if (ownsHttpClient) {
-            effectiveHttpClient.dispose()
-        }
-    }
-
     private fun resolveSourceBytes(source: ImageSource): ByteArray? {
         source.encodedBytes?.let { return it }
         source.resId?.let { resId ->
@@ -216,16 +206,16 @@ open class LinuxGdkPixbufImageCodecNativeImpl(
         resolveDrawableBytes(uri)?.let { return it }
         if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
             return runBlocking {
-                val req = LinuxHttpRequestNativeImpl(url = uri)
                 try {
-                    val resp = effectiveHttpClient.execute(req)
-                    try {
-                        if (resp.statusCode in 200..299) resp.bodyBytes else null
-                    } finally {
-                        resp.dispose()
+                    val resp = KNode.fetch.fetch(uri).await()
+                    if (resp.ok) {
+                        val bytes = resp.bytes().await().toByteArray()
+                        if (bytes.isNotEmpty()) bytes else null
+                    } else {
+                        null
                     }
-                } finally {
-                    req.dispose()
+                } catch (_: Throwable) {
+                    null
                 }
             }
         }
@@ -249,7 +239,10 @@ open class LinuxGdkPixbufImageCodecNativeImpl(
             ?: return null
         drawable.svgSource?.takeIf { it.isNotBlank() }?.let { return it.encodeToByteArray() }
         drawable.base64Data?.takeIf { it.isNotBlank() }?.let { b64 ->
-            runCatching { return Base64.decode(b64.trim()) }
+            try {
+                return Base64.decode(b64.trim())
+            } catch (_: Throwable) {
+            }
         }
         if (drawable.svgPathDataList.isNotEmpty()) {
             val vbW = drawable.viewBoxWidth.takeIf { it > 0f } ?: 24f

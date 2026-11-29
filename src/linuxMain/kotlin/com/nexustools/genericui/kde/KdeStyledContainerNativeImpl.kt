@@ -7,6 +7,7 @@ import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
 import com.nexustools.genericui.desktop.widget.DesktopStyledContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -27,6 +28,8 @@ open class KdeStyledContainerNativeImpl(
     classPrefix: String = "styled-container",
     tagName: String = "div"
 ) : DesktopStyledContainerNativeImpl<KdeWidgetHandle>(nativeWidget, classPrefix, tagName) {
+
+    private val overflowSupport = KdeOverflowScrollSupport(this)
 
     init {
         KdeDynamicBindings.ensureQApplication()
@@ -111,7 +114,7 @@ open class KdeStyledContainerNativeImpl(
             gradientOverride = grad,
             backdropFilterOverride = backdrop,
             focused = isFocusedState(),
-            opacity = visuals.opacity ?: getOpacity(),
+            opacity = visuals.opacity ?: getOpacityInternal(),
             isPressed = isActivePressedState(),
             isHovered = isHoveredState()
         )
@@ -163,12 +166,33 @@ open class KdeStyledContainerNativeImpl(
 
     override fun layoutChildrenInBounds(width: Float, height: Float) {
         super.layoutChildrenInBounds(width, height)
+        if (overflowSupport.usesScrollArea()) {
+            overflowSupport.syncResize(width.roundToInt(), height.roundToInt())
+        } else {
+            overflowSupport.applyHiddenScrollOffsetsToChildren()
+        }
         KdePainterSupport.restackChildrenByZOrder(childImpls)
+    }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        overflowSupport.syncOverflowPolicy(overflowX, overflowY)
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean =
+        overflowSupport.setScrollPosition(x, y)
+
+    override fun onNativeLayoutOverflowMetricsUpdated(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        contentWidth: Int,
+        contentHeight: Int
+    ) {
+        overflowSupport.updateOverflowMetrics(viewportWidth, viewportHeight, contentWidth, contentHeight)
     }
 
     override fun onChildAddedNative(childImpl: NativeImpl<*>, index: Int) {
         super.onChildAddedNative(childImpl, index)
-        (childImpl.nativeWidget as? KdeWidgetHandle)?.syncChildParentAndVisibility(nativeWidget)
+        (childImpl.nativeWidget as? KdeWidgetHandle)?.syncChildParentAndVisibility(overflowSupport.currentChildParentHandle())
         val b = nativeWidget.bounds
         if (b.width > 0 && b.height > 0) layoutChildrenInBounds(b.width.toFloat(), b.height.toFloat())
     }
@@ -185,6 +209,7 @@ open class KdeStyledContainerNativeImpl(
 
     override fun onNativeBoundsChanged(rect: Rect) {
         nativeWidget.applyBoundsToNative(rect)
+        overflowSupport.syncResize(rect.width, rect.height)
         layoutChildrenInBounds(rect.width.toFloat(), rect.height.toFloat())
         nativeWidget.requestRepaint()
     }
@@ -193,13 +218,13 @@ open class KdeStyledContainerNativeImpl(
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
     override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
     override fun onNativeZIndexChanged(zIndex: Int) { KdePainterSupport.restackParentByZOrder(nativeWidget) }
@@ -207,6 +232,7 @@ open class KdeStyledContainerNativeImpl(
     override fun requestRepaintNative() { nativeWidget.requestRepaint() }
 
     override fun dispose() {
+        overflowSupport.dispose()
         nativeWidget.destroyQWidget()
         super.dispose()
     }

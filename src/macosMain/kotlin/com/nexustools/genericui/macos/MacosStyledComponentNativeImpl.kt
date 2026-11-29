@@ -173,17 +173,20 @@ class MacosStyledComponentNativeImpl(
         val resolved = resolveCurrentVisuals()
         val computed = lastComputedStyle
 
-        val effOpacity = getOpacity().coerceIn(0f, 1f)
+        val effOpacity = getOpacityInternal().coerceIn(0f, 1f)
         view.setAlphaValue(effOpacity.toDouble())
 
         val clipOverflow = computed?.overflowX == OverflowBehavior.HIDDEN ||
             computed?.overflowY == OverflowBehavior.HIDDEN ||
-            computed?.overflow.equals("hidden", ignoreCase = true)
+            computed?.overflow == OverflowBehavior.HIDDEN ||
+            computed?.overflowX == OverflowBehavior.CLIP ||
+            computed?.overflowY == OverflowBehavior.CLIP ||
+            computed?.overflow == OverflowBehavior.CLIP
 
         view.surfaceSupport.applyStyledVisuals(
             spec = resolved,
             cornerRadii = computed?.borderRadius,
-            boxShadow = computed?.boxShadowList?.shadows?.firstOrNull(),
+            boxShadow = computed?.boxShadow?.shadows?.firstOrNull(),
             isFocused = isFocusedState(),
             clipOverflow = clipOverflow,
             darkTheme = isDark,
@@ -215,9 +218,11 @@ class MacosStyledComponentNativeImpl(
             return true
         }
         val computed = lastComputedStyle ?: return false
-        if (computed.backgroundGradient != null || computed.borderRadius != null) return true
-        if ((computed.borderRadiusPx ?: 0f) > 0f || (computed.borderWidthPx ?: 0f) > 0f) return true
-        if (computed.boxShadowList?.shadows?.isNotEmpty() == true) return true
+        if (computed.backgroundImage?.gradient != null || computed.borderRadius != null) return true
+        if ((computed.borderRadius?.topLeft?.resolvePx() ?: 0f) > 0f ||
+            (computed.borderWidth?.top?.resolvePx() ?: 0f) > 0f
+        ) return true
+        if (computed.boxShadow?.shadows?.isNotEmpty() == true) return true
         return false
     }
 
@@ -303,11 +308,11 @@ class MacosStyledComponentNativeImpl(
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
         if (property.equals("opacity", ignoreCase = true)) {
-            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
-            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
+            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
+            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
-            setOpacity(targetAlpha)
+            setOpacityInternal(targetAlpha)
             if (spec.durationMs <= 0f) {
                 onComplete()
             }

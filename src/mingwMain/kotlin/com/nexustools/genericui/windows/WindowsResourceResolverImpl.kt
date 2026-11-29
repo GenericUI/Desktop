@@ -2,12 +2,12 @@
 
 package com.nexustools.genericui.windows
 
-import com.nexustools.genericui.io.ByteBuffer
-import com.nexustools.genericui.io.Readable
-import com.nexustools.genericui.io.ReadableByteBuffer
 import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.resources.DefaultResourceResolverNativeImpl
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.knode.buffer.KNodeBuffer
+import com.nexustools.knode.io.KNodeReadable
+import com.nexustools.knode.modules.stream.KNodeStream
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.memScoped
@@ -48,16 +48,16 @@ class WindowsResourceResolverImpl : DefaultResourceResolverNativeImpl() {
         return super.resolveUrl(resId)
     }
 
-    override suspend fun openResourceStream(resId: ResourceID): Readable? {
+    override suspend fun openResourceStream(resId: ResourceID): KNodeReadable? {
         val rawBytes = resolveBytes(resId)
         if (rawBytes != null) {
-            return ReadableByteBuffer(ByteBuffer.wrap(rawBytes))
+            return KNodeStream.readableFromBytes(rawBytes)
         }
         val rawText = Resources.activeTable.getRawText(resId)
             ?: Resources.activeTable.getStringOrNull(resId)
             ?: Resources.activeTable.getDrawable(resId)?.svgSource
         if (rawText != null) {
-            return ReadableByteBuffer(ByteBuffer.wrap(rawText.encodeToByteArray()))
+            return KNodeStream.readableFromBuffer(KNodeBuffer.from(rawText))
         }
         return null
     }

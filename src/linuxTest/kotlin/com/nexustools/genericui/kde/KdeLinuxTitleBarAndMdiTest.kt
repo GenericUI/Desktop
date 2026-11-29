@@ -43,66 +43,61 @@ import com.nexustools.genericui.linux.titlebar.LinuxWmEnvironmentSnapshot
 import com.nexustools.genericui.linux.titlebar.LinuxWmType
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.window.TitleBar
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class KdeLinuxTitleBarAndMdiTest {
+private fun screenshotRegionHash(shot: ImageBuffer, x: Int, y: Int, w: Int, h: Int): Long {
+    var acc = 1469598103934665603L
+    val xEnd = (x + w).coerceAtMost(shot.width)
+    val yEnd = (y + h).coerceAtMost(shot.height)
+    for (py in y until yEnd) {
+        for (px in x until xEnd) {
+            val i = (py * shot.width + px) * 4
+            val word = ((shot.bytes[i].toInt() and 0xFF) shl 24) or
+                ((shot.bytes[i + 1].toInt() and 0xFF) shl 16) or
+                ((shot.bytes[i + 2].toInt() and 0xFF) shl 8) or
+                (shot.bytes[i + 3].toInt() and 0xFF)
+            acc = (acc xor word.toLong()) * 1099511628211L
+        }
+    }
+    return acc
+}
+private fun widgetOf(component: AbstractComponent): DesktopNativeWidget =
+    component.ensureNativeImpl()!!.nativeWidget as DesktopNativeWidget
+private fun findWidgetByClass(root: DesktopNativeWidget, token: String): DesktopNativeWidget? {
+    if (token in root.cachedAllClassTokens) return root
+    for (child in root.children) {
+        findWidgetByClass(child, token)?.let { return it }
+    }
+    return null
+}
+private inline fun <reified T> findWidgetNativeImpl(root: DesktopNativeWidget): T? {
+    val queue = ArrayDeque<DesktopNativeWidget>()
+    queue.addLast(root)
+    while (queue.isNotEmpty()) {
+        val cur = queue.removeFirst()
+        val impl = cur.attributes["nativeImpl"]
+        if (impl is T) return impl
+        for (child in cur.children) {
+            queue.addLast(child)
+        }
+    }
+    return null
+}
 
-    @AfterTest
-    fun resetOverrides() {
+@JestSuite
+val kdeLinuxTitleBarAndMdiSuite: JestSuiteNode = jestSuite("KdeLinuxTitleBarAndMdiTest") {
+    afterEach {
+
         LinuxTitleBarProfileManager.setTestProfileOverride(null)
+
     }
 
-    private fun screenshotRegionHash(shot: ImageBuffer, x: Int, y: Int, w: Int, h: Int): Long {
-        var acc = 1469598103934665603L
-        val xEnd = (x + w).coerceAtMost(shot.width)
-        val yEnd = (y + h).coerceAtMost(shot.height)
-        for (py in y until yEnd) {
-            for (px in x until xEnd) {
-                val i = (py * shot.width + px) * 4
-                val word = ((shot.bytes[i].toInt() and 0xFF) shl 24) or
-                    ((shot.bytes[i + 1].toInt() and 0xFF) shl 16) or
-                    ((shot.bytes[i + 2].toInt() and 0xFF) shl 8) or
-                    (shot.bytes[i + 3].toInt() and 0xFF)
-                acc = (acc xor word.toLong()) * 1099511628211L
-            }
-        }
-        return acc
-    }
 
-    private fun widgetOf(component: AbstractComponent): DesktopNativeWidget =
-        component.ensureNativeImpl()!!.nativeWidget as DesktopNativeWidget
+    it("breezeCustomTitleBarCapabilitiesSlotsEmbeddedMenuBarAndActiveVsBackdropCapture") {
 
-    private fun findWidgetByClass(root: DesktopNativeWidget, token: String): DesktopNativeWidget? {
-        if (token in root.cachedAllClassTokens) return root
-        for (child in root.children) {
-            findWidgetByClass(child, token)?.let { return it }
-        }
-        return null
-    }
-
-    private inline fun <reified T> findWidgetNativeImpl(root: DesktopNativeWidget): T? {
-        val queue = ArrayDeque<DesktopNativeWidget>()
-        queue.addLast(root)
-        while (queue.isNotEmpty()) {
-            val cur = queue.removeFirst()
-            val impl = cur.attributes["nativeImpl"]
-            if (impl is T) return impl
-            for (child in cur.children) {
-                queue.addLast(child)
-            }
-        }
-        return null
-    }
-
-    @Test
-    fun breezeCustomTitleBarCapabilitiesSlotsEmbeddedMenuBarAndActiveVsBackdropCapture() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val breezeProfile = LinuxWmDetector.detectFromSnapshot(
@@ -111,9 +106,9 @@ class KdeLinuxTitleBarAndMdiTest {
                 ewmhWmName = "KWin"
             )
         )
-        assertEquals(LinuxWmType.KWIN_BREEZE, breezeProfile.wmType)
-        assertEquals(LinuxTitleBarThemeFamily.BREEZE, breezeProfile.themeFamily)
-        assertTrue(breezeProfile.isReplicable)
+        expect(breezeProfile.wmType).toEqual(LinuxWmType.KWIN_BREEZE)
+        expect(breezeProfile.themeFamily).toEqual(LinuxTitleBarThemeFamily.BREEZE)
+        expect(breezeProfile.isReplicable).toBe(true)
 
         try {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = false
@@ -122,9 +117,9 @@ class KdeLinuxTitleBarAndMdiTest {
             GenericUI.initialize(factory)
 
             val defaultCaps = factory.defaultTitleCapabilities
-            assertTrue(defaultCaps.supportsCustomTitleBar)
-            assertTrue(defaultCaps.canEmbedComponentsInTitleBar)
-            assertTrue(defaultCaps.supportsEmbeddedMenuBar)
+            expect(defaultCaps.supportsCustomTitleBar).toBe(true)
+            expect(defaultCaps.canEmbedComponentsInTitleBar).toBe(true)
+            expect(defaultCaps.supportsEmbeddedMenuBar).toBe(true)
 
             val leadingBtn = Button("Tabs").apply { id = "kde-slot-leading-btn" }
             val centerLabel = Text("Workspace Title").apply { id = "kde-slot-center-label" }
@@ -158,45 +153,45 @@ class KdeLinuxTitleBarAndMdiTest {
             window.show(factory)
 
             val windowImpl = KdeWindowNativeImpl.activeWindows.lastOrNull()
-            assertNotNull(windowImpl)
-            assertTrue(window.titleCapabilities.supportsCustomTitleBar)
-            assertTrue(window.titleCapabilities.canEmbedComponentsInTitleBar)
-            assertTrue(windowImpl.kdeCustomTitleBarActive)
-            assertEquals(true, windowImpl.nativeWidget.attributes["kdeCustomTitleBarActive"])
-            assertEquals(true, windowImpl.nativeWidget.attributes["embedMenuBarInTitleBar"])
-            assertEquals(true, leadingBtn.mountedInTitleBar)
-            assertEquals(true, centerLabel.mountedInTitleBar)
-            assertEquals(true, trailingBtn.mountedInTitleBar)
+            expect(windowImpl).toBeNotNull(); if (windowImpl == null) throw AssertionError("Expected windowImpl to be non-null")
+            expect(window.titleCapabilities.supportsCustomTitleBar).toBe(true)
+            expect(window.titleCapabilities.canEmbedComponentsInTitleBar).toBe(true)
+            expect(windowImpl.kdeCustomTitleBarActive).toBe(true)
+            expect(windowImpl.nativeWidget.attributes["kdeCustomTitleBarActive"]).toEqual(true)
+            expect(windowImpl.nativeWidget.attributes["embedMenuBarInTitleBar"]).toEqual(true)
+            expect(leadingBtn.mountedInTitleBar).toEqual(true)
+            expect(centerLabel.mountedInTitleBar).toEqual(true)
+            expect(trailingBtn.mountedInTitleBar).toEqual(true)
 
-            val titleBarWidget = assertNotNull(windowImpl.customTitleBarWidget)
+            val titleBarWidget = (windowImpl.customTitleBarWidget).also { expect(it).toBeNotNull() }!!
             val barH = breezeProfile.metrics.heightPx
             try {
                 windowImpl.notifyHostFocusChanged(true)
                 val activeShot = KdeNativeWindowHost.captureWindowScreenshot(windowImpl, 760, 420)
-                assertNotNull(activeShot)
-                assertEquals(760, activeShot.width)
-                assertEquals(420, activeShot.height)
-                assertEquals(PixelFormat.RGBA_8888, activeShot.pixelFormat)
+                expect(activeShot).toBeNotNull(); if (activeShot == null) throw AssertionError("Expected activeShot to be non-null")
+                expect(activeShot.width).toEqual(760)
+                expect(activeShot.height).toEqual(420)
+                expect(activeShot.pixelFormat).toEqual(PixelFormat.RGBA_8888)
 
                 windowImpl.notifyHostFocusChanged(false)
                 val inactiveShot = KdeNativeWindowHost.captureWindowScreenshot(windowImpl, 760, 420)
-                assertNotNull(inactiveShot)
+                expect(inactiveShot).toBeNotNull(); if (inactiveShot == null) throw AssertionError("Expected inactiveShot to be non-null")
 
                 val activeHdrHash = screenshotRegionHash(activeShot, 0, 0, 760, barH)
                 val inactiveHdrHash = screenshotRegionHash(inactiveShot, 0, 0, 760, barH)
-                assertNotEquals(0L, activeHdrHash)
-                assertNotEquals(activeHdrHash, inactiveHdrHash)
+                expect(activeHdrHash).not.toEqual(0L)
+                expect(inactiveHdrHash).not.toEqual(activeHdrHash)
 
                 val leadingWidget = widgetOf(leadingBtn)
                 val trailingWidget = widgetOf(trailingBtn)
-                assertTrue(leadingWidget.bounds.height > 0)
-                assertTrue(leadingWidget.bounds.bottom <= barH)
-                assertTrue(trailingWidget.bounds.bottom <= barH)
+                expect(leadingWidget.bounds.height > 0).toBe(true)
+                expect(leadingWidget.bounds.bottom <= barH).toBe(true)
+                expect(trailingWidget.bounds.bottom <= barH).toBe(true)
 
                 val leftCloseX = breezeProfile.metrics.horizontalPaddingPx + 8
                 val hovered = titleBarWidget.updateHoverAt(leftCloseX, barH / 2)
-                assertEquals(LinuxTitleButtonKind.CLOSE, hovered)
-                assertEquals(LinuxTitleButtonKind.CLOSE, titleBarWidget.hoveredButtonKind())
+                expect(hovered).toEqual(LinuxTitleButtonKind.CLOSE)
+                expect(titleBarWidget.hoveredButtonKind()).toEqual(LinuxTitleButtonKind.CLOSE)
             } finally {
                 window.close()
             }
@@ -205,11 +200,13 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun nonReplicableWmsAndGtkCssFallbackDisableCustomTitleBarInKde() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("nonReplicableWmsAndGtkCssFallbackDisableCustomTitleBarInKde") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
 
@@ -235,13 +232,13 @@ class KdeLinuxTitleBarAndMdiTest {
         try {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = false
             for (profile in nonReplicableProfiles) {
-                assertFalse(profile.isReplicable, "Expected non-replicable profile for ${profile.wmType}")
+                expect(profile.isReplicable).toBe(false)
                 LinuxTitleBarProfileManager.setTestProfileOverride(profile)
 
                 val factory = KdeNativeFactory()
                 GenericUI.initialize(factory)
                 val caps = factory.defaultTitleCapabilities
-                assertFalse(caps.supportsCustomTitleBar)
+                expect(caps.supportsCustomTitleBar).toBe(false)
 
                 val embedded = Button("ShouldStayInContent").apply { id = "fallback-embedded-btn" }
                 val window = Window(title = "Fallback").apply {
@@ -251,10 +248,10 @@ class KdeLinuxTitleBarAndMdiTest {
                 }
                 window.show(factory)
                 val windowImpl = KdeWindowNativeImpl.activeWindows.lastOrNull()
-                assertNotNull(windowImpl)
-                assertFalse(windowImpl.kdeCustomTitleBarActive)
-                assertEquals(false, embedded.mountedInTitleBar)
-                assertEquals(0, windowImpl.customTitleBarWidget?.syncAndLayout(600))
+                expect(windowImpl).toBeNotNull(); if (windowImpl == null) throw AssertionError("Expected windowImpl to be non-null")
+                expect(windowImpl.kdeCustomTitleBarActive).toBe(false)
+                expect(embedded.mountedInTitleBar).toEqual(false)
+                expect(windowImpl.customTitleBarWidget?.syncAndLayout(600)).toEqual(0)
                 window.close()
             }
         } finally {
@@ -262,11 +259,13 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun overlayWindowTitleBarAndPipAccessoryRenderViaRetainedSemanticSurfaceInKde() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("overlayWindowTitleBarAndPipAccessoryRenderViaRetainedSemanticSurfaceInKde") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val breezeProfile = LinuxWmDetector.detectFromSnapshot(
@@ -324,7 +323,7 @@ class KdeLinuxTitleBarAndMdiTest {
             }
             window.show(factory)
             val windowImpl = KdeWindowNativeImpl.activeWindows.lastOrNull()
-            assertNotNull(windowImpl)
+            expect(windowImpl).toBeNotNull(); if (windowImpl == null) throw AssertionError("Expected windowImpl to be non-null")
 
             val titleBarImpl = overlayTitleBar.ensureNativeImpl() as DesktopContainerNativeImpl<KdeWidgetHandle>
             val titleBarWidget = widgetOf(overlayTitleBar)
@@ -333,18 +332,18 @@ class KdeLinuxTitleBarAndMdiTest {
 
             try {
                 val shot = KdeNativeWindowHost.captureWindowScreenshot(windowImpl, 560, 320)
-                assertNotNull(shot)
+                expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
                 val expectedH = breezeProfile.metrics.compactHeightPx
-                assertEquals(expectedH, titleBarWidget.bounds.height)
-                assertEquals("KdeSemanticContainerWidget", titleBarImpl.nativeWidget.activeKdeWidgetType)
-                assertNotEquals(0L, screenshotRegionHash(shot, 0, 0, 560, expectedH))
+                expect(titleBarWidget.bounds.height).toEqual(expectedH)
+                expect(titleBarImpl.nativeWidget.activeKdeWidgetType).toEqual("KdeSemanticContainerWidget")
+                expect(screenshotRegionHash(shot, 0, 0, 560, expectedH)).not.toEqual(0L)
 
-                assertTrue(restoreWidget.bounds.width > 0)
-                assertTrue(restoreWidget.bounds.bottom <= expectedH)
-                assertTrue(closeWidget.bounds.width > 0)
+                expect(restoreWidget.bounds.width > 0).toBe(true)
+                expect(restoreWidget.bounds.bottom <= expectedH).toBe(true)
+                expect(closeWidget.bounds.width > 0).toBe(true)
 
                 (closeWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)?.dispatchClick()
-                assertEquals(1, closeClicked)
+                expect(closeClicked).toEqual(1)
             } finally {
                 window.close()
             }
@@ -353,11 +352,13 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun mdiContainerZOrderActiveVsBackdropRenderingAndCaptionActionsInKde() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("mdiContainerZOrderActiveVsBackdropRenderingAndCaptionActionsInKde") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val breezeProfile = LinuxWmDetector.detectFromSnapshot(
@@ -390,9 +391,9 @@ class KdeLinuxTitleBarAndMdiTest {
             mdi.addWindow(winB)
             mdi.activateWindow(winB)
 
-            assertFalse(winA.isActiveWindow)
-            assertTrue(winB.isActiveWindow)
-            assertTrue((winB.zIndex ?: 0) > (winA.zIndex ?: 0))
+            expect(winA.isActiveWindow).toBe(false)
+            expect(winB.isActiveWindow).toBe(true)
+            expect((winB.zIndex ?: 0) > (winA.zIndex ?: 0)).toBe(true)
 
             val hostWin = Window(title = "MDI Host").apply {
                 setWindowSize(Size(760, 480))
@@ -400,53 +401,50 @@ class KdeLinuxTitleBarAndMdiTest {
             }
             hostWin.show(factory)
             val winImpl = KdeWindowNativeImpl.activeWindows.lastOrNull()
-            assertNotNull(winImpl)
+            expect(winImpl).toBeNotNull(); if (winImpl == null) throw AssertionError("Expected winImpl to be non-null")
 
             val desktopSurfaceWidget = findWidgetByClass(winImpl.nativeWidget, "mdi-desktop-surface")
             val winAWidget = widgetOf(winA)
             val winBWidget = widgetOf(winB)
-            assertNotNull(desktopSurfaceWidget)
+            expect(desktopSurfaceWidget).toBeNotNull(); if (desktopSurfaceWidget == null) throw AssertionError("Expected desktopSurfaceWidget to be non-null")
             val winAHdrWidget = findWidgetByClass(winAWidget, "mdi-window-header")
             val winBHdrWidget = findWidgetByClass(winBWidget, "mdi-window-header")
             val winBCloseWidget = findWidgetByClass(winBWidget, "mdi-btn-close")
-            assertNotNull(winAHdrWidget)
-            assertNotNull(winBHdrWidget)
-            assertNotNull(winBCloseWidget)
+            expect(winAHdrWidget).toBeNotNull(); if (winAHdrWidget == null) throw AssertionError("Expected winAHdrWidget to be non-null")
+            expect(winBHdrWidget).toBeNotNull(); if (winBHdrWidget == null) throw AssertionError("Expected winBHdrWidget to be non-null")
+            expect(winBCloseWidget).toBeNotNull(); if (winBCloseWidget == null) throw AssertionError("Expected winBCloseWidget to be non-null")
 
             try {
                 val shot = KdeNativeWindowHost.captureWindowScreenshot(winImpl, 760, 480)
-                assertNotNull(shot)
+                expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
                 val hdrH = breezeProfile.metrics.compactHeightPx
 
                 val winAHdr = winAHdrWidget.bounds
                 val winBHdr = winBHdrWidget.bounds
-                assertTrue(winAHdr.height >= 24)
-                assertEquals(winAHdr.height, winBHdr.height)
+                expect(winAHdr.height >= 24).toBe(true)
+                expect(winBHdr.height).toEqual(winAHdr.height)
 
                 val backSliceHash = screenshotRegionHash(shot, winAHdr.x + 8, winAHdr.y + 4, 60, (hdrH - 8).coerceAtLeast(8))
                 val frontSliceHash = screenshotRegionHash(shot, winBHdr.right - 140, winBHdr.y + 4, 60, (hdrH - 8).coerceAtLeast(8))
-                assertNotEquals(0L, backSliceHash)
-                assertNotEquals(0L, frontSliceHash)
+                expect(backSliceHash).not.toEqual(0L)
+                expect(frontSliceHash).not.toEqual(0L)
 
                 val surfaceImpl = desktopSurfaceWidget.attributes["nativeImpl"] as? DesktopBaseContainerNativeImpl<*>
                 val sortedWidgets = surfaceImpl?.getLogicalChildren()
                     ?.mapNotNull { it.nativeWidget as? DesktopNativeWidget }
                     ?.sortedBy { it.effectiveZIndex() }
-                assertNotNull(sortedWidgets)
+                expect(sortedWidgets).toBeNotNull(); if (sortedWidgets == null) throw AssertionError("Expected sortedWidgets to be non-null")
                 val idxA = sortedWidgets.indexOfFirst { it === winAWidget }
                 val idxB = sortedWidgets.indexOfFirst { it === winBWidget }
-                assertTrue(idxA >= 0 && idxB > idxA, "Front winB must stack above back winA")
+                expect(idxA >= 0 && idxB > idxA).toBe(true)
 
                 (winBCloseWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)?.dispatchClick()
-                assertFalse(winB in mdi.windows)
+                expect(winB in mdi.windows).toBe(false)
 
                 winA.maximize()
-                assertEquals(MdiWindowState.MAXIMIZED, winA.windowState)
+                expect(winA.windowState).toEqual(MdiWindowState.MAXIMIZED)
                 winImpl.layoutWindowChromeAndChildren(760, 480)
-                assertEquals(
-                    Rect(0, 0, desktopSurfaceWidget.bounds.width, desktopSurfaceWidget.bounds.height),
-                    winAWidget.bounds
-                )
+                expect(winAWidget.bounds).toEqual(Rect(0, 0, desktopSurfaceWidget.bounds.width, desktopSurfaceWidget.bounds.height))
             } finally {
                 hostWin.close()
             }
@@ -455,11 +453,13 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun nativeTabBarTopBottomAndScrollViewScrollbarRenderCleanlyInKde() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("nativeTabBarTopBottomAndScrollViewScrollbarRenderCleanlyInKde") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
 
@@ -483,24 +483,24 @@ class KdeLinuxTitleBarAndMdiTest {
             }
             win.show(factory)
             val winImpl = KdeWindowNativeImpl.activeWindows.lastOrNull()
-            assertNotNull(winImpl)
+            expect(winImpl).toBeNotNull(); if (winImpl == null) throw AssertionError("Expected winImpl to be non-null")
 
             val tabContainerImpl = findWidgetNativeImpl<KdeTabContainerNativeImpl>(winImpl.nativeWidget)
-            assertNotNull(tabContainerImpl)
+            expect(tabContainerImpl).toBeNotNull(); if (tabContainerImpl == null) throw AssertionError("Expected tabContainerImpl to be non-null")
             val scrollImpl = findWidgetNativeImpl<KdeScrollViewNativeImpl>(winImpl.nativeWidget)
-            assertNotNull(scrollImpl)
+            expect(scrollImpl).toBeNotNull(); if (scrollImpl == null) throw AssertionError("Expected scrollImpl to be non-null")
 
             try {
                 val shot = KdeNativeWindowHost.captureWindowScreenshot(winImpl, 480, 320)
-                assertNotNull(shot)
-                assertEquals(480, shot.width)
-                assertEquals(320, shot.height)
+                expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
+                expect(shot.width).toEqual(480)
+                expect(shot.height).toEqual(320)
 
                 tabContainerImpl.requestSelectTab(1)
-                assertEquals(1, tabs.selectedIndex)
+                expect(tabs.selectedIndex).toEqual(1)
 
                 scrollImpl.scrollTo(0, 48)
-                assertEquals(48, scrollImpl.currentScrollY())
+                expect(scrollImpl.currentScrollY()).toEqual(48)
             } finally {
                 win.close()
             }
@@ -508,17 +508,19 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun nonReplicableUnknownWmDisablesOverlayTitleBarAndPreventsFragmentUndecoratedOnKde() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("nonReplicableUnknownWmDisablesOverlayTitleBarAndPreventsFragmentUndecoratedOnKde") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val unknownProfile = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(ewmhWmName = "UnknownCustomWM")
         )
-        assertFalse(unknownProfile.isReplicable)
+        expect(unknownProfile.isReplicable).toBe(false)
 
         try {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = false
@@ -527,9 +529,9 @@ class KdeLinuxTitleBarAndMdiTest {
             GenericUI.initialize(factory)
 
             val defaultCaps = factory.defaultTitleCapabilities
-            assertFalse(defaultCaps.supportsCustomTitleBar)
-            assertFalse(defaultCaps.canEmbedComponentsInTitleBar)
-            assertFalse(defaultCaps.prefersBlurredTranslucentOverlayTitleBar)
+            expect(defaultCaps.supportsCustomTitleBar).toBe(false)
+            expect(defaultCaps.canEmbedComponentsInTitleBar).toBe(false)
+            expect(defaultCaps.prefersBlurredTranslucentOverlayTitleBar).toBe(false)
 
             val overlayBar = Container(
                 tagName = "genericui:overlay-window-title-bar",
@@ -553,21 +555,21 @@ class KdeLinuxTitleBarAndMdiTest {
             window.show(factory)
 
             val windowImpl = window.nativeImpl as? KdeWindowNativeImpl
-            assertNotNull(windowImpl)
+            expect(windowImpl).toBeNotNull(); if (windowImpl == null) throw AssertionError("Expected windowImpl to be non-null")
             val winCaps = windowImpl.getTitleCapabilities()
-            assertFalse(winCaps.supportsCustomTitleBar)
-            assertFalse(winCaps.canEmbedComponentsInTitleBar)
-            assertFalse(winCaps.prefersBlurredTranslucentOverlayTitleBar)
-            assertFalse(fragment.isOverlayWindowTitleBarSupported)
-            assertFalse(window.isUndecorated)
-            assertFalse(windowImpl.isUndecorated())
+            expect(winCaps.supportsCustomTitleBar).toBe(false)
+            expect(winCaps.canEmbedComponentsInTitleBar).toBe(false)
+            expect(winCaps.prefersBlurredTranslucentOverlayTitleBar).toBe(false)
+            expect(fragment.isOverlayWindowTitleBarSupported).toBe(false)
+            expect(window.isUndecorated).toBe(false)
+            expect(windowImpl.isUndecorated()).toBe(false)
 
             try {
                 val shot = KdeNativeWindowHost.captureWindowScreenshot(windowImpl, 640, 360)
-                assertNotNull(shot)
+                expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
                 val barImpl = overlayBar.ensureNativeImpl() as DesktopContainerNativeImpl<*>
-                assertEquals(0, barImpl.measureIntrinsicSize(640f, 360f).height)
-                assertEquals(0, widgetOf(overlayBar).bounds.height)
+                expect(barImpl.measureIntrinsicSize(640f, 360f).height).toEqual(0)
+                expect(widgetOf(overlayBar).bounds.height).toEqual(0)
             } finally {
                 window.close()
             }
@@ -576,11 +578,13 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun replicableKdeLeadingButtonsAndFocusForwardingWorkCleanly() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("replicableKdeLeadingButtonsAndFocusForwardingWorkCleanly") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val leadingKdeProfile = LinuxWmDetector.detectFromSnapshot(
@@ -590,7 +594,7 @@ class KdeLinuxTitleBarAndMdiTest {
                 kwinRcContent = "[org.kde.kdecoration2]\nlibrary=org.kde.breeze\nButtonsOnLeft=XIA\nButtonsOnRight=\n"
             )
         )
-        assertTrue(leadingKdeProfile.isReplicable)
+        expect(leadingKdeProfile.isReplicable).toBe(true)
 
         try {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = false
@@ -599,10 +603,10 @@ class KdeLinuxTitleBarAndMdiTest {
             GenericUI.initialize(factory)
 
             val caps = factory.defaultTitleCapabilities
-            assertTrue(caps.supportsCustomTitleBar)
-            assertTrue(caps.canEmbedComponentsInTitleBar)
-            assertFalse(caps.prefersBlurredTranslucentOverlayTitleBar)
-            assertEquals(TitleBarControlsPlacement.LEADING, caps.defaultControlsPlacement)
+            expect(caps.supportsCustomTitleBar).toBe(true)
+            expect(caps.canEmbedComponentsInTitleBar).toBe(true)
+            expect(caps.prefersBlurredTranslucentOverlayTitleBar).toBe(false)
+            expect(caps.defaultControlsPlacement).toEqual(TitleBarControlsPlacement.LEADING)
 
             val focusEvents = mutableListOf<Boolean>()
             val closeBtn = Button("×").apply { setAttribute("data-window-control", "close") }
@@ -642,24 +646,24 @@ class KdeLinuxTitleBarAndMdiTest {
             window.show(factory)
 
             val windowImpl = window.nativeImpl as? KdeWindowNativeImpl
-            assertNotNull(windowImpl)
-            assertTrue(fragment.isOverlayWindowTitleBarSupported)
-            assertTrue(window.isUndecorated)
-            assertTrue(windowImpl.isUndecorated())
+            expect(windowImpl).toBeNotNull(); if (windowImpl == null) throw AssertionError("Expected windowImpl to be non-null")
+            expect(fragment.isOverlayWindowTitleBarSupported).toBe(true)
+            expect(window.isUndecorated).toBe(true)
+            expect(windowImpl.isUndecorated()).toBe(true)
 
             try {
                 val shot = KdeNativeWindowHost.captureWindowScreenshot(windowImpl, 640, 360)
-                assertNotNull(shot)
+                expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
                 val controlsWidget = widgetOf(controls)
                 val titleWidget = widgetOf(titleText)
-                assertTrue(controlsWidget.bounds.x <= 24, "Leading controls must align near left edge (x=${controlsWidget.bounds.x})")
-                assertTrue(titleWidget.bounds.x >= controlsWidget.bounds.right)
+                expect(controlsWidget.bounds.x <= 24).toBe(true)
+                expect(titleWidget.bounds.x >= controlsWidget.bounds.right).toBe(true)
 
                 windowImpl.notifyHostFocusChanged(false)
-                assertFalse(window.isWindowFocused)
+                expect(window.isWindowFocused).toBe(false)
                 windowImpl.notifyHostFocusChanged(true)
-                assertTrue(window.isWindowFocused)
-                assertTrue(false in focusEvents && true in focusEvents)
+                expect(window.isWindowFocused).toBe(true)
+                expect(false in focusEvents && true in focusEvents).toBe(true)
             } finally {
                 window.close()
             }
@@ -668,12 +672,14 @@ class KdeLinuxTitleBarAndMdiTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
             GenericUI.activeFactory = prevFactory
         }
+
     }
 
-    @Test
-    fun kdeTabNativeImplTracksIconTintClosableAndPinnedMetadata() {
+
+    it("kdeTabNativeImplTracksIconTintClosableAndPinnedMetadata") {
+
         val tab = KdeTabNativeImpl(closable = false)
-        assertFalse(tab.closableVal)
+        expect(tab.closableVal).toBe(false)
         tab.setTitleNative("Docs")
         tab.setIconNative("https://kotlinlang.org/favicon.ico")
         tab.setIconSizePxNative(18)
@@ -681,13 +687,14 @@ class KdeLinuxTitleBarAndMdiTest {
         tab.setTintImageToThemeNative(false)
         tab.setClosableNative(true)
 
-        assertTrue(tab.closableVal)
-        assertFalse(tab.tintImageToThemeVal)
-        assertEquals(18, tab.iconSizePxVal)
-        assertTrue(LinuxTabIconHelper.looksLikeImageOrVectorSpec(tab.iconVal!!))
+        expect(tab.closableVal).toBe(true)
+        expect(tab.tintImageToThemeVal).toBe(false)
+        expect(tab.iconSizePxVal).toEqual(18)
+        expect(LinuxTabIconHelper.looksLikeImageOrVectorSpec(tab.iconVal!!)).toBe(true)
 
         tab.setPinnedNative(true)
-        assertTrue(tab.pinnedVal)
+        expect(tab.pinnedVal).toBe(true)
         tab.dispose()
+
     }
 }

@@ -6,6 +6,7 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
 import com.nexustools.genericui.desktop.widget.DesktopScrollViewNativeImpl
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -43,6 +44,7 @@ class GtkScrollViewNativeImpl(
             applyScaleToBounds = false
         )
         nativeWidget.customLayoutController = layoutController
+        syncOverflowPolicy(OverflowBehavior.AUTO, OverflowBehavior.AUTO)
         nativeWidget.widgetMaterializer = { materializeScrollView() }
     }
 
@@ -56,8 +58,8 @@ class GtkScrollViewNativeImpl(
 
         Gtk4DynamicBindings.gtkScrolledWindowSetPolicy(
             sw,
-            Gtk4DynamicBindings.GTK_POLICY_AUTOMATIC,
-            Gtk4DynamicBindings.GTK_POLICY_AUTOMATIC
+            mapGtkPolicy(overflowXState),
+            mapGtkPolicy(overflowYState)
         )
         GtkCustomLayoutManager.attachToContainer(this, contentBox, controller, null)
         Gtk4DynamicBindings.gtkScrolledWindowSetChild(sw, contentBox)
@@ -91,12 +93,37 @@ class GtkScrollViewNativeImpl(
         return sw
     }
 
+    private fun mapGtkPolicy(policy: OverflowBehavior): Int = when (policy) {
+        OverflowBehavior.SCROLL -> Gtk4DynamicBindings.GTK_POLICY_ALWAYS
+        OverflowBehavior.AUTO -> Gtk4DynamicBindings.GTK_POLICY_AUTOMATIC
+        OverflowBehavior.HIDDEN, OverflowBehavior.CLIP, OverflowBehavior.VISIBLE -> Gtk4DynamicBindings.GTK_POLICY_NEVER
+    }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        nativeWidget.scrolledWindowPtr?.let { sw ->
+            Gtk4DynamicBindings.gtkScrolledWindowSetPolicy(sw, mapGtkPolicy(overflowX), mapGtkPolicy(overflowY))
+        }
+        val nextX = if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) 0 else scrollX
+        val nextY = if (overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE) 0 else scrollY
+        if (nextX != scrollX || nextY != scrollY) {
+            scrollTo(nextX, nextY)
+        }
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean {
+        scrollTo(x, y)
+        return true
+    }
+
     override fun scrollTo(x: Int, y: Int) {
-        super.scrollTo(x, y)
+        val targetX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) 0 else x.coerceAtLeast(0)
+        val targetY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) 0 else y.coerceAtLeast(0)
+        super.scrollTo(targetX, targetY)
+        setStoredScrollPosition(targetX, targetY, fireListener = true)
         syncingScroll = true
         try {
-            hAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentSetValue(it, x.toDouble()) }
-            vAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentSetValue(it, y.toDouble()) }
+            hAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentSetValue(it, targetX.toDouble()) }
+            vAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentSetValue(it, targetY.toDouble()) }
         } finally {
             syncingScroll = false
         }
@@ -111,7 +138,9 @@ class GtkScrollViewNativeImpl(
             syncingScroll = true
             try {
                 Gtk4DynamicBindings.gtkAdjustmentSetValue(adj, target)
-                updateScrollPositionFromHost(currentScrollX(), target.roundToInt())
+                val targetInt = target.roundToInt()
+                updateScrollPositionFromHost(currentScrollX(), targetInt)
+                setStoredScrollPosition(currentScrollX(), targetInt, fireListener = true)
             } finally {
                 syncingScroll = false
             }
@@ -157,6 +186,7 @@ class GtkScrollViewNativeImpl(
             val sx = impl.hAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentGetValue(it).roundToInt() } ?: impl.currentScrollX()
             val sy = impl.vAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentGetValue(it).roundToInt() } ?: impl.currentScrollY()
             impl.updateScrollPositionFromHost(sx, sy)
+            impl.setStoredScrollPosition(sx, sy, fireListener = true)
         }
     }
 }

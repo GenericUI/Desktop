@@ -6,7 +6,7 @@ import com.nexustools.genericui.component.dialog.FileBrowserCallback
 import com.nexustools.genericui.component.dialog.FileBrowserRequest
 import com.nexustools.genericui.component.dialog.FileTypeFilter
 import com.nexustools.genericui.component.dialog.SelectedFile
-import com.nexustools.genericui.component.system.PreferenceElement
+import com.nexustools.knode.codecs.BinaryValue
 import com.nexustools.genericui.core.GenericUiAppDescriptor
 import com.nexustools.genericui.desktop.system.DesktopConfigDirectoryHelper
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
@@ -33,42 +33,40 @@ import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import platform.posix.getpid
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class LinuxOsServicesIntegrationTest {
+@JestSuite
+val linuxOsServicesIntegrationSuite: JestSuiteNode = jestSuite("LinuxOsServicesIntegrationTest") {
 
-    @Test
-    fun testLinuxXdgPreferenceStoreBsonPersistence() {
+    it("testLinuxXdgPreferenceStoreBsonPersistence") {
+
         val appName = "GenericUiLinuxPrefTest_${getpid()}"
         val store1 = LinuxXdgPreferenceStoreImpl(appName)
         try {
             store1.clear()
-            store1.writeElement("theme", PreferenceElement.ofString("dark"))
-            store1.writeElement("count", PreferenceElement.ofInt(42))
-            store1.writeElement("enabled", PreferenceElement.ofBoolean(true))
+            store1.writeValue("theme", BinaryValue.ofString("dark"))
+            store1.writeValue("count", BinaryValue.ofInt(42))
+            store1.writeValue("enabled", BinaryValue.ofBoolean(true))
             val specialKeys = listOf("window:pos", "path/to/key", "100%raw", ".hidden", "CON", "~", "")
             for (k in specialKeys) {
-                store1.writeElement(k, PreferenceElement.ofString("linux_$k"))
+                store1.writeValue(k, BinaryValue.ofString("linux_$k"))
             }
-            assertTrue(store1.flush())
-            assertFalse(DesktopConfigDirectoryHelper.fileExists("${store1.configDirectory}/.preference_keys"))
-            assertFalse(DesktopConfigDirectoryHelper.fileExists("${store1.configDirectory}/.user_dir_manifest"))
+            expect(store1.flush()).toBe(true)
+            expect(DesktopConfigDirectoryHelper.fileExists("${store1.configDirectory}/.preference_keys")).toBe(false)
+            expect(DesktopConfigDirectoryHelper.fileExists("${store1.configDirectory}/.user_dir_manifest")).toBe(false)
 
             val store2 = LinuxXdgPreferenceStoreImpl(appName)
             try {
-                assertEquals("dark", store2.readElement("theme")?.stringValue)
-                assertEquals(42, store2.readElement("count")?.asInt())
-                assertEquals(true, store2.readElement("enabled")?.asBoolean())
-                assertTrue(store2.contains("theme"))
-                assertEquals(setOf("theme", "count", "enabled") + specialKeys, store2.keys())
+                expect(store2.readValue("theme")?.stringValue).toEqual("dark")
+                expect(store2.readValue("count")?.asInt()).toEqual(42)
+                expect(store2.readValue("enabled")?.asBoolean()).toEqual(true)
+                expect(store2.contains("theme")).toBe(true)
+                expect(store2.keys()).toEqual(setOf("theme", "count", "enabled") + specialKeys)
                 for (k in specialKeys) {
-                    assertTrue(store2.contains(k))
-                    assertEquals("linux_$k", store2.readElement(k)?.stringValue)
+                    expect(store2.contains(k)).toBe(true)
+                    expect(store2.readValue(k)?.stringValue).toEqual("linux_$k")
                 }
             } finally {
                 store2.clear()
@@ -78,10 +76,12 @@ class LinuxOsServicesIntegrationTest {
             store1.clear()
             store1.dispose()
         }
+
     }
 
-    @Test
-    fun testLinuxGdkPixbufImageCodecPngJpegAndWebpRoundTrip() {
+
+    it("testLinuxGdkPixbufImageCodecPngJpegAndWebpRoundTrip") {
+
         val codec = LinuxGdkPixbufImageCodecNativeImpl()
         try {
             val w = 4
@@ -100,31 +100,33 @@ class LinuxOsServicesIntegrationTest {
 
             for (format in listOf(ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.WEBP)) {
                 val encoded = codec.encode(buffer, ImageEncodeOptions(format = format, quality = 90))
-                assertNotNull(encoded, "Expected non-null bytes for $format")
-                assertTrue(encoded.isNotEmpty(), "Expected non-empty bytes for $format")
+                expect(encoded).toBeNotNull(); if (encoded == null) throw AssertionError("Expected encoded to be non-null")
+                expect(encoded.isNotEmpty()).toBe(true)
 
                 val source = ImageSource.fromBytes(encoded, format)
                 val meta = codec.probeMetadata(source)
-                assertNotNull(meta, "Expected non-null metadata for $format")
-                assertEquals(w, meta.width)
-                assertEquals(h, meta.height)
+                expect(meta).toBeNotNull(); if (meta == null) throw AssertionError("Expected meta to be non-null")
+                expect(meta.width).toEqual(w)
+                expect(meta.height).toEqual(h)
 
                 val decoded = codec.decode(source, ImageDecodeOptions())
-                assertNotNull(decoded, "Expected decoded buffer for $format")
-                assertEquals(w, decoded.width)
-                assertEquals(h, decoded.height)
+                expect(decoded).toBeNotNull(); if (decoded == null) throw AssertionError("Expected decoded to be non-null")
+                expect(decoded.width).toEqual(w)
+                expect(decoded.height).toEqual(h)
             }
         } finally {
             codec.dispose()
         }
+
     }
 
-    @Test
-    fun testLinuxSharedLibraryBindingsAndGioNetworkMonitor() {
-        assertTrue(LinuxGlibGioBindings.ensureLoaded())
-        assertTrue(LinuxOpenSslBindings.ensureLoaded())
-        assertTrue(LinuxCurlBindings.ensureLoaded())
-        assertTrue(LinuxGdkPixbufBindings.ensureLoaded())
+
+    it("testLinuxSharedLibraryBindingsAndGioNetworkMonitor") {
+
+        expect(LinuxGlibGioBindings.ensureLoaded()).toBe(true)
+        expect(LinuxOpenSslBindings.ensureLoaded()).toBe(true)
+        expect(LinuxCurlBindings.ensureLoaded()).toBe(true)
+        expect(LinuxGdkPixbufBindings.ensureLoaded()).toBe(true)
 
         val memDb = LinuxSqliteDatabaseNativeImpl("MemProbe", ":memory:", 1)
         memDb.dispose()
@@ -137,18 +139,20 @@ class LinuxOsServicesIntegrationTest {
         } finally {
             monitor.dispose()
         }
+
     }
 
-    @Test
-    fun testGtkDialogsSystemTrayTimersAndLauncherPrepare() {
+
+    it("testGtkDialogsSystemTrayTimersAndLauncherPrepare") {
+
         val tray = GtkSystemTrayNativeImpl()
-        assertTrue(tray.isSupported)
+        expect(tray.isSupported).toBe(true)
         tray.setIcon("/usr/share/icons/hicolor/scalable/apps/app.svg")
         tray.setTooltip("GenericUI Tray")
         tray.setBadgeText("3")
         tray.setOnTrayIconClicked {}
-        assertEquals("GenericUI Tray", tray.tooltipText)
-        assertEquals("3", tray.badgeText)
+        expect(tray.tooltipText).toEqual("GenericUI Tray")
+        expect(tray.badgeText).toEqual("3")
         tray.dispose()
 
         val fileDlg = GtkFileBrowserDialogNativeImpl()
@@ -169,17 +173,21 @@ class LinuxOsServicesIntegrationTest {
                 override fun onCancelled() {}
             }
         )
-        assertEquals("gtk_file_dialog_open", fileDlg.gtkEntryPoint)
-        assertEquals(listOf("/tmp/sample_linux.txt"), pickedFiles.map { it.pathOrUri })
+        expect(fileDlg.gtkEntryPoint).toEqual("gtk_file_dialog_open")
+        expect(pickedFiles.map { it.pathOrUri }).toEqual(listOf("/tmp/sample_linux.txt"))
 
         val stdDlgs = GtkStandardDialogsNativeImpl()
-        assertFailsWith<UnsupportedOperationException> {
+        var caughtFailure1: Throwable? = null
+        try {
             stdDlgs.showAlert(null, "Notice", "Headless check", BootstrapType.INFO, "OK") {}
+        } catch (t: Throwable) {
+            caughtFailure1 = t
         }
+        expect(caughtFailure1 is UnsupportedOperationException).toBe(true)
 
         val timer = GtkUiTimerNativeImpl()
         val id = timer.setTimeout(50) {}
-        assertTrue(id > 0)
+        expect(id > 0).toBe(true)
         timer.clearTimer(id)
         timer.dispose()
 
@@ -187,7 +195,8 @@ class LinuxOsServicesIntegrationTest {
         val app = GtkLauncher.prepare(
             descriptor = GenericUiAppDescriptor(appId = "org.nexustools.gtk.test", appName = "GtkPrepareTest")
         )
-        assertEquals("GTK4 (Libadwaita / Cairo / PangoCairo / GIO / libcurl / sqlite3)", factory.backendName)
+        expect(factory.backendName).toEqual("GTK4 (Libadwaita / Cairo / PangoCairo / GIO / libcurl / sqlite3)")
         app.dispose()
+
     }
 }

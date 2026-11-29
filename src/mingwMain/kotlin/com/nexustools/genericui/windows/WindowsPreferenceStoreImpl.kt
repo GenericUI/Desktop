@@ -3,11 +3,11 @@
 package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.component.system.PreferenceChangeListener
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.desktop.system.DesktopConfigDirectoryHelper
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
-import com.nexustools.genericui.util.BinaryJson
 import com.nexustools.genericui.util.ConfigDirectory
+import com.nexustools.knode.codecs.BinaryJson
+import com.nexustools.knode.codecs.BinaryValue
 
 /**
  * Windows (`:desktop:windows`) implementation of [PreferenceStoreNativeImpl] backed by [ConfigDirectory]
@@ -51,7 +51,7 @@ class WindowsPreferenceStoreImpl(
         configDir.resolveKeyPath(key, ".bson.old")
 
     private fun isValidBsonBytes(bytes: ByteArray): Boolean =
-        BinaryJson.decodeElementOrNull(bytes) != null
+        BinaryJson.decodeValueOrNull(bytes) != null
 
     private fun scanDiskKeys(): LinkedHashSet<String> {
         val out = LinkedHashSet<String>()
@@ -76,14 +76,14 @@ class WindowsPreferenceStoreImpl(
         return out
     }
 
-    override fun writeElement(key: String, element: PreferenceElement) {
+    override fun writeValue(key: String, value: BinaryValue) {
         if (isDisposed) return
-        if (element.isNull) {
+        if (value.isNull) {
             remove(key)
             return
         }
         configDir.ensureExists()
-        val encoded = BinaryJson.encodeElement(element)
+        val encoded = BinaryJson.encodeValue(value)
         val written = DesktopConfigDirectoryHelper.writeBytesWithOldBackup(
             filePath = filePathForKey(key),
             bytes = encoded,
@@ -95,10 +95,10 @@ class WindowsPreferenceStoreImpl(
         } else {
             dirtyKeys.add(key)
         }
-        notifyListeners(key, element.toPlainValue())
+        notifyListeners(key, value.toPlainValue())
     }
 
-    override fun readElement(key: String): PreferenceElement? {
+    override fun readValue(key: String): BinaryValue? {
         if (isDisposed) return null
         val primaryPath = filePathForKey(key)
         val backupPath = backupFilePathForKey(key)
@@ -114,14 +114,14 @@ class WindowsPreferenceStoreImpl(
                 memoryCache.remove(key)
                 return null
             }
-            val decoded = BinaryJson.decodeElementOrNull(recoveredBytes) ?: return null
+            val decoded = BinaryJson.decodeValueOrNull(recoveredBytes) ?: return null
             memoryCache[key] = recoveredBytes
             return decoded
         }
 
         if (key in dirtyKeys) {
             val cached = memoryCache[key] ?: return null
-            return BinaryJson.decodeElementOrNull(cached)
+            return BinaryJson.decodeValueOrNull(cached)
         }
         memoryCache.remove(key)
         return null

@@ -75,7 +75,7 @@ class SwingDropdownImpl : SwingBaseContainerNativeImpl(
         var showX = 0
         var showY = nativeWidget.height
         if (nativeWidget.isShowing && !GraphicsEnvironment.isHeadless()) {
-            runCatching {
+            try {
                 val loc = nativeWidget.locationOnScreen
                 val screenBounds = nativeWidget.graphicsConfiguration?.bounds
                     ?: GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
@@ -87,6 +87,7 @@ class SwingDropdownImpl : SwingBaseContainerNativeImpl(
                 if (loc.x + pref.width > screenBounds.x + screenBounds.width) {
                     showX = (nativeWidget.width - pref.width).coerceAtMost(0)
                 }
+            } catch (_: Throwable) {
             }
         }
         popupMenu.show(nativeWidget, showX, showY)

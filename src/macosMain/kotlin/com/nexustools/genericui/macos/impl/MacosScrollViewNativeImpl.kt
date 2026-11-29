@@ -7,6 +7,7 @@ import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
 import com.nexustools.genericui.desktop.widget.DesktopScrollViewNativeImpl
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.macos.MacosAppKitDispatch
@@ -74,6 +75,7 @@ class MacosScrollViewNativeImpl(
             syncDocumentSubviews(ordered)
         }
         layoutController = controller
+        syncOverflowPolicy(OverflowBehavior.AUTO, OverflowBehavior.AUTO)
         nativeWidget.viewMaterializer = { ensureScrollView() }
         if (MacosAppKitDispatch.isMainThread()) {
             ensureScrollView()
@@ -98,7 +100,10 @@ class MacosScrollViewNativeImpl(
             val (cx, cy) = clipView.bounds.useContents {
                 origin.x.roundToInt() to origin.y.roundToInt()
             }
-            updateScrollPositionFromHost(cx, cy)
+            val nextX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) 0 else cx
+            val nextY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) 0 else cy
+            updateScrollPositionFromHost(nextX, nextY)
+            setStoredScrollPosition(nextX, nextY, fireListener = true)
         }
         NSNotificationCenter.defaultCenter.addObserver(
             observer = obs,
@@ -201,23 +206,26 @@ class MacosScrollViewNativeImpl(
         maxRight: Double,
         maxBottom: Double
     ): Pair<Boolean, Boolean> {
-        val overflow = (nativeWidget.attributes["overflow"] as? String)?.trim()?.lowercase()
-        val overflowX = (nativeWidget.attributes["overflowX"] as? String)?.trim()?.lowercase() ?: overflow
-        val overflowY = (nativeWidget.attributes["overflowY"] as? String)?.trim()?.lowercase() ?: overflow
-        val allowVerticalScroll = overflowY != "hidden" && overflowY != "visible"
-        val allowHorizontalScroll = overflowX != "hidden" && overflowX != "visible"
+        val overflowX = overflowXState.name.lowercase()
+        val overflowY = overflowYState.name.lowercase()
+        val allowVerticalScroll = overflowYState != OverflowBehavior.HIDDEN &&
+            overflowYState != OverflowBehavior.VISIBLE &&
+            overflowYState != OverflowBehavior.CLIP
+        val allowHorizontalScroll = overflowXState != OverflowBehavior.HIDDEN &&
+            overflowXState != OverflowBehavior.VISIBLE &&
+            overflowXState != OverflowBehavior.CLIP
 
         val vertOverflow = maxBottom > viewportHeight.toDouble() + 0.5
         val horzOverflow = maxRight > contentW.toDouble() + 0.5
-        val hasVertical = when (overflowY) {
-            "scroll" -> true
-            "hidden", "visible" -> false
-            else -> vertOverflow
+        val hasVertical = when (overflowYState) {
+            OverflowBehavior.SCROLL -> true
+            OverflowBehavior.HIDDEN, OverflowBehavior.CLIP, OverflowBehavior.VISIBLE -> false
+            OverflowBehavior.AUTO -> vertOverflow
         }
-        val hasHorizontal = when (overflowX) {
-            "scroll" -> true
-            "hidden", "visible" -> false
-            else -> horzOverflow
+        val hasHorizontal = when (overflowXState) {
+            OverflowBehavior.SCROLL -> true
+            OverflowBehavior.HIDDEN, OverflowBehavior.CLIP, OverflowBehavior.VISIBLE -> false
+            OverflowBehavior.AUTO -> horzOverflow
         }
 
         sv.setHasVerticalScroller(hasVertical)
@@ -274,19 +282,43 @@ class MacosScrollViewNativeImpl(
             ?: super.measureIntrinsicSize(maxWidth, maxHeight)
     }
 
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE ||
+            overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE
+        ) {
+            scrollTo(
+                if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) 0 else scrollX,
+                if (overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE) 0 else scrollY
+            )
+        }
+        nativeWidget.requestRetainedRelayout()
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean {
+        scrollTo(x, y)
+        return true
+    }
+
     override fun scrollTo(x: Int, y: Int) {
-        super.scrollTo(x, y)
-        val sv = scrollView ?: return
-        val doc = documentView ?: return
+        val targetX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) 0 else x
+        val targetY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) 0 else y
+        super.scrollTo(targetX, targetY)
+        val sv = scrollView
+        val doc = documentView
+        if (sv == null || doc == null) {
+            setStoredScrollPosition(targetX.coerceAtLeast(0), targetY.coerceAtLeast(0), fireListener = true)
+            return
+        }
         val (dw, dh) = doc.frame.useContents { size.width to size.height }
         val clip = sv.contentView()
         val (cw, ch) = clip.bounds.useContents { size.width to size.height }
         val maxX = (dw - cw).coerceAtLeast(0.0)
         val maxY = (dh - ch).coerceAtLeast(0.0)
-        clip.scrollToPoint(
-            NSMakePoint(x.toDouble().coerceIn(0.0, maxX), y.toDouble().coerceIn(0.0, maxY))
-        )
+        val clampedX = targetX.toDouble().coerceIn(0.0, maxX)
+        val clampedY = targetY.toDouble().coerceIn(0.0, maxY)
+        clip.scrollToPoint(NSMakePoint(clampedX, clampedY))
         sv.reflectScrolledClipView(clip)
+        setStoredScrollPosition(clampedX.roundToInt(), clampedY.roundToInt(), fireListener = true)
     }
 
     override fun scrollToBottom() {

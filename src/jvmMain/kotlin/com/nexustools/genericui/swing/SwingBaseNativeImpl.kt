@@ -3,7 +3,11 @@ package com.nexustools.genericui.swing
 import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.bootstrap.*
+import com.nexustools.genericui.enums.css.CssBoxSizing
 import com.nexustools.genericui.enums.css.CssCursor
+import com.nexustools.genericui.enums.css.CssDisplay
+import com.nexustools.genericui.enums.css.CssPointerEvents
+import com.nexustools.genericui.enums.css.CssPosition
 import com.nexustools.genericui.enums.css.CssVisibility
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.event.KeyEvent
@@ -20,13 +24,14 @@ import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssCustomCursor
+import com.nexustools.genericui.style.css.CssResolveContext
+import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.mapper.BootstrapClassMapper
 import com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot
 import com.nexustools.genericui.style.policy.AestheticStylePolicy
 import com.nexustools.genericui.style.theme.SystemThemeDetector
-import com.nexustools.genericui.style.transition.CssTransform2D
 import com.nexustools.genericui.style.transition.CssTransitionSpec
 import com.nexustools.genericui.enums.css.CssUnit
 import com.nexustools.genericui.style.css.CssLength
@@ -75,7 +80,9 @@ internal data class SwingLayoutStyleInput(
     val classPrefix: String,
     val classes: Set<String>,
     val attributes: Map<String, String>,
-    val styleProps: Map<String, String>,
+    val computedStyle: ComputedStyle?,
+    val componentStyle: ComponentStyle?,
+    val styleSnapshot: BootstrapStyleSnapshot,
     val padding: EdgeInsets,
     val margin: EdgeInsets,
     val explicitWidthPx: Int?,
@@ -300,11 +307,10 @@ open class SwingBaseNativeImpl(
     private fun isPointerEventsDisabled(): Boolean {
         if (styleSnapshot.pointerEvents == BootstrapPointerEvents.NONE) return true
         if (attributesMap["layerPassThrough"]?.equals("true", ignoreCase = true) == true) return true
-        if (lastComputedStyle?.pointerEventsEnabled == false || rawLayoutComputedStyle?.pointerEventsEnabled == false) {
+        if (rawLayoutComponentStyle?.pointerEvents == CssPointerEvents.NONE) return true
+        if (lastComputedStyle?.pointerEvents == CssPointerEvents.NONE || rawLayoutComputedStyle?.pointerEvents == CssPointerEvents.NONE) {
             return true
         }
-        val cssPe = rawLayoutComponentStyle?.toCssPropertyMap()?.get("pointer-events")?.first
-        if (cssPe.equals("none", ignoreCase = true)) return true
         return "gui-layer-pass-through" in styleSnapshot.customClasses
     }
 
@@ -488,8 +494,10 @@ open class SwingBaseNativeImpl(
         if (explicitBorder == null && (borderType != null || (semType != null && styleSnapshot.outline))) {
             val bsBorder = (borderType ?: semType)?.let { BootstrapColorPalette.resolveColor(it, isDark) }
             if (bsBorder != null && sanitized.borderColor == bsBorder) {
-                val clearWidth = rawLayoutComponentStyle?.borderWidthPx == null &&
-                    lastComputedStyle?.borderWidthPx == null &&
+                val clearWidth = rawLayoutComponentStyle?.borderWidth == null &&
+                    rawLayoutComponentStyle?.borderTopWidth == null &&
+                    lastComputedStyle?.borderWidth == null &&
+                    lastComputedStyle?.borderTopWidth == null &&
                     styleSnapshot.borderWidth == null &&
                     sanitized.borderWidthPx == 1f
                 sanitized = sanitized.copy(
@@ -502,11 +510,8 @@ open class SwingBaseNativeImpl(
         return sanitized
     }
 
-    internal fun resolveEffectiveTransform2D(): CssTransform2D {
-        rawLayoutComponentStyle?.getTransform()?.let { return it }
-        rawLayoutComputedStyle?.transform2D?.let { return it }
-        return CssTransform2D.parse(rawLayoutComputedStyle?.transform)
-    }
+    internal fun resolveEffectiveTransform(): CssTransform? =
+        rawLayoutComponentStyle?.transform ?: rawLayoutComputedStyle?.transform
 
     protected open fun allowsSystemTypographyStyles(): Boolean =
         allowsSystemAestheticStyles() || this is SwingTextImpl || this is SwingMarkdownViewImpl
@@ -717,7 +722,7 @@ open class SwingBaseNativeImpl(
         val explicitWeightNumeric = compStyle?.fontWeightNumeric
             ?: compComputed?.fontWeightNumeric
             ?: styleSnapshot.fontWeight?.numericWeight
-            ?: when (compStyle?.getFontWeight()) {
+            ?: when (compStyle?.fontWeight) {
                 FontWeight.LIGHTER -> 200
                 FontWeight.LIGHT -> 300
                 FontWeight.NORMAL -> 400
@@ -738,19 +743,20 @@ open class SwingBaseNativeImpl(
             nativeWidget.putClientProperty("fontWeightNumeric", effectiveWeight)
         }
         val isBold = effectiveWeight?.let { it >= 600 } ?: base.isBold
-        val fontStyleSpec = compStyle?.getFontStyle()
+        val fontStyleSpec = compStyle?.fontStyle ?: compComputed?.fontStyle
         val isItalic = fontStyleSpec == com.nexustools.genericui.enums.css.CssFontStyle.ITALIC ||
             fontStyleSpec == com.nexustools.genericui.enums.css.CssFontStyle.OBLIQUE ||
             (this is SwingTextImpl && SwingSurfacePaintUtil.hasClassToken(componentClassPrefix, styleSnapshot.customClasses, "fst-italic"))
-        val explicitFamilyName = compStyle?.getFontFamily()?.resolvedPrimaryName()
+        val explicitFamilyName = compStyle?.fontFamily?.resolvedPrimaryName()
+            ?: compComputed?.fontFamily?.resolvedPrimaryName()
         val rawFamilyName = explicitFamilyName ?: base.family
         val familyName = if (explicitFamilyName == null && rawFamilyName.equals("Tahoma", ignoreCase = true)) {
             Font.SANS_SERIF
         } else {
             rawFamilyName
         }
-        val sizePx = compStyle?.fontSizePx
-            ?: compComputed?.fontSizePx
+        val sizePx = compStyle?.fontSize?.resolvePx()
+            ?: compComputed?.fontSize?.resolvePx()
             ?: headingDefaultSize
             ?: styleSnapshot.fontSize?.let { bsFontSizePx(it) }
             ?: base.size2D
@@ -829,6 +835,17 @@ open class SwingBaseNativeImpl(
             return
         }
         nativeWidget.putClientProperty(name, value)
+        if (SwingSurfacePaintUtil.isBackdropAttributeName(name)) {
+            if (name.equals("backdropBlurPx", ignoreCase = true)) {
+                val numeric = value?.trim()?.toFloatOrNull()
+                val formatted = numeric?.let {
+                    if (it == it.toInt().toFloat()) "blur(${it.toInt()}px)" else "blur(${it}px)"
+                }
+                nativeWidget.putClientProperty("-webkit-backdrop-filter", formatted)
+            } else if (!name.equals("-webkit-backdrop-filter", ignoreCase = true)) {
+                nativeWidget.putClientProperty("-webkit-backdrop-filter", value)
+            }
+        }
         when (name) {
             "layerPassThrough" -> syncPointerListeners()
             "data-titlebar-theme", "data-style-engine" -> {
@@ -908,8 +925,8 @@ open class SwingBaseNativeImpl(
         backgroundGradientState = if (allowAesthetic) filtered.backgroundImage?.gradient else null
 
         if (allowTypography) {
-            filtered.fontSizePx?.let { nativeWidget.putClientProperty("fontSizePx", it) }
-            filtered.getFontFamily()?.let { nativeWidget.putClientProperty("fontFamily", it.resolvedPrimaryName()) }
+            filtered.fontSize?.resolvePx()?.let { nativeWidget.putClientProperty("fontSizePx", it) }
+            filtered.fontFamily?.let { nativeWidget.putClientProperty("fontFamily", it.resolvedPrimaryName()) }
         } else {
             nativeWidget.putClientProperty("fontSizePx", null)
             nativeWidget.putClientProperty("fontFamily", null)
@@ -921,8 +938,8 @@ open class SwingBaseNativeImpl(
         }
         val resolvedCursor = resolveEffectiveAwtCursor()
         applyAwtCursor(resolvedCursor)
-        style.padding?.let { setPadding(it.toEdgeInsets()) }
-        style.margin?.let { setMargin(it.toEdgeInsets()) }
+        style.padding?.let { setPaddingInternal(it.toEdgeInsets()) }
+        style.margin?.let { setMarginInternal(it.toEdgeInsets()) }
         style.flexDirection?.let { styleSnapshot = styleSnapshot.copy(flexDirection = it) }
         style.flexWrap?.let { styleSnapshot = styleSnapshot.copy(flexWrap = it) }
         style.justifyContent?.let { styleSnapshot = styleSnapshot.copy(justifyContent = it) }
@@ -944,7 +961,7 @@ open class SwingBaseNativeImpl(
         invalidateLayoutHierarchy()
     }
 
-    override fun setCustomCursor(cursor: CssCursorValue?) {
+    internal fun setCustomCursorInternal(cursor: CssCursorValue?) {
         customCursorState = cursor
         applyAwtCursor(resolveEffectiveAwtCursor())
     }
@@ -952,7 +969,7 @@ open class SwingBaseNativeImpl(
     private fun resolveEffectiveAwtCursor(): CssCursorValue? =
         customCursorState
             ?: lastComponentStyle?.cursor
-            ?: resolveComputedCursor(lastComputedStyle)
+            ?: lastComputedStyle?.cursor
 
     internal fun refreshEffectiveAwtCursor() {
         applyAwtCursor(resolveEffectiveAwtCursor())
@@ -1026,126 +1043,19 @@ open class SwingBaseNativeImpl(
         else -> Cursor.getDefaultCursor()
     }
 
-    override fun setBackgroundGradient(gradient: Gradient?) {
+    internal fun setBackgroundGradientInternal(gradient: Gradient?) {
         backgroundGradientState = gradient
     }
 
-    override fun getBackgroundGradient(): Gradient? =
+    internal fun getBackgroundGradientInternal(): Gradient? =
         backgroundGradientState
             ?: lastComponentStyle?.backgroundImage?.gradient
-            ?: lastComputedStyle?.backgroundGradient
+            ?: lastComputedStyle?.backgroundImage?.gradient
 
-    override fun setType(type: BootstrapType?) {
-        styleSnapshot = styleSnapshot.copy(type = type)
-        syncSwingAppearance()
-    }
-    override fun getType(): BootstrapType? = styleSnapshot.type
-
-    override fun setOutline(outline: Boolean) {
-        styleSnapshot = styleSnapshot.copy(outline = outline)
-        syncSwingAppearance()
-    }
-    override fun isOutline(): Boolean = styleSnapshot.outline
-
-    override fun setSize(size: BootstrapSize?) { styleSnapshot = styleSnapshot.copy(size = size) }
-    override fun getSize(): BootstrapSize? = styleSnapshot.size
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        styleSnapshot = styleSnapshot.copy(backgroundType = type)
-        syncSwingAppearance()
-    }
-    override fun getBackgroundType(): BootstrapType? = styleSnapshot.backgroundType
-
-    override fun setTextColorType(type: BootstrapType?) {
-        styleSnapshot = styleSnapshot.copy(textColorType = type)
-        syncSwingAppearance()
-    }
-    override fun getTextColorType(): BootstrapType? = styleSnapshot.textColorType
-
-    override fun setBorderType(type: BootstrapType?) { styleSnapshot = styleSnapshot.copy(borderType = type) }
-    override fun getBorderType(): BootstrapType? = styleSnapshot.borderType
-
-    override fun setTextAlignment(alignment: TextAlignment?) { styleSnapshot = styleSnapshot.copy(textAlignment = alignment) }
-    override fun getTextAlignment(): TextAlignment? = styleSnapshot.textAlignment
-
-    override fun setFontWeight(weight: FontWeight?) {
-        styleSnapshot = styleSnapshot.copy(fontWeight = weight)
-        syncSwingAppearance()
-    }
-    override fun getFontWeight(): FontWeight? = styleSnapshot.fontWeight
-
-    override fun setTextTransform(transform: TextTransform?) { styleSnapshot = styleSnapshot.copy(textTransform = transform) }
-    override fun getTextTransform(): TextTransform? = styleSnapshot.textTransform
-
-    override fun setTextOverflow(overflow: TextOverflow?) { styleSnapshot = styleSnapshot.copy(textOverflow = overflow) }
-    override fun getTextOverflow(): TextOverflow? = styleSnapshot.textOverflow
-
-    override fun setBorderRadius(radius: BorderRadiusStyle?) { styleSnapshot = styleSnapshot.copy(borderRadius = radius) }
-    override fun getBorderRadius(): BorderRadiusStyle? = styleSnapshot.borderRadius
-
-    override fun setShadow(shadow: ShadowElevation?) { styleSnapshot = styleSnapshot.copy(shadow = shadow) }
-    override fun getShadow(): ShadowElevation? = styleSnapshot.shadow
-
-    override fun setDisplay(display: DisplayMode?) {
-        styleSnapshot = styleSnapshot.copy(display = display)
-        syncSwingAppearance()
-        invalidateLayoutHierarchy()
-    }
-    override fun getDisplay(): DisplayMode? = styleSnapshot.display
-
-    override fun setFlexDirection(direction: FlexDirection?) {
-        styleSnapshot = styleSnapshot.copy(flexDirection = direction)
-        invalidateLayoutHierarchy()
-    }
-    override fun getFlexDirection(): FlexDirection? = styleSnapshot.flexDirection
-
-    override fun setFlexWrap(wrap: FlexWrap?) {
-        styleSnapshot = styleSnapshot.copy(flexWrap = wrap)
-        invalidateLayoutHierarchy()
-    }
-    override fun getFlexWrap(): FlexWrap? = styleSnapshot.flexWrap
-
-    override fun setJustifyContent(justify: JustifyContent?) {
-        styleSnapshot = styleSnapshot.copy(justifyContent = justify)
-        invalidateLayoutHierarchy()
-    }
-    override fun getJustifyContent(): JustifyContent? = styleSnapshot.justifyContent
-
-    override fun setAlignItems(align: AlignItems?) {
-        styleSnapshot = styleSnapshot.copy(alignItems = align)
-        invalidateLayoutHierarchy()
-    }
-    override fun getAlignItems(): AlignItems? = styleSnapshot.alignItems
-
-    override fun setAlignSelf(align: AlignSelf?) {
-        styleSnapshot = styleSnapshot.copy(alignSelf = align)
-        invalidateLayoutHierarchy()
-    }
-    override fun getAlignSelf(): AlignSelf? = styleSnapshot.alignSelf
-
-    override fun setOverflow(overflow: OverflowBehavior?) {
-        styleSnapshot = styleSnapshot.copy(overflow = overflow)
-        invalidateLayoutHierarchy()
-    }
-    override fun getOverflow(): OverflowBehavior? = styleSnapshot.overflow
-
-    override fun setPosition(position: PositionMode?) {
-        styleSnapshot = styleSnapshot.copy(position = position)
-        invalidateLayoutHierarchy()
-    }
-    override fun getPosition(): PositionMode? = styleSnapshot.position
-
-    override fun setMarginAll(scale: SpacingScale?) {
-        styleSnapshot = styleSnapshot.copy(marginAll = scale)
-        invalidateLayoutHierarchy()
-    }
-    override fun getMarginAll(): SpacingScale? = styleSnapshot.marginAll
-
-    override fun setPaddingAll(scale: SpacingScale?) {
-        styleSnapshot = styleSnapshot.copy(paddingAll = scale)
-        invalidateLayoutHierarchy()
-    }
-    override fun getPaddingAll(): SpacingScale? = styleSnapshot.paddingAll
+    internal fun getBootstrapTypeInternal(): BootstrapType? = styleSnapshot.type
+    internal fun isBootstrapOutlineInternal(): Boolean = styleSnapshot.outline
+    internal fun getBootstrapBackgroundTypeInternal(): BootstrapType? = styleSnapshot.backgroundType
+    internal fun getBootstrapOverflowInternal(): OverflowBehavior? = styleSnapshot.overflow
 
     override fun setVisible(visible: Boolean) {
         nativeWidget.isVisible = visible
@@ -1239,13 +1149,13 @@ open class SwingBaseNativeImpl(
         return false
     }
 
-    override fun setOpacity(opacity: Float) {
+    internal fun setOpacityInternal(opacity: Float) {
         opacityVal = opacity.coerceIn(0f, 1f)
         nativeWidget.putClientProperty("opacity", opacityVal)
         nativeWidget.repaint()
     }
 
-    override fun getOpacity(): Float = opacityVal
+    internal fun getOpacityInternal(): Float = opacityVal
 
     override fun setTooltipText(tooltip: String?) {
         nativeWidget.toolTipText = tooltip
@@ -1253,7 +1163,7 @@ open class SwingBaseNativeImpl(
 
     override fun getTooltipText(): String? = nativeWidget.toolTipText
 
-    override fun setPreferredSize(size: Size?) {
+    internal open fun setPreferredSizeInternal(size: Size?) {
         if (size != null) {
             explicitPreferredWidthPx = size.width.takeIf { it > 0 }
             explicitPreferredHeightPx = size.height.takeIf { it > 0 }
@@ -1303,7 +1213,7 @@ open class SwingBaseNativeImpl(
         }
     }
 
-    override fun setPadding(padding: EdgeInsets) {
+    internal fun setPaddingInternal(padding: EdgeInsets) {
         paddingInsets = padding
         val managedLayout = (nativeWidget as? Container)?.layout is SwingFlexLayoutManager
         nativeWidget.putClientProperty(SwingFlexLayoutManager.MANAGED_LAYOUT_INSETS_KEY, managedLayout)
@@ -1317,7 +1227,7 @@ open class SwingBaseNativeImpl(
         invalidateLayoutHierarchy()
     }
 
-    override fun setMargin(margin: EdgeInsets) {
+    internal fun setMarginInternal(margin: EdgeInsets) {
         marginInsets = margin
         invalidateLayoutHierarchy()
     }
@@ -1340,143 +1250,21 @@ open class SwingBaseNativeImpl(
         allClasses.addAll(getEnumClasses())
         allClasses.addAll(getClasses())
 
-        val styleProps = linkedMapOf<String, String>()
-        rawLayoutComputedStyle?.let { computed ->
-            computed.display?.let { styleProps["display"] = it }
-            computed.visibility?.cssValue?.let { styleProps["visibility"] = it }
-            computed.position?.let { styleProps["position"] = it }
-            computed.top?.let { styleProps["top"] = it }
-            computed.right?.let { styleProps["right"] = it }
-            computed.bottom?.let { styleProps["bottom"] = it }
-            computed.left?.let { styleProps["left"] = it }
-            computed.boxSizing?.cssValue?.let { styleProps["box-sizing"] = it }
-            computed.width?.let { styleProps["width"] = it }
-            computed.height?.let { styleProps["height"] = it }
-            computed.minWidth?.let { styleProps["min-width"] = it }
-            computed.minHeight?.let { styleProps["min-height"] = it }
-            computed.maxWidth?.let { styleProps["max-width"] = it }
-            computed.maxHeight?.let { styleProps["max-height"] = it }
-            computed.aspectRatio?.let { styleProps["aspect-ratio"] = it.toString() }
-            computed.padding?.toCssString()?.let { styleProps["padding"] = it }
-            computed.paddingTop?.toCssString()?.let { styleProps["padding-top"] = it }
-            computed.paddingRight?.toCssString()?.let { styleProps["padding-right"] = it }
-            computed.paddingBottom?.toCssString()?.let { styleProps["padding-bottom"] = it }
-            computed.paddingLeft?.toCssString()?.let { styleProps["padding-left"] = it }
-            computed.margin?.toCssString()?.let { styleProps["margin"] = it }
-            computed.marginTop?.toCssString()?.let { styleProps["margin-top"] = it }
-            computed.marginRight?.toCssString()?.let { styleProps["margin-right"] = it }
-            computed.marginBottom?.toCssString()?.let { styleProps["margin-bottom"] = it }
-            computed.marginLeft?.toCssString()?.let { styleProps["margin-left"] = it }
-            computed.borderWidthPx?.let { styleProps["border-width"] = "${it}px" }
-            computed.flexDirection?.let { styleProps["flex-direction"] = it.name.lowercase().replace('_', '-') }
-            computed.flexWrap?.let { styleProps["flex-wrap"] = it.name.lowercase().replace('_', '-') }
-            computed.justifyContent?.let {
-                styleProps["justify-content"] = when (it) {
-                    JustifyContent.START -> "flex-start"
-                    JustifyContent.END -> "flex-end"
-                    JustifyContent.CENTER -> "center"
-                    JustifyContent.BETWEEN -> "space-between"
-                    JustifyContent.AROUND -> "space-around"
-                    JustifyContent.EVENLY -> "space-evenly"
-                }
-            }
-            computed.alignItems?.let {
-                styleProps["align-items"] = when (it) {
-                    AlignItems.START -> "flex-start"
-                    AlignItems.END -> "flex-end"
-                    AlignItems.CENTER -> "center"
-                    AlignItems.BASELINE -> "baseline"
-                    AlignItems.STRETCH -> "stretch"
-                }
-            }
-            computed.alignSelf?.let {
-                styleProps["align-self"] = when (it) {
-                    AlignSelf.AUTO -> "auto"
-                    AlignSelf.START -> "flex-start"
-                    AlignSelf.END -> "flex-end"
-                    AlignSelf.CENTER -> "center"
-                    AlignSelf.BASELINE -> "baseline"
-                    AlignSelf.STRETCH -> "stretch"
-                }
-            }
-            computed.alignContent?.cssValue?.let { styleProps["align-content"] = it }
-            computed.flexGrow?.let { styleProps["flex-grow"] = it.toString() }
-            computed.flexShrink?.let { styleProps["flex-shrink"] = it.toString() }
-            computed.flexBasis?.toCssString()?.let { styleProps["flex-basis"] = it }
-            computed.order?.let { styleProps["order"] = it.toString() }
-            computed.gap?.toCssString()?.let { styleProps["gap"] = it }
-            computed.rowGap?.toCssString()?.let { styleProps["row-gap"] = it }
-            computed.columnGap?.toCssString()?.let { styleProps["column-gap"] = it }
-            computed.overflow?.let { styleProps["overflow"] = it }
-            computed.overflowX?.let { styleProps["overflow-x"] = it.name.lowercase() }
-            computed.overflowY?.let { styleProps["overflow-y"] = it.name.lowercase() }
-            computed.zIndex?.let { styleProps["z-index"] = it.toString() }
-            computed.transform?.let { styleProps["transform"] = it }
-            computed.transform2D?.takeIf { it != CssTransform2D.IDENTITY }?.let {
-                if ("transform" !in styleProps) styleProps["transform"] = it.toCssString()
-            }
-        }
-        rawLayoutComponentStyle?.takeIf { !it.isEmpty() }?.let { compStyle ->
-            for ((k, pair) in compStyle.toCssPropertyMap()) {
-                styleProps[k.lowercase()] = pair.first
-            }
-        }
-        // Apply direct NativeImpl enum overrides if set explicitly
-        styleSnapshot.display?.let { d ->
-            styleProps["display"] = when (d) {
-                DisplayMode.FLEX -> "flex"
-                DisplayMode.INLINE_FLEX -> "inline-flex"
-                DisplayMode.BLOCK -> "block"
-                DisplayMode.INLINE -> "inline"
-                DisplayMode.INLINE_BLOCK -> "inline-block"
-                DisplayMode.GRID -> "grid"
-                DisplayMode.NONE -> "none"
-            }
-        }
-        styleSnapshot.flexDirection?.let { styleProps["flex-direction"] = it.name.lowercase().replace('_', '-') }
-        styleSnapshot.flexWrap?.let { styleProps["flex-wrap"] = it.name.lowercase().replace('_', '-') }
-        styleSnapshot.justifyContent?.let {
-            styleProps["justify-content"] = when (it) {
-                JustifyContent.START -> "flex-start"
-                JustifyContent.END -> "flex-end"
-                JustifyContent.CENTER -> "center"
-                JustifyContent.BETWEEN -> "space-between"
-                JustifyContent.AROUND -> "space-around"
-                JustifyContent.EVENLY -> "space-evenly"
-            }
-        }
-        styleSnapshot.alignItems?.let {
-            styleProps["align-items"] = when (it) {
-                AlignItems.START -> "flex-start"
-                AlignItems.END -> "flex-end"
-                AlignItems.CENTER -> "center"
-                AlignItems.BASELINE -> "baseline"
-                AlignItems.STRETCH -> "stretch"
-            }
-        }
-        styleSnapshot.alignSelf?.let {
-            styleProps["align-self"] = when (it) {
-                AlignSelf.AUTO -> "auto"
-                AlignSelf.START -> "flex-start"
-                AlignSelf.END -> "flex-end"
-                AlignSelf.CENTER -> "center"
-                AlignSelf.BASELINE -> "baseline"
-                AlignSelf.STRETCH -> "stretch"
-            }
-        }
-        styleSnapshot.position?.let {
-            if ("position" !in styleProps) {
-                styleProps["position"] = it.name.lowercase()
-            }
-        }
-
-        val cssBorderPx = (rawLayoutComponentStyle?.borderWidthPx ?: rawLayoutComputedStyle?.borderWidthPx ?: 0f).roundToInt()
+        val cssBorderPx = (
+            rawLayoutComponentStyle?.borderWidth?.top?.resolvePx()
+                ?: rawLayoutComponentStyle?.borderTopWidth?.resolvePx()
+                ?: rawLayoutComputedStyle?.borderWidth?.top?.resolvePx()
+                ?: rawLayoutComputedStyle?.borderTopWidth?.resolvePx()
+                ?: 0f
+            ).roundToInt()
         return SwingLayoutStyleInput(
             tagName = componentTagName,
             classPrefix = componentClassPrefix,
             classes = allClasses,
             attributes = HashMap(attributesMap),
-            styleProps = styleProps,
+            computedStyle = rawLayoutComputedStyle,
+            componentStyle = rawLayoutComponentStyle,
+            styleSnapshot = styleSnapshot,
             padding = paddingInsets,
             margin = marginInsets,
             explicitWidthPx = explicitPreferredWidthPx,
@@ -1485,9 +1273,6 @@ open class SwingBaseNativeImpl(
             visible = nativeWidget.isVisible
         )
     }
-
-    private fun resolveComputedCursor(style: ComputedStyle?): CssCursorValue? =
-        style?.customCursor ?: style?.cursor?.let { CssCustomCursor.parse(it) }
 
     override fun applyComputedStyle(style: ComputedStyle) {
         rawLayoutComputedStyle = style
@@ -1522,10 +1307,10 @@ open class SwingBaseNativeImpl(
             opacityVal = coerced
             nativeWidget.putClientProperty("opacity", opacityVal)
         }
-        style.padding?.let { setPadding(it.toEdgeInsets()) }
-        style.margin?.let { setMargin(it.toEdgeInsets()) }
-        val wFixed = CssLength.parse(style.width)?.takeIf { it.unit != CssUnit.PERCENT && !it.isAuto }?.resolvePx()?.roundToInt()
-        val hFixed = CssLength.parse(style.height)?.takeIf { it.unit != CssUnit.PERCENT && !it.isAuto }?.resolvePx()?.roundToInt()
+        style.padding?.let { setPaddingInternal(it.toEdgeInsets()) }
+        style.margin?.let { setMarginInternal(it.toEdgeInsets()) }
+        val wFixed = style.width?.takeIf { it.unit != CssUnit.PERCENT && !it.isAuto }?.resolvePx()?.roundToInt()
+        val hFixed = style.height?.takeIf { it.unit != CssUnit.PERCENT && !it.isAuto }?.resolvePx()?.roundToInt()
         if (wFixed != null) explicitPreferredWidthPx = wFixed.takeIf { it > 0 }
         if (hFixed != null) explicitPreferredHeightPx = hFixed.takeIf { it > 0 }
 

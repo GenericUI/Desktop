@@ -679,7 +679,7 @@ internal object KdePainterSupport {
             cursor = impl.getCustomCursor(),
             pointerEventsNone = handle.isSelfPointerEventsNone(),
             tooltip = impl.getTooltipText(),
-            opacity = impl.getOpacity()
+            opacity = impl.getOpacityInternal()
         )
     }
 
@@ -779,7 +779,7 @@ internal object KdePainterSupport {
     private fun cursorValueToCss(cursor: CssCursorValue): String = when (cursor) {
         is CssCustomCursor -> cursor.fallback.cssValue
         is CssCursor -> cursor.cssValue
-        else -> cursor.toCssString()
+        else -> "auto"
     }
 
     private fun mapCssCursorNameToQtShape(cssCursor: String): Int? = when (cssCursor) {

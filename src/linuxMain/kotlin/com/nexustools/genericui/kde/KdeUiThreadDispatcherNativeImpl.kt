@@ -132,15 +132,26 @@ class KdeUiThreadDispatcherNativeImpl(
         if (!isSplitThreadingEnabled || isOnUiThread()) {
             return block()
         }
-        var resultBox: Result<T>? = null
+        var value: Any? = null
+        var failure: Throwable? = null
         val doneLock = LinuxReentrantLock()
+        var completed = false
         dispatchToUi {
-            val res = runCatching(block)
-            doneLock.withLock { resultBox = res }
+            try {
+                value = block()
+            } catch (t: Throwable) {
+                failure = t
+            } finally {
+                doneLock.withLock { completed = true }
+            }
         }
         while (true) {
-            val done = doneLock.withLock { resultBox }
-            if (done != null) return done.getOrThrow()
+            val done = doneLock.withLock { completed }
+            if (done) {
+                failure?.let { throw it }
+                @Suppress("UNCHECKED_CAST")
+                return value as T
+            }
             usleep(1000u)
         }
     }

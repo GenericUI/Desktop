@@ -11,6 +11,9 @@ import com.nexustools.genericui.desktop.system.DesktopPermissionManagerNativeImp
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.knode.desktop.windows.Win32DesktopRuntime
+import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
 import com.nexustools.genericui.nativeimpl.action.StyledButtonNativeImpl
@@ -33,7 +36,6 @@ import com.nexustools.genericui.nativeimpl.form.RangeSliderNativeImpl
 import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 import com.nexustools.genericui.nativeimpl.form.StyledTextInputNativeImpl
 import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileSystemNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
@@ -43,10 +45,6 @@ import com.nexustools.genericui.nativeimpl.lazy.LazyListNativeImpl
 import com.nexustools.genericui.nativeimpl.lazy.TreeViewNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.NavbarNativeImpl
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
-import com.nexustools.genericui.nativeimpl.net.TcpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.UdpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.WebSocketNativeImpl
 import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ApplicationNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
@@ -85,11 +83,12 @@ class WindowsNativeFactory : NativeFactory {
 
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
-    override fun supportsTcp(): Boolean = true
-
-    override fun supportsUdp(): Boolean = true
-
     override val supportsWindowStatePersistence: Boolean = true
+
+    override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
+        Win32DesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+    }
 
     override fun getPrimaryMonitorBounds(): Rect? = Win32NativeWindowHost.getPrimaryMonitorBounds()
 
@@ -313,9 +312,6 @@ class WindowsNativeFactory : NativeFactory {
     override fun createCacheDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl =
         WindowsCacheDirectoryImpl(appName, subdirectory)
 
-    override fun createFileSystem(): FileSystemNativeImpl =
-        WindowsFileSystemNativeImpl()
-
     override fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl =
         WindowsDatabaseNativeImpl(
             databaseName = databaseName,
@@ -325,16 +321,4 @@ class WindowsNativeFactory : NativeFactory {
 
     override fun createResourceResolver(): ResourceResolverNativeImpl =
         WindowsResourceResolverImpl()
-
-    override fun createTcpSocket(): TcpSocketNativeImpl =
-        WindowsTcpSocketNativeImpl()
-
-    override fun createUdpSocket(): UdpSocketNativeImpl =
-        WindowsUdpSocketNativeImpl()
-
-    override fun createHttpClient(): HttpClientNativeImpl =
-        WindowsHttpClientNativeImpl()
-
-    override fun createWebSocket(): WebSocketNativeImpl =
-        WindowsWebSocketNativeImpl()
 }

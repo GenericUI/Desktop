@@ -244,11 +244,12 @@ open class GtkStyledTextInputNativeImpl(
             textColor = textColor.copy(a = (textColor.a * 0.55f).roundToInt().coerceIn(0, 255))
         }
         val placeholderColor = visuals.placeholderColor ?: textColor.copy(a = (textColor.a * 0.52f).roundToInt().coerceIn(0, 255))
-        val fontSizePx = visuals.fontSizePx?.takeIf { it > 0f } ?: lastComputedStyle?.fontSizePx ?: 14f
+        val fontSizePx = visuals.fontSizePx?.takeIf { it > 0f }
+            ?: lastComputedStyle?.fontSize?.resolvePx()
+            ?: 14f
         val fontWeight = visuals.fontWeightNumeric ?: lastComputedStyle?.fontWeightNumeric ?: 400
-        val fontFamily = (visuals.fontFamily ?: lastComputedStyle?.fontFamily)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        val fontFamily = visuals.fontFamily?.trim()?.takeIf { it.isNotEmpty() }
+            ?: lastComputedStyle?.fontFamily?.resolvedPrimaryName()
 
         val textCss = rgbaCss(textColor)
         val placeholderCss = rgbaCss(placeholderColor)
@@ -291,7 +292,7 @@ open class GtkStyledTextInputNativeImpl(
             height = height,
             visuals = visuals,
             cornerRadii = computed?.borderRadius,
-            opacity = visuals.opacity ?: getOpacity(),
+            opacity = visuals.opacity ?: getOpacityInternal(),
             focused = isFocusedState(),
             darkTheme = dark
         )

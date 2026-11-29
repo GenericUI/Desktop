@@ -12,16 +12,15 @@ import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
 import java.awt.Cursor
 import java.awt.GraphicsEnvironment
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertSame
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingCursorHideAndRestoreTest {
+@JestSuite
+val swingCursorHideAndRestoreSuite: JestSuiteNode = jestSuite("SwingCursorHideAndRestoreTest") {
 
-    @Test
-    fun cssCursorNoneClassHidesCursorAndRemovingClassRestoresDefaultCursor() {
+    it("cssCursorNoneClassHidesCursorAndRemovingClassRestoresDefaultCursor") {
+
         Application.current?.dispose()
         val prevFactory = GenericUI.activeFactory
         val factory = SwingNativeFactory()
@@ -50,65 +49,68 @@ class SwingCursorHideAndRestoreTest {
             app.mainWindow.show(factory)
             app.applyActiveStyleSheetsToRootContent()
             val impl = target.ensureNativeImpl() as SwingBaseNativeImpl
-            assertSame(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+            expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
 
             target.addClass("cursor-hidden")
             app.applyActiveStyleSheetsToRootContent()
             if (!GraphicsEnvironment.isHeadless()) {
-                assertEquals(Cursor.CUSTOM_CURSOR, impl.nativeWidget.cursor.type)
-                assertEquals("none", impl.nativeWidget.cursor.name)
-                assertNotEquals(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+                expect(impl.nativeWidget.cursor.type).toEqual(Cursor.CUSTOM_CURSOR)
+                expect(impl.nativeWidget.cursor.name).toEqual("none")
+                expect(impl.nativeWidget.cursor).not.toEqual(Cursor.getDefaultCursor())
             } else {
-                assertNotNull(impl.nativeWidget.cursor)
+                expect(impl.nativeWidget.cursor).toBeNotNull()
             }
 
             target.removeClass("cursor-hidden")
             app.applyActiveStyleSheetsToRootContent()
-            assertSame(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+            expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
         } finally {
             app.dispose()
             prevFactory?.let { GenericUI.initialize(it) }
         }
+
     }
 
-    @Test
-    fun applyComputedStyleAndComponentStyleRestoreDefaultCursorWhenCleared() {
+
+    it("applyComputedStyleAndComponentStyleRestoreDefaultCursorWhenCleared") {
+
         val impl = SwingStyledComponentImpl()
 
-        // Directly applying ComputedStyle(cursor: none) then clearing it with ComputedStyle()
-        impl.applyComputedStyle(ComputedStyle(cursor = "none", customCursor = CssCursor.NONE))
+        // Directly applying ComputedStyle(cursor = CssCursor.NONE) then clearing it with ComputedStyle()
+        impl.applyComputedStyle(ComputedStyle(cursor = CssCursor.NONE))
         if (!GraphicsEnvironment.isHeadless()) {
-            assertEquals(Cursor.CUSTOM_CURSOR, impl.nativeWidget.cursor.type)
-            assertEquals("none", impl.nativeWidget.cursor.name)
+            expect(impl.nativeWidget.cursor.type).toEqual(Cursor.CUSTOM_CURSOR)
+            expect(impl.nativeWidget.cursor.name).toEqual("none")
         }
 
         impl.applyComputedStyle(ComputedStyle())
-        assertSame(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+        expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
 
-        // Reverting via explicit "default" keyword string without customCursor
-        impl.applyComputedStyle(ComputedStyle(cursor = "none"))
+        // Reverting via explicit CssCursor.DEFAULT
+        impl.applyComputedStyle(ComputedStyle(cursor = CssCursor.NONE))
         if (!GraphicsEnvironment.isHeadless()) {
-            assertEquals(Cursor.CUSTOM_CURSOR, impl.nativeWidget.cursor.type)
+            expect(impl.nativeWidget.cursor.type).toEqual(Cursor.CUSTOM_CURSOR)
         }
-        impl.applyComputedStyle(ComputedStyle(cursor = "default"))
-        assertSame(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+        impl.applyComputedStyle(ComputedStyle(cursor = CssCursor.DEFAULT))
+        expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
 
-        // Programmatic setCustomCursor is preserved across unrelated ComputedStyle updates without prior style cursor
-        impl.setCustomCursor(CssCursor.POINTER)
-        assertEquals(Cursor.HAND_CURSOR, impl.nativeWidget.cursor.type)
+        // Programmatic setCustomCursorInternal is preserved across unrelated ComputedStyle updates without prior style cursor
+        impl.setCustomCursorInternal(CssCursor.POINTER)
+        expect(impl.nativeWidget.cursor.type).toEqual(Cursor.HAND_CURSOR)
         impl.applyComputedStyle(ComputedStyle())
-        assertEquals(Cursor.HAND_CURSOR, impl.nativeWidget.cursor.type)
+        expect(impl.nativeWidget.cursor.type).toEqual(Cursor.HAND_CURSOR)
 
         // Clearing programmatic cursor restores default cursor
-        impl.setCustomCursor(null)
-        assertSame(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+        impl.setCustomCursorInternal(null)
+        expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
 
         // Inline ComponentStyle cursor cleared back to null restores default cursor
-        impl.applyComponentStyle(ComponentStyle().apply { setCursor(CssCursor.NONE) })
+        impl.applyComponentStyle(ComponentStyle().apply { cursor = CssCursor.NONE })
         if (!GraphicsEnvironment.isHeadless()) {
-            assertEquals(Cursor.CUSTOM_CURSOR, impl.nativeWidget.cursor.type)
+            expect(impl.nativeWidget.cursor.type).toEqual(Cursor.CUSTOM_CURSOR)
         }
         impl.applyComponentStyle(ComponentStyle())
-        assertSame(Cursor.getDefaultCursor(), impl.nativeWidget.cursor)
+        expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
+
     }
 }

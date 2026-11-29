@@ -5,14 +5,15 @@ import com.nexustools.genericui.desktop.system.DesktopSystemTrayTemplateAnalysis
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class DesktopSystemTraySilhouetteTransformerTest {
+@JestSuite
+val desktopSystemTraySilhouetteTransformerSuite: JestSuiteNode = jestSuite("DesktopSystemTraySilhouetteTransformerTest") {
 
-    @Test
-    fun `preserves monochrome alpha mask pixels as template black silhouette`() {
+    it("preserves monochrome alpha mask pixels as template black silhouette") {
+
         val mono = ImageBuffer(16, 16, PixelFormat.RGBA_8888)
         mono.fill(RgbaColor.TRANSPARENT)
         for (y in 4 until 12) {
@@ -22,19 +23,21 @@ class DesktopSystemTraySilhouetteTransformerTest {
         }
 
         val transformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(mono)
-        assertTrue(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed))
+        expect(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed)).toBe(true)
 
         val inside = transformed.getPixel(8, 8)
         val outside = transformed.getPixel(1, 1)
-        assertEquals(0, inside.r)
-        assertEquals(0, inside.g)
-        assertEquals(0, inside.b)
-        assertEquals(220, inside.a)
-        assertEquals(0, outside.a)
+        expect(inside.r).toEqual(0)
+        expect(inside.g).toEqual(0)
+        expect(inside.b).toEqual(0)
+        expect(inside.a).toEqual(220)
+        expect(outside.a).toEqual(0)
+
     }
 
-    @Test
-    fun `punches out bright interior details from multicolor icon with dark strokes`() {
+
+    it("punches out bright interior details from multicolor icon with dark strokes") {
+
         val tv = ImageBuffer(24, 24, PixelFormat.RGBA_8888)
         tv.fill(RgbaColor.TRANSPARENT)
         for (y in 3 until 21) {
@@ -55,24 +58,26 @@ class DesktopSystemTraySilhouetteTransformerTest {
         }
 
         val transformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(tv)
-        assertTrue(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed))
+        expect(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed)).toBe(true)
 
         // Structural frame preserved as opaque black silhouette
         val framePixel = transformed.getPixel(4, 12)
-        assertEquals(255, framePixel.a)
-        assertEquals(0, framePixel.r)
+        expect(framePixel.a).toEqual(255)
+        expect(framePixel.r).toEqual(0)
 
         // Bright screen and interior detail punched out cleanly
         val screenPixel = transformed.getPixel(8, 8)
-        assertEquals(0, screenPixel.a)
+        expect(screenPixel.a).toEqual(0)
 
         // Exterior remains transparent
         val exteriorPixel = transformed.getPixel(0, 0)
-        assertEquals(0, exteriorPixel.a)
+        expect(exteriorPixel.a).toEqual(0)
+
     }
 
-    @Test
-    fun `removes opaque light outer background while keeping dark foreground`() {
+
+    it("removes opaque light outer background while keeping dark foreground") {
+
         val badge = ImageBuffer(16, 16, PixelFormat.RGBA_8888)
         badge.fill(RgbaColor(245, 245, 245, 255))
         for (y in 5 until 11) {
@@ -82,13 +87,15 @@ class DesktopSystemTraySilhouetteTransformerTest {
         }
 
         val transformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(badge)
-        assertTrue(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed))
-        assertEquals(0, transformed.getPixel(1, 1).a)
-        assertEquals(255, transformed.getPixel(8, 8).a)
+        expect(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed)).toBe(true)
+        expect(transformed.getPixel(1, 1).a).toEqual(0)
+        expect(transformed.getPixel(8, 8).a).toEqual(255)
+
     }
 
-    @Test
-    fun `removes opaque dark outer background while keeping light foreground`() {
+
+    it("removes opaque dark outer background while keeping light foreground") {
+
         val badge = ImageBuffer(16, 16, PixelFormat.RGBA_8888)
         badge.fill(RgbaColor(16, 18, 24, 255))
         for (y in 5 until 11) {
@@ -98,21 +105,23 @@ class DesktopSystemTraySilhouetteTransformerTest {
         }
 
         val transformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(badge)
-        assertTrue(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed))
-        assertEquals(0, transformed.getPixel(1, 1).a)
-        assertEquals(255, transformed.getPixel(8, 8).a)
+        expect(DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(transformed)).toBe(true)
+        expect(transformed.getPixel(1, 1).a).toEqual(0)
+        expect(transformed.getPixel(8, 8).a).toEqual(255)
+
     }
 
-    @Test
-    fun `preserves soft outer antialiased alpha pixels instead of clipping to zero`() {
+
+    it("preserves soft outer antialiased alpha pixels instead of clipping to zero") {
+
         val mono = ImageBuffer(8, 8, PixelFormat.RGBA_8888)
         mono.fill(RgbaColor.TRANSPARENT)
         mono.setPixel(3, 3, RgbaColor(0, 0, 0, 255))
         mono.setPixel(2, 3, RgbaColor(0, 0, 0, 10))
 
         val monoTransformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(mono)
-        assertEquals(10, monoTransformed.getPixel(2, 3).a)
-        assertEquals(255, monoTransformed.getPixel(3, 3).a)
+        expect(monoTransformed.getPixel(2, 3).a).toEqual(10)
+        expect(monoTransformed.getPixel(3, 3).a).toEqual(255)
 
         // Bimodal icon with dark frame, bright center, and faint outer fringe pixel (a = 10)
         val bimodal = ImageBuffer(16, 16, PixelFormat.RGBA_8888)
@@ -130,12 +139,14 @@ class DesktopSystemTraySilhouetteTransformerTest {
         bimodal.setPixel(1, 5, RgbaColor(0, 0, 0, 10))
 
         val bimodalTransformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(bimodal)
-        assertEquals(10, bimodalTransformed.getPixel(1, 5).a)
-        assertEquals(0, bimodalTransformed.getPixel(7, 7).a)
+        expect(bimodalTransformed.getPixel(1, 5).a).toEqual(10)
+        expect(bimodalTransformed.getPixel(7, 7).a).toEqual(0)
+
     }
 
-    @Test
-    fun `preserves smooth intermediate alphas across antialiased luminance edges`() {
+
+    it("preserves smooth intermediate alphas across antialiased luminance edges") {
+
         val icon = ImageBuffer(24, 24, PixelFormat.RGBA_8888)
         icon.fill(RgbaColor.TRANSPARENT)
         for (y in 2 until 22) {
@@ -155,13 +166,15 @@ class DesktopSystemTraySilhouetteTransformerTest {
         val transformed = DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(icon)
         val edgeA1 = transformed.getPixel(6, 12).a
         val edgeA2 = transformed.getPixel(7, 12).a
-        assertTrue(edgeA1 in 1..254, "Expected smooth intermediate alpha for lum~85, got $edgeA1")
-        assertTrue(edgeA2 in 1..254, "Expected smooth intermediate alpha for lum~129, got $edgeA2")
-        assertTrue(edgeA1 > edgeA2, "Darker antialiased edge ($edgeA1) should retain higher alpha than lighter edge ($edgeA2)")
+        expect(edgeA1 in 1..254).toBe(true)
+        expect(edgeA2 in 1..254).toBe(true)
+        expect(edgeA1 > edgeA2).toBe(true)
+
     }
 
-    @Test
-    fun `downsampleAreaBox produces smooth antialiased 36x36 and 18x18 silhouettes from 144x144`() {
+
+    it("downsampleAreaBox produces smooth antialiased 36x36 and 18x18 silhouettes from 144x144") {
+
         val srcSize = 144
         val hiRes = ImageBuffer(srcSize, srcSize, PixelFormat.RGBA_8888)
         hiRes.fill(RgbaColor.TRANSPARENT)
@@ -180,11 +193,11 @@ class DesktopSystemTraySilhouetteTransformerTest {
         }
 
         val out36 = DesktopSystemTraySilhouetteTransformer.downsampleAreaBox(hiRes, 36, 36)
-        assertEquals(36, out36.width)
-        assertEquals(36, out36.height)
-        assertEquals(0, out36.getPixel(0, 0).a)
-        assertEquals(0, out36.getPixel(18, 18).a)
-        assertEquals(255, out36.getPixel(18, 6).a)
+        expect(out36.width).toEqual(36)
+        expect(out36.height).toEqual(36)
+        expect(out36.getPixel(0, 0).a).toEqual(0)
+        expect(out36.getPixel(18, 18).a).toEqual(0)
+        expect(out36.getPixel(18, 6).a).toEqual(255)
         var semi36 = 0
         for (y in 0 until 36) {
             for (x in 0 until 36) {
@@ -192,14 +205,14 @@ class DesktopSystemTraySilhouetteTransformerTest {
                 if (a in 1..254) semi36++
             }
         }
-        assertTrue(semi36 > 16, "Expected smooth antialiased rim pixels in 36x36 output, got $semi36")
+        expect(semi36 > 16).toBe(true)
 
         val out18 = DesktopSystemTraySilhouetteTransformer.downsampleAreaBox(hiRes, 18, 18)
-        assertEquals(18, out18.width)
-        assertEquals(18, out18.height)
-        assertEquals(0, out18.getPixel(0, 0).a)
-        assertEquals(0, out18.getPixel(9, 9).a)
-        assertEquals(255, out18.getPixel(9, 3).a)
+        expect(out18.width).toEqual(18)
+        expect(out18.height).toEqual(18)
+        expect(out18.getPixel(0, 0).a).toEqual(0)
+        expect(out18.getPixel(9, 9).a).toEqual(0)
+        expect(out18.getPixel(9, 3).a).toEqual(255)
         var semi18 = 0
         for (y in 0 until 18) {
             for (x in 0 until 18) {
@@ -207,6 +220,7 @@ class DesktopSystemTraySilhouetteTransformerTest {
                 if (a in 1..254) semi18++
             }
         }
-        assertTrue(semi18 > 8, "Expected smooth antialiased rim pixels in 18x18 output, got $semi18")
+        expect(semi18 > 8).toBe(true)
+
     }
 }

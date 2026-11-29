@@ -19,25 +19,24 @@ import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSView
 import kotlin.math.roundToInt
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertSame
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class MacosFullscreenStageLayoutTest {
+private fun nsViewFrameAsRect(view: NSView): Rect = view.frame.useContents {
+    Rect(
+        x = origin.x.roundToInt(),
+        y = origin.y.roundToInt(),
+        width = size.width.roundToInt(),
+        height = size.height.roundToInt()
+    )
+}
 
-    private fun nsViewFrameAsRect(view: NSView): Rect = view.frame.useContents {
-        Rect(
-            x = origin.x.roundToInt(),
-            y = origin.y.roundToInt(),
-            width = size.width.roundToInt(),
-            height = size.height.roundToInt()
-        )
-    }
+@JestSuite
+val macosFullscreenStageLayoutSuite: JestSuiteNode = jestSuite("MacosFullscreenStageLayoutTest") {
 
-    @Test
-    fun fullscreenFragmentStageFillsEntireViewportInsteadOfHalfWindow() {
+    it("fullscreenFragmentStageFillsEntireViewportInsteadOfHalfWindow") {
+
         val prevFactory = GenericUI.activeFactory
         val prevApp = Application.current
         val prevInteractive = MacosApplicationNativeImpl.interactiveMacosGuiEnabled
@@ -55,10 +54,10 @@ class MacosFullscreenStageLayoutTest {
             val surfaceBox = Container().apply {
                 addClass("w-100")
                 addClass("h-100")
-                getStyle().apply {
-                    setWidth(CssLength.PERCENT_100)
-                    setHeight(CssLength.PERCENT_100)
-                    setBackgroundColor(RgbaColor.BLACK)
+                style.apply {
+                    width = CssLength.PERCENT_100
+                    height = CssLength.PERCENT_100
+                    backgroundColor = RgbaColor.BLACK
                 }
             }
             val overlayBox = Container().apply {
@@ -66,9 +65,9 @@ class MacosFullscreenStageLayoutTest {
                 setAttribute("data-overlay-root", "true")
                 addClass("w-100")
                 addClass("h-100")
-                getStyle().apply {
-                    setWidth(CssLength.PERCENT_100)
-                    setHeight(CssLength.PERCENT_100)
+                style.apply {
+                    width = CssLength.PERCENT_100
+                    height = CssLength.PERCENT_100
                 }
             }
             val stageContainer = LayeredContainer().apply {
@@ -77,10 +76,10 @@ class MacosFullscreenStageLayoutTest {
                 setAttribute("borderRadiusPx", "0")
                 addClass("w-100")
                 addClass("h-100")
-                getStyle().apply {
-                    setWidth(CssLength.PERCENT_100)
-                    setHeight(CssLength.PERCENT_100)
-                    setBackgroundColor(RgbaColor.BLACK)
+                style.apply {
+                    width = CssLength.PERCENT_100
+                    height = CssLength.PERCENT_100
+                    backgroundColor = RgbaColor.BLACK
                 }
                 addFillLayer(surfaceBox, zIndex = 0)
                 addFillLayer(overlayBox, zIndex = 10)
@@ -88,10 +87,10 @@ class MacosFullscreenStageLayoutTest {
             val fragment = Fragment().apply {
                 addClass("w-100")
                 addClass("h-100")
-                getStyle().apply {
-                    setWidth(CssLength.PERCENT_100)
-                    setHeight(CssLength.PERCENT_100)
-                    setBackgroundColor(RgbaColor.BLACK)
+                style.apply {
+                    width = CssLength.PERCENT_100
+                    height = CssLength.PERCENT_100
+                    backgroundColor = RgbaColor.BLACK
                 }
                 addChild(stageContainer)
             }
@@ -101,7 +100,7 @@ class MacosFullscreenStageLayoutTest {
             window.show(factory)
 
             val winImpl = window.nativeImpl as MacosWindowNativeImpl
-            val fragmentContainer = assertNotNull(window.fragmentContainer)
+            val fragmentContainer = (window.fragmentContainer).also { expect(it).toBeNotNull() }!!
             val fragmentContainerNative = fragmentContainer.ensureNativeImpl()?.nativeWidget as DesktopNativeWidget
             val surfaceNative = surfaceBox.ensureNativeImpl()?.nativeWidget as DesktopNativeWidget
             val overlayNative = overlayBox.ensureNativeImpl()?.nativeWidget as DesktopNativeWidget
@@ -121,41 +120,38 @@ class MacosFullscreenStageLayoutTest {
             ).attachTo(overlayNative)
 
             val fsElem = winImpl.getFullscreenElement()?.nativeWidget as? DesktopNativeWidget
-            assertNotNull(fsElem, "Fullscreen element should be attached on Window")
-            assertSame(fragmentContainerNative, fsElem)
+            expect(fsElem).toBeNotNull(); if (fsElem == null) throw AssertionError("Expected fsElem to be non-null")
+            expect(fsElem === fragmentContainerNative).toBe(true)
 
             val fsW = 1920
             val fsH = 1200
             val expectedViewport = Rect(0, 0, fsW, fsH)
             val screenshot = MacosNativeWindowHost.captureWindowScreenshot(winImpl, fsW, fsH)
-            assertNotNull(screenshot, "Retained AppKit fullscreen capture must succeed")
-            assertEquals(fsW, screenshot.width)
-            assertEquals(fsH, screenshot.height)
+            expect(screenshot).toBeNotNull(); if (screenshot == null) throw AssertionError("Expected screenshot to be non-null")
+            expect(screenshot.width).toEqual(fsW)
+            expect(screenshot.height).toEqual(fsH)
 
-            assertEquals(expectedViewport, fragmentContainerNative.bounds)
-            assertEquals(expectedViewport, fragmentNative.bounds)
-            assertEquals(expectedViewport, stageNative.bounds)
-            assertEquals(expectedViewport, surfaceNative.bounds)
-            assertEquals(expectedViewport, overlayNative.bounds)
+            expect(fragmentContainerNative.bounds).toEqual(expectedViewport)
+            expect(fragmentNative.bounds).toEqual(expectedViewport)
+            expect(stageNative.bounds).toEqual(expectedViewport)
+            expect(surfaceNative.bounds).toEqual(expectedViewport)
+            expect(overlayNative.bounds).toEqual(expectedViewport)
 
-            val fragmentContainerView = assertNotNull((fragmentContainerNative as MacosViewHandle).nsView)
-            val fragmentView = assertNotNull((fragmentNative as MacosViewHandle).nsView)
-            val stageView = assertNotNull((stageNative as MacosViewHandle).nsView)
-            val surfaceView = assertNotNull((surfaceNative as MacosViewHandle).nsView)
-            val overlayView = assertNotNull((overlayNative as MacosViewHandle).nsView)
+            val fragmentContainerView = ((fragmentContainerNative as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+            val fragmentView = ((fragmentNative as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+            val stageView = ((stageNative as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+            val surfaceView = ((surfaceNative as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+            val overlayView = ((overlayNative as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
 
-            assertEquals(fragmentContainerView, fragmentView.superview)
-            assertEquals(fragmentView, stageView.superview)
-            assertEquals(stageView, surfaceView.superview)
-            assertEquals(stageView, overlayView.superview)
-            assertEquals(expectedViewport, nsViewFrameAsRect(fragmentView))
-            assertEquals(expectedViewport, nsViewFrameAsRect(stageView))
-            assertEquals(expectedViewport, nsViewFrameAsRect(surfaceView))
-            assertEquals(expectedViewport, nsViewFrameAsRect(overlayView))
-            assertTrue(
-                surfaceView.subviews.any { it is MacosInteractiveSurfaceView },
-                "Interactive surface stage must mount retained MacosInteractiveSurfaceView"
-            )
+            expect(fragmentView.superview).toEqual(fragmentContainerView)
+            expect(stageView.superview).toEqual(fragmentView)
+            expect(surfaceView.superview).toEqual(stageView)
+            expect(overlayView.superview).toEqual(stageView)
+            expect(nsViewFrameAsRect(fragmentView)).toEqual(expectedViewport)
+            expect(nsViewFrameAsRect(stageView)).toEqual(expectedViewport)
+            expect(nsViewFrameAsRect(surfaceView)).toEqual(expectedViewport)
+            expect(nsViewFrameAsRect(overlayView)).toEqual(expectedViewport)
+            expect(surfaceView.subviews.any { it is MacosInteractiveSurfaceView }).toBe(true)
         } finally {
             window.dispose()
             MacosNativeWindowHost.closeAllVisualWindows()
@@ -165,5 +161,6 @@ class MacosFullscreenStageLayoutTest {
             Application.current = prevApp
             GenericUI.activeFactory = prevFactory
         }
+
     }
 }

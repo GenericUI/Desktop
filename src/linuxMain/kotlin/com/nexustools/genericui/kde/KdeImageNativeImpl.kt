@@ -170,7 +170,7 @@ open class KdeImageNativeImpl(
             }
 
             KdeDynamicBindings.painterSave(painter)
-            if (getOpacity() < 1f) KdeDynamicBindings.painterSetOpacity(painter, getOpacity())
+            if (getOpacityInternal() < 1f) KdeDynamicBindings.painterSetOpacity(painter, getOpacityInternal())
             KdeDynamicBindings.painterSetClipRect(painter, 0.0, 0.0, wf, hf, KdeDynamicBindings.CLIP_INTERSECT)
             KdeDynamicBindings.painterDrawImageRect(painter, dstX, dstY, dstW, dstH, qImg, sx, sy, sw, sh)
             KdeDynamicBindings.painterRestore(painter)
@@ -195,13 +195,13 @@ open class KdeImageNativeImpl(
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
     override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
 

@@ -51,7 +51,7 @@ class GtkNavbarNativeImpl(
             backgroundColor = palette.activeBgBottom,
             borderColor = palette.activeBorderBottom,
             borderWidthPx = 1f,
-            opacity = getOpacity(),
+            opacity = getOpacityInternal(),
             darkTheme = dark
         )
         GtkSurfaceRenderHelper.paintSurface(cr, width, height, spec)
@@ -68,7 +68,7 @@ class GtkNavbarNativeImpl(
                 fontSizePx = 15f,
                 fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD,
                 singleLine = true,
-                opacity = getOpacity()
+                opacity = getOpacityInternal()
             )
         }
     }

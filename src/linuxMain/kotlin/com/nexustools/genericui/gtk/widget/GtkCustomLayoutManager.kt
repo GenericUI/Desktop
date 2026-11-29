@@ -9,6 +9,7 @@ import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
 import com.nexustools.genericui.gtk.Gtk4DynamicBindings
 import com.nexustools.genericui.gtk.GtkWidgetHandle
 import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransformOp
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.StableRef
@@ -204,13 +205,24 @@ object GtkCustomLayoutManager {
             attachChildWidget(parentPtr, childPtr, null)
         }
         val bounds = childBase.getBounds()
+        val parentImpl = childHandle.parentWidget?.attributes?.get("nativeImpl") as? DesktopBaseContainerNativeImpl<*>
+        val parentHandle = childHandle.parentWidget as? GtkWidgetHandle
+        val scrollOffX = if (parentImpl != null && parentHandle?.scrolledWindowPtr == null) parentImpl.getScrollX() else 0
+        val scrollOffY = if (parentImpl != null && parentHandle?.scrolledWindowPtr == null) parentImpl.getScrollY() else 0
+        val allocX = bounds.x - scrollOffX
+        val allocY = bounds.y - scrollOffY
         val w = bounds.width.coerceAtLeast(0)
         val h = bounds.height.coerceAtLeast(0)
         val transform = childHandle.cssTransform
-        if (transform == null || (transform.scaleX == 1f && transform.scaleY == 1f && transform.rotateDeg == 0f)) {
-            Gtk4DynamicBindings.gtkWidgetSizeAllocate(childPtr, bounds.x, bounds.y, w, h, -1)
+        val m = if (transform != null && !transform.isIdentity && w > 0 && h > 0) {
+            transform.toAffineMatrix2D(w.toFloat(), h.toFloat())
         } else {
-            val gskTransform = buildGskTransform(bounds.x, bounds.y, w, h, transform)
+            null
+        }
+        if (m == null || (m.a == 1f && m.b == 0f && m.c == 0f && m.d == 1f)) {
+            Gtk4DynamicBindings.gtkWidgetSizeAllocate(childPtr, allocX, allocY, w, h, -1)
+        } else {
+            val gskTransform = buildGskTransform(allocX, allocY, w, h, transform!!)
             Gtk4DynamicBindings.gtkWidgetAllocate(childPtr, w, h, -1, gskTransform)
         }
     }
@@ -220,11 +232,17 @@ object GtkCustomLayoutManager {
         val cy = height * 0.5f
         var t: COpaquePointer? = null
         t = Gtk4DynamicBindings.gskTransformTranslate(t, x + cx, y + cy)
-        if (transform.rotateDeg != 0f) {
-            t = Gtk4DynamicBindings.gskTransformRotate(t, transform.rotateDeg)
-        }
-        if (transform.scaleX != 1f || transform.scaleY != 1f) {
-            t = Gtk4DynamicBindings.gskTransformScale(t, transform.scaleX, transform.scaleY)
+        for (op in transform.operations) {
+            when (op) {
+                is CssTransformOp.Rotate -> {
+                    val deg = op.angle.resolveDegrees() ?: 0f
+                    if (deg != 0f) t = Gtk4DynamicBindings.gskTransformRotate(t, deg)
+                }
+                is CssTransformOp.Scale -> {
+                    if (op.x != 1f || op.y != 1f) t = Gtk4DynamicBindings.gskTransformScale(t, op.x, op.y)
+                }
+                else -> Unit
+            }
         }
         return Gtk4DynamicBindings.gskTransformTranslate(t, -cx, -cy)
     }

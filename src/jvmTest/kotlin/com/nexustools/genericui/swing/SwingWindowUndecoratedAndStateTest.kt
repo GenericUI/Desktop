@@ -11,58 +11,60 @@ import com.nexustools.genericui.window.TitleBar
 import java.awt.GraphicsEnvironment
 import javax.swing.JFrame
 import javax.swing.SwingUtilities
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingWindowUndecoratedAndStateTest {
-
-    private fun runEdtAware(block: () -> Unit) {
-        if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
-            block()
-        } else {
-            SwingUtilities.invokeAndWait { block() }
-        }
+private fun runEdtAware(block: () -> Unit) {
+    if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
+        block()
+    } else {
+        SwingUtilities.invokeAndWait { block() }
     }
+}
 
-    @Test
-    fun undecoratedTogglesSafelyInHeadlessAndDisplayableModes() {
+@JestSuite
+val swingWindowUndecoratedAndStateSuite: JestSuiteNode = jestSuite("SwingWindowUndecoratedAndStateTest") {
+
+    it("undecoratedTogglesSafelyInHeadlessAndDisplayableModes") {
+
         runEdtAware {
             val impl = SwingWindowImpl()
             try {
-                assertFalse(impl.isUndecorated())
+                expect(impl.isUndecorated()).toBe(false)
 
                 impl.setUndecorated(true)
-                assertTrue(impl.isUndecorated())
-                assertEquals(true, impl.nativeWidget.getClientProperty("undecorated"))
+                expect(impl.isUndecorated()).toBe(true)
+                expect(impl.nativeWidget.getClientProperty("undecorated")).toEqual(true)
 
                 val frame = impl.jFrame
                 if (frame != null) {
-                    assertTrue(frame.isUndecorated)
+                    expect(frame.isUndecorated).toBe(true)
                     frame.pack()
-                    assertTrue(frame.isDisplayable)
+                    expect(frame.isDisplayable).toBe(true)
 
                     impl.setUndecorated(false)
-                    assertFalse(impl.isUndecorated())
-                    assertFalse(frame.isUndecorated)
+                    expect(impl.isUndecorated()).toBe(false)
+                    expect(frame.isUndecorated).toBe(false)
 
                     impl.setUndecorated(true)
-                    assertTrue(impl.isUndecorated())
-                    assertTrue(frame.isUndecorated)
+                    expect(impl.isUndecorated()).toBe(true)
+                    expect(frame.isUndecorated).toBe(true)
                 }
 
                 impl.setUndecorated(false)
-                assertFalse(impl.isUndecorated())
-                assertEquals(false, impl.nativeWidget.getClientProperty("undecorated"))
+                expect(impl.isUndecorated()).toBe(false)
+                expect(impl.nativeWidget.getClientProperty("undecorated")).toEqual(false)
             } finally {
                 impl.closeWindow()
             }
         }
+
     }
 
-    @Test
-    fun setOnWindowStateChangedFiresAndDeduplicatesStateTransitions() {
+
+    it("setOnWindowStateChangedFiresAndDeduplicatesStateTransitions") {
+
         runEdtAware {
             val impl = SwingWindowImpl()
             try {
@@ -71,13 +73,13 @@ class SwingWindowUndecoratedAndStateTest {
 
                 impl.setWindowState(WindowState.MINIMIZED)
                 impl.setWindowState(WindowState.MINIMIZED)
-                assertEquals(WindowState.MINIMIZED, impl.getWindowState())
+                expect(impl.getWindowState()).toEqual(WindowState.MINIMIZED)
 
                 impl.setWindowState(WindowState.MAXIMIZED)
-                assertEquals(WindowState.MAXIMIZED, impl.getWindowState())
+                expect(impl.getWindowState()).toEqual(WindowState.MAXIMIZED)
 
                 impl.setWindowState(WindowState.NORMAL)
-                assertEquals(WindowState.NORMAL, impl.getWindowState())
+                expect(impl.getWindowState()).toEqual(WindowState.NORMAL)
 
                 impl.handleHostFrameResized(
                     outerWidth = 400,
@@ -116,81 +118,84 @@ class SwingWindowUndecoratedAndStateTest {
                     extendedState = JFrame.NORMAL
                 )
 
-                assertEquals(
-                    listOf(
+                expect(observed).toEqual(listOf(
                         WindowState.MINIMIZED,
                         WindowState.MAXIMIZED,
                         WindowState.NORMAL,
                         WindowState.MINIMIZED,
                         WindowState.MAXIMIZED,
                         WindowState.NORMAL
-                    ),
-                    observed
-                )
+                    ))
             } finally {
                 impl.closeWindow()
             }
         }
+
     }
 
-    @Test
-    fun startSystemMoveIsSafeWithoutThrowingWhenUndecoratedOrHeadless() {
+
+    it("startSystemMoveIsSafeWithoutThrowingWhenUndecoratedOrHeadless") {
+
         runEdtAware {
             val impl = SwingWindowImpl()
             try {
                 impl.setWindowSize(Size(320, 180))
                 impl.setUndecorated(true)
                 impl.startSystemMove()
-                assertTrue(impl.isUndecorated())
+                expect(impl.isUndecorated()).toBe(true)
             } finally {
                 impl.closeWindow()
             }
         }
+
     }
 
-    @Test
-    fun titleCapabilitiesDisableCustomTitleBarAndComponentEmbedding() {
+
+    it("titleCapabilitiesDisableCustomTitleBarAndComponentEmbedding") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val impl = SwingWindowImpl()
             try {
-                assertFalse(impl.supportsCustomTitleBar)
-                assertFalse(impl.supportsEmbeddedMenuBarInTitleBar)
+                expect(impl.supportsCustomTitleBar).toBe(false)
+                expect(impl.supportsEmbeddedMenuBarInTitleBar).toBe(false)
 
                 val caps = impl.getTitleCapabilities()
-                assertEquals(caps, factory.defaultTitleCapabilities)
-                assertTrue(caps.isSupported)
-                assertFalse(caps.isEmulated)
-                assertFalse(caps.supportsCustomTitleBar)
-                assertFalse(caps.supportsCustomComponents)
-                assertFalse(caps.supportsLeadingComponents)
-                assertFalse(caps.supportsCenterComponents)
-                assertFalse(caps.supportsTrailingComponents)
-                assertFalse(caps.supportsEmbeddedMenuBar)
-                assertFalse(caps.supportsControlsPlacement)
-                assertFalse(caps.supportsCustomHeight)
-                assertFalse(caps.canEmbedComponentsInTitleBar)
-                assertTrue(caps.isTitleBarRequired)
-                assertTrue(caps.supportsWindowIcon)
-                assertTrue(caps.supportsWindowTitle)
-                assertTrue(caps.supportsMinimizeButton)
-                assertTrue(caps.supportsMaximizeButton)
-                assertTrue(caps.supportsCloseButton)
+                expect(factory.defaultTitleCapabilities).toEqual(caps)
+                expect(caps.isSupported).toBe(true)
+                expect(caps.isEmulated).toBe(false)
+                expect(caps.supportsCustomTitleBar).toBe(false)
+                expect(caps.supportsCustomComponents).toBe(false)
+                expect(caps.supportsLeadingComponents).toBe(false)
+                expect(caps.supportsCenterComponents).toBe(false)
+                expect(caps.supportsTrailingComponents).toBe(false)
+                expect(caps.supportsEmbeddedMenuBar).toBe(false)
+                expect(caps.supportsControlsPlacement).toBe(false)
+                expect(caps.supportsCustomHeight).toBe(false)
+                expect(caps.canEmbedComponentsInTitleBar).toBe(false)
+                expect(caps.isTitleBarRequired).toBe(true)
+                expect(caps.supportsWindowIcon).toBe(true)
+                expect(caps.supportsWindowTitle).toBe(true)
+                expect(caps.supportsMinimizeButton).toBe(true)
+                expect(caps.supportsMaximizeButton).toBe(true)
+                expect(caps.supportsCloseButton).toBe(true)
 
                 val leadingBtn = Button("Back")
                 val titleBar = TitleBar().apply { addLeading(leadingBtn) }
                 titleBar.setHostEmbedsComponents(true)
-                assertTrue(leadingBtn.mountedInTitleBar)
+                expect(leadingBtn.mountedInTitleBar).toBe(true)
                 impl.applyTitleBarInstructions(titleBar)
-                assertFalse(leadingBtn.mountedInTitleBar)
+                expect(leadingBtn.mountedInTitleBar).toBe(false)
             } finally {
                 impl.closeWindow()
             }
         }
+
     }
 
-    @Test
-    fun fragmentPrefersUndecoratedWindowKeepsNativeSwingFrameDecorations() {
+
+    it("fragmentPrefersUndecoratedWindowKeepsNativeSwingFrameDecorations") {
+
         runEdtAware {
             val prevFactory = GenericUI.activeFactory
             val factory = SwingNativeFactory()
@@ -202,19 +207,19 @@ class SwingWindowUndecoratedAndStateTest {
             }
             try {
                 container.setFragment(undecoratedFragment)
-                assertFalse(undecoratedFragment.isOverlayWindowTitleBarSupported)
-                assertFalse(window.isUndecorated)
+                expect(undecoratedFragment.isOverlayWindowTitleBarSupported).toBe(false)
+                expect(window.isUndecorated).toBe(false)
 
                 window.setContent(container)
                 window.show(factory)
 
                 val impl = window.ensureNativeImpl() as SwingWindowImpl
-                assertFalse(undecoratedFragment.isOverlayWindowTitleBarSupported)
-                assertFalse(window.isUndecorated)
-                assertFalse(impl.isUndecorated())
-                assertFalse(impl.nativeWidget.getClientProperty("undecorated") == true)
+                expect(undecoratedFragment.isOverlayWindowTitleBarSupported).toBe(false)
+                expect(window.isUndecorated).toBe(false)
+                expect(impl.isUndecorated()).toBe(false)
+                expect(impl.nativeWidget.getClientProperty("undecorated") == true).toBe(false)
                 impl.jFrame?.let { frame ->
-                    assertFalse(frame.isUndecorated)
+                    expect(frame.isUndecorated).toBe(false)
                 }
             } finally {
                 window.close()
@@ -222,5 +227,6 @@ class SwingWindowUndecoratedAndStateTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 }

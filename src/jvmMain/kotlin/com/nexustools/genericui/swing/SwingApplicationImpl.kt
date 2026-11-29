@@ -87,7 +87,7 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
         for (win in windows.toList()) {
             val rootComp = ((win as? com.nexustools.genericui.core.AbstractComponent)?.nativeImpl?.nativeWidget as? Component)
             if (rootComp != null) {
-                runCatching { SwingUtilities.updateComponentTreeUI(rootComp) }
+                try { SwingUtilities.updateComponentTreeUI(rootComp) } catch (_: Throwable) {}
                 repaintComponentHierarchy(rootComp)
             }
         }
@@ -123,7 +123,9 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
         running = false
         disposed = true
         SwingSystemTrayImpl.disposeAll()
-        windows.toList().forEach { runCatching { it.close() } }
+        windows.toList().forEach {
+            try { it.close() } catch (_: Throwable) {}
+        }
         windows.clear()
         wakeHeadlessWaiters()
     }
@@ -272,10 +274,12 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             if (UIManager.getInstalledLookAndFeels().any { it.className == GTK_LAF_CLASS }) {
                 return true
             }
-            return runCatching {
+            return try {
                 Class.forName(GTK_LAF_CLASS, false, SwingApplicationImpl::class.java.classLoader)
                 true
-            }.getOrDefault(false)
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         private fun capturePristineNativeControlDefaults() {
@@ -296,18 +300,20 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             }
         }
 
-        private fun runProcessStdout(command: List<String>, timeoutMs: Long = 400L): String? = runCatching {
+        private fun runProcessStdout(command: List<String>, timeoutMs: Long = 400L): String? = try {
             val proc = ProcessBuilder(command).redirectErrorStream(false).start()
             val finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (!finished) {
                 proc.destroyForcibly()
-                return null
+                null
+            } else if (proc.exitValue() != 0) {
+                null
+            } else {
+                proc.inputStream.bufferedReader().use { it.readText() }
             }
-            if (proc.exitValue() != 0) {
-                return null
-            }
-            proc.inputStream.bufferedReader().use { it.readText() }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
 
         /**
          * Idempotently sets platform appearance properties (including macOS `apple.awt.application.appearance=system`),
@@ -333,7 +339,7 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                 if (isMacOs(osName) && System.getProperty("apple.awt.application.appearance").isNullOrBlank()) {
                     System.setProperty("apple.awt.application.appearance", "system")
                 }
-                val systemLaf = runCatching { UIManager.getSystemLookAndFeelClassName() }.getOrNull()
+                val systemLaf = try { UIManager.getSystemLookAndFeelClassName() } catch (_: Throwable) { null }
                 val preferredLaf = resolvePreferredSystemLafClassName(
                     osName = osName,
                     systemLafClassName = systemLaf,
@@ -341,13 +347,15 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                 )
                 var installed = false
                 if (!preferredLaf.isNullOrBlank()) {
-                    installed = runCatching {
+                    installed = try {
                         UIManager.setLookAndFeel(preferredLaf)
                         true
-                    }.getOrDefault(false)
+                    } catch (_: Throwable) {
+                        false
+                    }
                 }
                 if (!installed && !systemLaf.isNullOrBlank() && systemLaf != preferredLaf) {
-                    runCatching { UIManager.setLookAndFeel(systemLaf) }
+                    try { UIManager.setLookAndFeel(systemLaf) } catch (_: Throwable) {}
                 }
                 capturePristineNativeControlDefaults()
             }
@@ -360,7 +368,7 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                 return cached
             }
             val osName = System.getProperty("os.name").orEmpty()
-            val detected = runCatching {
+            val detected = try {
                 when {
                     isWindowsOs(osName) -> {
                         val output = runProcessStdout(
@@ -382,33 +390,39 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                         val colorSchemeOut = runProcessStdout(
                             listOf("gsettings", "get", "org.gnome.desktop.interface", "color-scheme")
                         )
-                        parseGsettingsColorScheme(colorSchemeOut)?.let { return@runCatching it }
-
-                        val gsettingsGtkOut = runProcessStdout(
-                            listOf("gsettings", "get", "org.gnome.desktop.interface", "gtk-theme")
-                        )
-                        if (gsettingsGtkOut?.contains("dark", ignoreCase = true) == true) {
-                            return@runCatching ThemeMode.DARK
-                        }
-
-                        val gtkTheme = System.getenv("GTK_THEME").orEmpty()
-                        if (gtkTheme.contains("dark", ignoreCase = true)) {
-                            return@runCatching ThemeMode.DARK
-                        }
-
-                        val userHome = System.getProperty("user.home").orEmpty()
-                        if (userHome.isNotEmpty()) {
-                            val kdeFile = java.io.File(userHome, ".config/kdeglobals")
-                            if (kdeFile.isFile) {
-                                parseKdeGlobalsTheme(runCatching { kdeFile.readText() }.getOrNull())?.let {
-                                    return@runCatching it
+                        val parsedScheme = parseGsettingsColorScheme(colorSchemeOut)
+                        if (parsedScheme != null) {
+                            parsedScheme
+                        } else {
+                            val gsettingsGtkOut = runProcessStdout(
+                                listOf("gsettings", "get", "org.gnome.desktop.interface", "gtk-theme")
+                            )
+                            val gtkTheme = System.getenv("GTK_THEME").orEmpty()
+                            if (gsettingsGtkOut?.contains("dark", ignoreCase = true) == true ||
+                                gtkTheme.contains("dark", ignoreCase = true)
+                            ) {
+                                ThemeMode.DARK
+                            } else {
+                                val userHome = System.getProperty("user.home").orEmpty()
+                                val kdeTheme = if (userHome.isNotEmpty()) {
+                                    val kdeFile = java.io.File(userHome, ".config/kdeglobals")
+                                    if (kdeFile.isFile) {
+                                        val content = try { kdeFile.readText() } catch (_: Throwable) { null }
+                                        parseKdeGlobalsTheme(content)
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    null
                                 }
+                                kdeTheme ?: ThemeMode.LIGHT
                             }
                         }
-                        ThemeMode.LIGHT
                     }
                 }
-            }.getOrDefault(ThemeMode.LIGHT)
+            } catch (_: Throwable) {
+                ThemeMode.LIGHT
+            }
             cachedSystemTheme = detected
             cachedSystemThemeTimestampMs = now
             return detected
@@ -434,11 +448,12 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             UIManager.put("Panel.foreground", Color(textPrimary.r, textPrimary.g, textPrimary.b))
             UIManager.put("Label.foreground", Color(textPrimary.r, textPrimary.g, textPrimary.b))
             UIManager.put("TabbedPane.contentOpaque", java.lang.Boolean.FALSE)
-            runCatching {
+            try {
                 for (win in Window.getWindows()) {
                     SwingUtilities.updateComponentTreeUI(win)
                     repaintComponentHierarchy(win)
                 }
+            } catch (_: Throwable) {
             }
         }
 

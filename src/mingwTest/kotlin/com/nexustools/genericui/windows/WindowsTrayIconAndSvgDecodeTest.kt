@@ -31,213 +31,213 @@ import platform.windows.PM_REMOVE
 import platform.windows.PeekMessageW
 import platform.windows.SendMessageW
 import platform.windows.WM_QUIT
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
+import com.nexustools.knode.jest.dsl.expect
 
-class WindowsTrayIconAndSvgDecodeTest {
-
-    private fun runWithDeadline(timeoutSeconds: Int = 10, block: () -> Unit) {
-        val deadline = TimeSource.Monotonic.markNow() + timeoutSeconds.seconds
-        runBlocking {
-            withTimeout(timeoutSeconds.seconds) {
-                block()
-            }
-        }
-        assertFalse(deadline.hasPassedNow(), "Test exceeded ${timeoutSeconds}s deadline")
-    }
-
-    private fun assertValidColorBitmapHIcon(hIcon: HICON?, label: String) {
-        val nonNullIcon = assertNotNull(hIcon, "$label must resolve to a non-null HICON")
-        memScoped {
-            val info = alloc<ICONINFO>()
-            assertTrue(GetIconInfo(nonNullIcon, info.ptr) != 0, "$label GetIconInfo must succeed")
-            try {
-                val colorBmp = assertNotNull(info.hbmColor, "$label ICONINFO.hbmColor must be non-null")
-                val bm = alloc<BITMAP>()
-                val copied = GetObjectW(colorBmp, sizeOf<BITMAP>().toInt(), bm.ptr)
-                assertTrue(copied > 0, "$label GetObjectW on hbmColor must succeed")
-                assertTrue(
-                    bm.bmWidth > 0 && bm.bmHeight > 0,
-                    "$label icon color bitmap must have non-zero size (${bm.bmWidth}x${bm.bmHeight})"
-                )
-            } finally {
-                info.hbmColor?.let { DeleteObject(it) }
-                info.hbmMask?.let { DeleteObject(it) }
-            }
+private fun runWithDeadline(timeoutSeconds: Int = 10, block: () -> Unit) {
+    val deadline = TimeSource.Monotonic.markNow() + timeoutSeconds.seconds
+    runBlocking {
+        withTimeout(timeoutSeconds.seconds) {
+            block()
         }
     }
-
-    @Test
-    fun wicCodecDecodesSvgToNonEmptyImageBuffer() = runWithDeadline {
-        val prevCodec = ImageLoader.activeNativeCodec
-        val svg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-              <rect x="2" y="2" width="28" height="28" fill="#1E88E5"/>
-              <circle cx="16" cy="16" r="8" fill="#FFC107" stroke="#FF5722" stroke-width="2"/>
-              <path d="M6 26 L26 6" stroke="#FFFFFF" stroke-width="2"/>
-            </svg>
-        """.trimIndent()
-        val svgBytes = svg.encodeToByteArray()
-
+    expect(deadline.hasPassedNow()).toBe(false)
+}
+private fun assertValidColorBitmapHIcon(hIcon: HICON?, label: String) {
+    val nonNullIcon = (hIcon).also { expect(it).toBeNotNull() }!!
+    memScoped {
+        val info = alloc<ICONINFO>()
+        expect(GetIconInfo(nonNullIcon, info.ptr) != 0).toBe(true)
         try {
-            val codec = WindowsWicImageCodecNativeImpl()
-            val metadata = codec.probeMetadata(ImageSource.fromBytes(svgBytes, ImageFormat.SVG))
-            assertNotNull(metadata, "probeMetadata must succeed for SVG bytes")
-            assertEquals(ImageFormat.SVG, metadata.format)
-            assertEquals(32, metadata.width)
-            assertEquals(32, metadata.height)
+            val colorBmp = (info.hbmColor).also { expect(it).toBeNotNull() }!!
+            val bm = alloc<BITMAP>()
+            val copied = GetObjectW(colorBmp, sizeOf<BITMAP>().toInt(), bm.ptr)
+            expect(copied > 0).toBe(true)
+            expect(bm.bmWidth > 0 && bm.bmHeight > 0).toBe(true)
+        } finally {
+            info.hbmColor?.let { DeleteObject(it) }
+            info.hbmMask?.let { DeleteObject(it) }
+        }
+    }
+}
 
-            val buffer = codec.decode(
-                ImageSource.fromBytes(svgBytes, ImageFormat.SVG),
-                ImageDecodeOptions(targetWidth = 32, targetHeight = 32)
-            )
-            assertNotNull(buffer, "WindowsWicImageCodecNativeImpl.decode must rasterize SVG bytes")
-            assertEquals(32, buffer.width)
-            assertEquals(32, buffer.height)
-            assertFalse(buffer.isFullyTransparent(), "Decoded SVG buffer must not be fully transparent")
+@JestSuite
+val windowsTrayIconAndSvgDecodeSuite: JestSuiteNode = jestSuite("WindowsTrayIconAndSvgDecodeTest") {
 
-            var opaquePixelCount = 0
-            for (y in 0 until buffer.height) {
-                for (x in 0 until buffer.width) {
-                    if (buffer.getPixel(x, y).a > 0) {
-                        opaquePixelCount++
+    it("wicCodecDecodesSvgToNonEmptyImageBuffer") {
+        runWithDeadline {
+                val prevCodec = ImageLoader.activeNativeCodec
+                val svg = """
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+                      <rect x="2" y="2" width="28" height="28" fill="#1E88E5"/>
+                      <circle cx="16" cy="16" r="8" fill="#FFC107" stroke="#FF5722" stroke-width="2"/>
+                      <path d="M6 26 L26 6" stroke="#FFFFFF" stroke-width="2"/>
+                    </svg>
+                """.trimIndent()
+                val svgBytes = svg.encodeToByteArray()
+
+                try {
+                    val codec = WindowsWicImageCodecNativeImpl()
+                    val metadata = codec.probeMetadata(ImageSource.fromBytes(svgBytes, ImageFormat.SVG))
+                    expect(metadata).toBeNotNull(); if (metadata == null) throw AssertionError("Expected metadata to be non-null")
+                    expect(metadata.format).toEqual(ImageFormat.SVG)
+                    expect(metadata.width).toEqual(32)
+                    expect(metadata.height).toEqual(32)
+
+                    val buffer = codec.decode(
+                        ImageSource.fromBytes(svgBytes, ImageFormat.SVG),
+                        ImageDecodeOptions(targetWidth = 32, targetHeight = 32)
+                    )
+                    expect(buffer).toBeNotNull(); if (buffer == null) throw AssertionError("Expected buffer to be non-null")
+                    expect(buffer.width).toEqual(32)
+                    expect(buffer.height).toEqual(32)
+                    expect(buffer.isFullyTransparent()).toBe(false)
+
+                    var opaquePixelCount = 0
+                    for (y in 0 until buffer.height) {
+                        for (x in 0 until buffer.width) {
+                            if (buffer.getPixel(x, y).a > 0) {
+                                opaquePixelCount++
+                            }
+                        }
                     }
+                    expect(opaquePixelCount > 200).toBe(true)
+
+                    val rectPixel = buffer.getPixel(4, 4)
+                    expect(rectPixel.r).toEqual(0x1E)
+                    expect(rectPixel.g).toEqual(0x88)
+                    expect(rectPixel.b).toEqual(0xE5)
+                    expect(rectPixel.a).toEqual(255)
+
+                    val circlePixel = buffer.getPixel(13, 13)
+                    expect(circlePixel.r).toEqual(0xFF)
+                    expect(circlePixel.g).toEqual(0xC1)
+                    expect(circlePixel.b).toEqual(0x07)
+                    expect(circlePixel.a).toEqual(255)
+
+                    val pathPixel = buffer.getPixel(16, 16)
+                    expect(pathPixel.r).toEqual(255)
+                    expect(pathPixel.g).toEqual(255)
+                    expect(pathPixel.b).toEqual(255)
+                    expect(pathPixel.a).toEqual(255)
+                } finally {
+                    ImageLoader.activeNativeCodec = prevCodec
                 }
             }
-            assertTrue(opaquePixelCount > 200, "Expected substantial opaque SVG raster coverage, got $opaquePixelCount")
-
-            val rectPixel = buffer.getPixel(4, 4)
-            assertEquals(0x1E, rectPixel.r)
-            assertEquals(0x88, rectPixel.g)
-            assertEquals(0xE5, rectPixel.b)
-            assertEquals(255, rectPixel.a)
-
-            val circlePixel = buffer.getPixel(13, 13)
-            assertEquals(0xFF, circlePixel.r)
-            assertEquals(0xC1, circlePixel.g)
-            assertEquals(0x07, circlePixel.b)
-            assertEquals(255, circlePixel.a)
-
-            val pathPixel = buffer.getPixel(16, 16)
-            assertEquals(255, pathPixel.r)
-            assertEquals(255, pathPixel.g)
-            assertEquals(255, pathPixel.b)
-            assertEquals(255, pathPixel.a)
-        } finally {
-            ImageLoader.activeNativeCodec = prevCodec
-        }
     }
 
-    @Test
-    fun systemTrayResolvesSvgDrawableResourceIntoDistinctHIcon() = runWithDeadline {
-        val prevCodec = ImageLoader.activeNativeCodec
-        val appIconId = ResourceID(0x7f010001, ResourceType.DRAWABLE, "icon", "app/icon.svg")
-        val customIconId = ResourceID(0x7f010099, ResourceType.DRAWABLE, "tray_custom_svg", "app/drawable/tray_custom_svg.svg")
-        val prevAppDrawable = Resources.activeTable.getDrawable(appIconId)
-        val prevCustomDrawable = Resources.activeTable.getDrawable(customIconId)
 
-        val appSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
-              <rect x="4" y="4" width="40" height="40" fill="#009688"/>
-              <circle cx="24" cy="24" r="12" fill="#FF7043"/>
-            </svg>
-        """.trimIndent()
-        val customSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-              <circle cx="16" cy="16" r="13" fill="#7E57C2" stroke="#FFFFFF" stroke-width="2"/>
-              <path d="M10 16 L15 21 L23 11" stroke="#FFFFFF" stroke-width="2.5"/>
-            </svg>
-        """.trimIndent()
+    it("systemTrayResolvesSvgDrawableResourceIntoDistinctHIcon") {
+        runWithDeadline {
+                val prevCodec = ImageLoader.activeNativeCodec
+                val appIconId = ResourceID(0x7f010001, ResourceType.DRAWABLE, "icon", "app/icon.svg")
+                val customIconId = ResourceID(0x7f010099, ResourceType.DRAWABLE, "tray_custom_svg", "app/drawable/tray_custom_svg.svg")
+                val prevAppDrawable = Resources.activeTable.getDrawable(appIconId)
+                val prevCustomDrawable = Resources.activeTable.getDrawable(customIconId)
 
-        var tray: WindowsSystemTrayNativeImpl? = null
-        var appHIcon: HICON? = null
-        var ownsAppHIcon = false
-        var customHIcon: HICON? = null
-        var ownsCustomHIcon = false
+                val appSvg = """
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+                      <rect x="4" y="4" width="40" height="40" fill="#009688"/>
+                      <circle cx="24" cy="24" r="12" fill="#FF7043"/>
+                    </svg>
+                """.trimIndent()
+                val customSvg = """
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+                      <circle cx="16" cy="16" r="13" fill="#7E57C2" stroke="#FFFFFF" stroke-width="2"/>
+                      <path d="M10 16 L15 21 L23 11" stroke="#FFFFFF" stroke-width="2.5"/>
+                    </svg>
+                """.trimIndent()
 
-        try {
-            Resources.activeTable.registerDrawable(
-                DrawableResource(
-                    resId = appIconId,
-                    format = "svg",
-                    svgSource = appSvg,
-                    viewBoxWidth = 48f,
-                    viewBoxHeight = 48f
-                )
-            )
-            Resources.activeTable.registerDrawable(
-                DrawableResource(
-                    resId = customIconId,
-                    format = "svg",
-                    svgSource = customSvg,
-                    viewBoxWidth = 32f,
-                    viewBoxHeight = 32f
-                )
-            )
+                var tray: WindowsSystemTrayNativeImpl? = null
+                var appHIcon: HICON? = null
+                var ownsAppHIcon = false
+                var customHIcon: HICON? = null
+                var ownsCustomHIcon = false
 
-            tray = WindowsSystemTrayNativeImpl()
-            val defaultSystemIcon = LoadIconW(null, IDI_APPLICATION)
+                try {
+                    Resources.activeTable.registerDrawable(
+                        DrawableResource(
+                            resId = appIconId,
+                            format = "svg",
+                            svgSource = appSvg,
+                            viewBoxWidth = 48f,
+                            viewBoxHeight = 48f
+                        )
+                    )
+                    Resources.activeTable.registerDrawable(
+                        DrawableResource(
+                            resId = customIconId,
+                            format = "svg",
+                            svgSource = customSvg,
+                            viewBoxWidth = 32f,
+                            viewBoxHeight = 32f
+                        )
+                    )
 
-            val resolvedApp = tray.resolveTrayHIconForTesting("res://app/icon")
-            appHIcon = resolvedApp.first
-            ownsAppHIcon = resolvedApp.second
-            assertValidColorBitmapHIcon(appHIcon, "res://app/icon")
-            assertNotEquals(defaultSystemIcon, appHIcon, "res://app/icon must not fall back to IDI_APPLICATION")
+                    tray = WindowsSystemTrayNativeImpl()
+                    val defaultSystemIcon = LoadIconW(null, IDI_APPLICATION)
 
-            val resolvedCustom = tray.resolveTrayHIconForTesting(customIconId.toResourceUri())
-            customHIcon = resolvedCustom.first
-            ownsCustomHIcon = resolvedCustom.second
-            assertTrue(ownsCustomHIcon, "Custom SVG drawable HICON must be owned by caller")
-            assertValidColorBitmapHIcon(customHIcon, customIconId.toResourceUri())
-            assertNotEquals(defaultSystemIcon, customHIcon, "Custom SVG tray icon must not fall back to IDI_APPLICATION")
-            assertNotEquals(appHIcon, customHIcon, "Distinct SVG resources must produce distinct HICON handles")
-        } finally {
-            if (ownsAppHIcon && appHIcon != null) {
-                DestroyIcon(appHIcon)
+                    val resolvedApp = tray.resolveTrayHIconForTesting("res://app/icon")
+                    appHIcon = resolvedApp.first
+                    ownsAppHIcon = resolvedApp.second
+                    assertValidColorBitmapHIcon(appHIcon, "res://app/icon")
+                    expect(appHIcon).not.toEqual(defaultSystemIcon)
+
+                    val resolvedCustom = tray.resolveTrayHIconForTesting(customIconId.toResourceUri())
+                    customHIcon = resolvedCustom.first
+                    ownsCustomHIcon = resolvedCustom.second
+                    expect(ownsCustomHIcon).toBe(true)
+                    assertValidColorBitmapHIcon(customHIcon, customIconId.toResourceUri())
+                    expect(customHIcon).not.toEqual(defaultSystemIcon)
+                    expect(customHIcon).not.toEqual(appHIcon)
+                } finally {
+                    if (ownsAppHIcon && appHIcon != null) {
+                        DestroyIcon(appHIcon)
+                    }
+                    if (ownsCustomHIcon && customHIcon != null) {
+                        DestroyIcon(customHIcon)
+                    }
+                    tray?.dispose()
+                    if (prevAppDrawable != null) {
+                        Resources.activeTable.registerDrawable(prevAppDrawable)
+                    }
+                    if (prevCustomDrawable != null) {
+                        Resources.activeTable.registerDrawable(prevCustomDrawable)
+                    }
+                    ImageLoader.activeNativeCodec = prevCodec
+                }
             }
-            if (ownsCustomHIcon && customHIcon != null) {
-                DestroyIcon(customHIcon)
-            }
-            tray?.dispose()
-            if (prevAppDrawable != null) {
-                Resources.activeTable.registerDrawable(prevAppDrawable)
-            }
-            if (prevCustomDrawable != null) {
-                Resources.activeTable.registerDrawable(prevCustomDrawable)
-            }
-            ImageLoader.activeNativeCodec = prevCodec
-        }
     }
 
-    @Test
-    fun headlessTrayLoopHandlesTaskbarCreatedMessage() = runWithDeadline {
-        val prevVisual = Win32NativeWindowHost.visualTestMode
-        Win32NativeWindowHost.visualTestMode = true
-        try {
-            val hwnd = WindowsHeadlessTrayLoop.ensureTrayMessageHwnd()
-            assertNotNull(hwnd, "ensureTrayMessageHwnd must create a valid hidden tray host HWND")
-            assertTrue(IsWindow(hwnd) != 0, "Headless tray HWND must be a live Win32 window")
-            assertTrue(WindowsHeadlessTrayLoop.isTrayMessageHwnd(hwnd))
 
-            val taskbarCreatedMsg = Win32NativeWindowHost.WM_TASKBARCREATED
-            assertTrue(taskbarCreatedMsg != 0u, "RegisterWindowMessageW(\"TaskbarCreated\") must return a valid message ID")
+    it("headlessTrayLoopHandlesTaskbarCreatedMessage") {
+        runWithDeadline {
+                val prevVisual = Win32NativeWindowHost.visualTestMode
+                Win32NativeWindowHost.visualTestMode = true
+                try {
+                    val hwnd = WindowsHeadlessTrayLoop.ensureTrayMessageHwnd()
+                    expect(hwnd).toBeNotNull(); if (hwnd == null) throw AssertionError("Expected hwnd to be non-null")
+                    expect(IsWindow(hwnd) != 0).toBe(true)
+                    expect(WindowsHeadlessTrayLoop.isTrayMessageHwnd(hwnd)).toBe(true)
 
-            val result = SendMessageW(hwnd, taskbarCreatedMsg, 0uL, 0L)
-            assertEquals(0L, result, "win32HeadlessTrayWndProc must handle WM_TASKBARCREATED and return 0")
-            assertFalse(WindowsSystemTrayNativeImpl.handleRetryTimer(hwnd, 1), "Non-retry timer IDs must not be consumed")
-        } finally {
-            WindowsHeadlessTrayLoop.destroyTrayMessageHwnd()
-            memScoped {
-                val msg = alloc<MSG>()
-                PeekMessageW(msg.ptr, null, WM_QUIT.toUInt(), WM_QUIT.toUInt(), PM_REMOVE.toUInt())
+                    val taskbarCreatedMsg = Win32NativeWindowHost.WM_TASKBARCREATED
+                    expect(taskbarCreatedMsg != 0u).toBe(true)
+
+                    val result = SendMessageW(hwnd, taskbarCreatedMsg, 0uL, 0L)
+                    expect(result).toEqual(0L)
+                    expect(WindowsSystemTrayNativeImpl.handleRetryTimer(hwnd, 1)).toBe(false)
+                } finally {
+                    WindowsHeadlessTrayLoop.destroyTrayMessageHwnd()
+                    memScoped {
+                        val msg = alloc<MSG>()
+                        PeekMessageW(msg.ptr, null, WM_QUIT.toUInt(), WM_QUIT.toUInt(), PM_REMOVE.toUInt())
+                    }
+                    Win32NativeWindowHost.visualTestMode = prevVisual
+                }
             }
-            Win32NativeWindowHost.visualTestMode = prevVisual
-        }
     }
 }

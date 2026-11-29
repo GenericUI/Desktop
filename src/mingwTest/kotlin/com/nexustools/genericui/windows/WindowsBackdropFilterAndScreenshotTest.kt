@@ -11,31 +11,30 @@ import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssShadow
 import com.nexustools.genericui.windows.impl.WindowsContainerNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsStyledContainerNativeImpl
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WindowsBackdropFilterAndScreenshotTest {
-
-    private fun buildQuadrantTestPixels(w: Int, h: Int): IntArray {
-        val pixels = IntArray(w * h)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                pixels[y * w + x] = when {
-                    x < w / 2 && y < h / 2 -> 0xFFDD3322.toInt()
-                    x >= w / 2 && y < h / 2 -> 0xFF22AA44.toInt()
-                    x < w / 2 && y >= h / 2 -> 0xFF2266DD.toInt()
-                    else -> 0xFFF0D040.toInt()
-                }
+private fun buildQuadrantTestPixels(w: Int, h: Int): IntArray {
+    val pixels = IntArray(w * h)
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            pixels[y * w + x] = when {
+                x < w / 2 && y < h / 2 -> 0xFFDD3322.toInt()
+                x >= w / 2 && y < h / 2 -> 0xFF22AA44.toInt()
+                x < w / 2 && y >= h / 2 -> 0xFF2266DD.toInt()
+                else -> 0xFFF0D040.toInt()
             }
         }
-        return pixels
     }
+    return pixels
+}
 
-    @Test
-    fun allTenCssFilterOperationsProduceDistinctValidArgbOutput() {
+@JestSuite
+val windowsBackdropFilterAndScreenshotSuite: JestSuiteNode = jestSuite("WindowsBackdropFilterAndScreenshotTest") {
+
+    it("allTenCssFilterOperationsProduceDistinctValidArgbOutput") {
+
         val w = 64
         val h = 64
         val baseline = buildQuadrantTestPixels(w, h)
@@ -45,7 +44,7 @@ class WindowsBackdropFilterAndScreenshotTest {
             "brightness" to CssFilter(brightness = 1.6f),
             "contrast" to CssFilter(contrast = 1.8f),
             "grayscale" to CssFilter(grayscale = 1f),
-            "hueRotate" to CssFilter(hueRotateDeg = 90f),
+            "hueRotate" to CssFilter(hueRotate = CssLength.deg(90f)),
             "invert" to CssFilter(invert = 1f),
             "opacity" to CssFilter(opacity = 0.5f),
             "saturate" to CssFilter(saturate = 2.2f),
@@ -77,13 +76,15 @@ class WindowsBackdropFilterAndScreenshotTest {
             val centerBefore = baseline[32 * w + 32]
             val sampleIdx = if (name == "blur" || name == "dropShadow") (8 * w + 32) else (16 * w + 16)
             val changed = (0 until w * h).any { copy[it] != baseline[it] }
-            assertTrue(changed, "Filter '$name' should transform at least some region pixels ($centerBefore vs ${copy[sampleIdx]})")
-            assertEquals(baseline[0], copy[0], "Pixels outside padded filter region for '$name' should remain intact")
+            expect(changed).toBe(true)
+            expect(copy[0]).toEqual(baseline[0])
         }
+
     }
 
-    @Test
-    fun printWindowCapturesStyledRetainedChildHwndsWithBackdropFilter() {
+
+    it("printWindowCapturesStyledRetainedChildHwndsWithBackdropFilter") {
+
         val prevVisual = Win32NativeWindowHost.visualTestMode
         Win32NativeWindowHost.visualTestMode = true
         val win = WindowsWindowNativeImpl()
@@ -113,10 +114,10 @@ class WindowsBackdropFilterAndScreenshotTest {
             frostedHud.setBounds(Rect(48, 48, 224, 144))
 
             val capture = Win32NativeWindowHost.captureWindowScreenshot(win, 320, 240)
-            assertNotNull(capture)
-            assertEquals(320, capture.width)
-            assertEquals(240, capture.height)
-            assertEquals(320 * 240 * 4, capture.bytes.size)
+            expect(capture).toBeNotNull(); if (capture == null) throw AssertionError("Expected capture to be non-null")
+            expect(capture.width).toEqual(320)
+            expect(capture.height).toEqual(240)
+            expect(capture.bytes.size).toEqual(320 * 240 * 4)
 
             val uniqueRgba = HashSet<Int>()
             for (i in 0 until capture.bytes.size step 4) {
@@ -127,10 +128,11 @@ class WindowsBackdropFilterAndScreenshotTest {
                 uniqueRgba.add(packed)
                 if (uniqueRgba.size >= 8) break
             }
-            assertNotEquals(1, uniqueRgba.size, "PrintWindow screenshot of styled HWND hierarchy must not be blank uniform")
+            expect(uniqueRgba.size).not.toEqual(1)
         } finally {
             Win32NativeWindowHost.closeAllVisualWindows()
             Win32NativeWindowHost.visualTestMode = prevVisual
         }
+
     }
 }

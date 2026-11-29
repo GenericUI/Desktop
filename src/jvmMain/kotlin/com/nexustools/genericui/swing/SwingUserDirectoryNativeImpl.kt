@@ -1,10 +1,5 @@
 package com.nexustools.genericui.swing
 
-import com.nexustools.genericui.core.GenericUI
-import com.nexustools.genericui.io.ByteBuffer
-import com.nexustools.genericui.io.FileSystem
-import com.nexustools.genericui.nativeimpl.io.FileReadableNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileWritableNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
 import java.io.File
 
@@ -34,55 +29,6 @@ class SwingUserDirectoryNativeImpl(
     override var isDisposed: Boolean = false
         private set
 
-    override suspend fun readAsync(fileName: String): ByteBuffer? {
-        if (GenericUI.activeFactory is SwingNativeFactory) {
-            return FileSystem.read(resolveFilePath(fileName))
-        }
-        return readBytes(fileName)?.let { ByteBuffer.wrap(it) }
-    }
-
-    override suspend fun writeAsync(
-        fileName: String,
-        buffer: ByteBuffer,
-        append: Boolean
-    ): Boolean {
-        ensureDirectoryExists()
-        if (GenericUI.activeFactory is SwingNativeFactory) {
-            return FileSystem.write(resolveFilePath(fileName), buffer, append)
-        }
-        val file = File(directory, sanitizeName(fileName))
-        return runCatching {
-            if (append && file.exists()) {
-                file.appendBytes(buffer.toByteArray())
-            } else {
-                file.writeBytes(buffer.toByteArray())
-            }
-            true
-        }.getOrDefault(false)
-    }
-
-    override suspend fun openReadableAsync(fileName: String): FileReadableNativeImpl? {
-        if (GenericUI.activeFactory is SwingNativeFactory) {
-            return FileSystem.openReadable(resolveFilePath(fileName)) as? FileReadableNativeImpl
-        }
-        val file = File(directory, sanitizeName(fileName))
-        if (!file.isFile || !file.exists()) return null
-        return SwingFileReadableNativeImpl(file)
-    }
-
-    override suspend fun openWritableAsync(
-        fileName: String,
-        append: Boolean
-    ): FileWritableNativeImpl {
-        ensureDirectoryExists()
-        if (GenericUI.activeFactory is SwingNativeFactory) {
-            val stream = FileSystem.openWritable(resolveFilePath(fileName), append) as? FileWritableNativeImpl
-            if (stream != null) return stream
-        }
-        val file = File(directory, sanitizeName(fileName))
-        return SwingFileWritableNativeImpl(file, append = append)
-    }
-
     override fun ensureDirectoryExists(): Boolean {
         if (isDisposed) return false
         return directory.exists() || directory.mkdirs()
@@ -93,18 +39,24 @@ class SwingUserDirectoryNativeImpl(
 
     override fun writeBytes(fileName: String, bytes: ByteArray): Boolean {
         if (isDisposed) return false
-        return runCatching {
+        return try {
             ensureDirectoryExists()
             File(directory, sanitizeName(fileName)).writeBytes(bytes)
             true
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun readBytes(fileName: String): ByteArray? {
         if (isDisposed) return null
         val file = File(directory, sanitizeName(fileName))
         if (!file.isFile || !file.exists()) return null
-        return runCatching { file.readBytes() }.getOrNull()
+        return try {
+            file.readBytes()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun exists(fileName: String): Boolean {

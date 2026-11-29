@@ -3190,7 +3190,7 @@ object Win32NativeWindowHost {
             WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK,
             WM_RBUTTONDOWN, WM_RBUTTONUP,
             WM_MBUTTONDOWN, WM_MBUTTONUP,
-            WM_MOUSEWHEEL -> {
+            WM_MOUSEWHEEL, Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG -> {
                 if (msgInt == WM_MOUSEMOVE || msgInt == WM_LBUTTONDOWN) {
                     Win32LayeredStageHostHwnd.setHudAutoHiddenOnAllStages(false)
                     SetTimer(hwnd, HUD_AUTOHIDE_TIMER_ID, HUD_AUTOHIDE_DELAY_MS, null)
@@ -3507,12 +3507,12 @@ object Win32NativeWindowHost {
     ): Boolean {
         val w = impl.nativeWidget
         if (isTitleBarStripTokens(w) || w.attributes["expandInTitleBar"] == true) return true
-        val cs = comp.getStyle()
+        val cs = comp.style
         if (cs.width?.let { it.unit == CssUnit.PERCENT && it.value >= 99f } == true) return true
         val eff = impl.resolveEffectiveStyle()
-        val effWidth = eff?.width?.let { CssLength.parse(it) }
+        val effWidth = eff?.width
         if (effWidth != null && effWidth.unit == CssUnit.PERCENT && effWidth.value >= 99f) return true
-        val fg = cs.getFlexGrow() ?: eff?.flexGrow ?: 0f
+        val fg = cs.flexGrow ?: eff?.flexGrow ?: 0f
         return fg > 0f
     }
 
@@ -3534,7 +3534,7 @@ object Win32NativeWindowHost {
         val effStyle = impl.resolveEffectiveStyle()
         val attrHeight = impl.nativeWidget.attributes["styleHeight"] as? CssLength
         val explicitH = attrHeight?.resolvePx(titleBarH.toFloat())
-            ?: effStyle?.height?.let { CssLength.parse(it)?.resolvePx(titleBarH.toFloat()) }
+            ?: effStyle?.height?.resolvePx(titleBarH.toFloat())
         val pref = impl.measureIntrinsicSize(availW.toFloat(), titleBarH.toFloat())
         val minStripH = kotlin.math.min(28, titleBarH)
         val desiredH = when {
@@ -4078,7 +4078,7 @@ object Win32NativeWindowHost {
     }
 
     private fun resolveLocalHIconFromPath(diskPath: String, targetW: Int, targetH: Int): HICON? {
-        val normalizedPath = WindowsIoHelper.normalizeWin32Path(diskPath)
+        val normalizedPath = diskPath.replace('/', '\\')
         if (diskPath.endsWith(".ico", ignoreCase = true)) {
             val hIcon: HICON? = memScoped {
                 LoadImageW(

@@ -7,6 +7,7 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.nativeimpl.system.DefaultAnimationNativeImpl
 import com.nexustools.genericui.style.transition.CssTimingFunction
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.*
 import platform.posix.GUID
 import platform.windows.*
@@ -47,8 +48,8 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
         val preferredRateHz: Double?
     )
 
-    private val stateLock = WindowsSpinLock()
-    private val comLock = WindowsSpinLock()
+    private val stateLock = KNodePlatformLock()
+    private val comLock = KNodePlatformLock()
 
     private var hasDefaultVBlankWork: Boolean = false
     private var hostSurfaceDemandActive: Boolean = false
@@ -164,7 +165,7 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
     private fun ensureWorkerStartedAndWake() {
         var eventToSignal: HANDLE? = null
         stateLock.withLock {
-            if (isDisposed || !workerShouldRun) return
+            if (isDisposed || !workerShouldRun) return@withLock
             if (wakeEventHandle == null) {
                 wakeEventHandle = CreateEventW(null, 0, 0, null)
             }
@@ -514,9 +515,13 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
 
     private fun stepUiAnimationEntriesAtMs(nowMs: Double): Int {
         val snapshot = stateLock.withLock {
-            if (uiAnimationEntries.isEmpty()) return 0
-            uiAnimationEntries.values.toList()
+            if (uiAnimationEntries.isEmpty()) {
+                emptyList()
+            } else {
+                uiAnimationEntries.values.toList()
+            }
         }
+        if (snapshot.isEmpty()) return 0
         val mgr = comLock.withLock { uiAnimManagerPtr } ?: return 0
         val completed = ArrayList<UiAnimationEntry>()
         var updatedCount = 0

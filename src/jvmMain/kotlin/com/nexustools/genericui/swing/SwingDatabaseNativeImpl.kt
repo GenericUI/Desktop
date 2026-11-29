@@ -35,7 +35,10 @@ class SwingDatabaseNativeImpl(
     private var connection: Connection? = null
 
     init {
-        runCatching { Class.forName("org.sqlite.JDBC") }
+        try {
+            Class.forName("org.sqlite.JDBC")
+        } catch (_: Throwable) {
+        }
     }
 
     override suspend fun defineTable(schema: DatabaseTableSchema): Boolean {
@@ -185,14 +188,26 @@ class SwingDatabaseNativeImpl(
             val conn = connection
             connection = null
             if (conn != null) {
-                runCatching { conn.close() }
+                try {
+                    conn.close()
+                } catch (_: Throwable) {
+                }
             }
         }
     }
 
     private fun getOrOpenConnection(): Connection? {
         val existing = connection
-        if (existing != null && runCatching { !existing.isClosed }.getOrDefault(false)) {
+        val existingOpen = if (existing != null) {
+            try {
+                !existing.isClosed
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+        if (existingOpen) {
             return existing
         }
         return try {
@@ -243,8 +258,9 @@ class SwingDatabaseNativeImpl(
             if (!exists) {
                 val colIdent = DatabaseQuerySqlTranslator.quoteIdentifier(colName)
                 val alterSql = "ALTER TABLE $tableIdent ADD COLUMN $colIdent ${colType.sqlAffinity}"
-                runCatching {
+                try {
                     conn.prepareStatement(alterSql).use { it.executeUpdate() }
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -271,7 +287,7 @@ class SwingDatabaseNativeImpl(
             DatabaseQuerySqlTranslator.sanitizeIdentifier(it.name)
         } ?: emptyMap()
         val tableIdent = DatabaseQuerySqlTranslator.quoteIdentifier(normTable)
-        runCatching {
+        try {
             conn.prepareStatement("PRAGMA table_info($tableIdent)").use { stmt ->
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {
@@ -282,6 +298,7 @@ class SwingDatabaseNativeImpl(
                     }
                 }
             }
+        } catch (_: Throwable) {
         }
         return result
     }

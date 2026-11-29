@@ -351,7 +351,7 @@ open class KdeCustomTitleBarWidget(
             hoveredButton = hoveredButton,
             pressedButton = pressedButton,
             buttonStates = activeStates,
-            opacity = windowImpl.getOpacity()
+            opacity = windowImpl.getOpacityInternal()
         )
     }
 

@@ -3,12 +3,12 @@
 package com.nexustools.genericui.linux
 
 import com.nexustools.genericui.component.system.PreferenceChangeListener
-import com.nexustools.genericui.component.system.PreferenceElement
 import com.nexustools.genericui.desktop.system.DesktopConfigDirectoryHelper
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
-import com.nexustools.genericui.util.BinaryJson
 import com.nexustools.genericui.util.ConfigDirectory
+import com.nexustools.knode.codecs.BinaryJson
+import com.nexustools.knode.codecs.BinaryValue
 
 open class LinuxXdgPreferenceStoreImpl(
     override val appName: String = "GenericUI",
@@ -47,7 +47,7 @@ open class LinuxXdgPreferenceStoreImpl(
         configDir.resolveKeyPath(key, ".bson.old")
 
     private fun isValidBsonBytes(bytes: ByteArray): Boolean =
-        BinaryJson.decodeElementOrNull(bytes) != null
+        BinaryJson.decodeValueOrNull(bytes) != null
 
     private fun readKeyFileBytes(fileName: String): ByteArray? =
         if (useDirectPosixFiles) {
@@ -162,14 +162,14 @@ open class LinuxXdgPreferenceStoreImpl(
         return out
     }
 
-    override fun writeElement(key: String, element: PreferenceElement) {
+    override fun writeValue(key: String, value: BinaryValue) {
         if (isDisposed) return
-        if (element.isNull) {
+        if (value.isNull) {
             remove(key)
             return
         }
         configDir.ensureExists()
-        val encoded = BinaryJson.encodeElement(element)
+        val encoded = BinaryJson.encodeValue(value)
         lock.withLock {
             if (isDisposed) return
             val written = writeKeyBytesWithBackup(key, encoded)
@@ -180,10 +180,10 @@ open class LinuxXdgPreferenceStoreImpl(
                 dirtyKeys.add(key)
             }
         }
-        notifyListeners(key, element.toPlainValue())
+        notifyListeners(key, value.toPlainValue())
     }
 
-    override fun readElement(key: String): PreferenceElement? {
+    override fun readValue(key: String): BinaryValue? {
         return lock.withLock {
             if (isDisposed) return@withLock null
             val primaryName = configDir.fileNameForKey(key, ".bson")
@@ -197,14 +197,14 @@ open class LinuxXdgPreferenceStoreImpl(
                     memoryCache.remove(key)
                     return@withLock null
                 }
-                val decoded = BinaryJson.decodeElementOrNull(recoveredBytes) ?: return@withLock null
+                val decoded = BinaryJson.decodeValueOrNull(recoveredBytes) ?: return@withLock null
                 memoryCache[key] = recoveredBytes
                 return@withLock decoded
             }
 
             if (key in dirtyKeys) {
                 val cached = memoryCache[key] ?: return@withLock null
-                return@withLock BinaryJson.decodeElementOrNull(cached)
+                return@withLock BinaryJson.decodeValueOrNull(cached)
             }
             memoryCache.remove(key)
             null

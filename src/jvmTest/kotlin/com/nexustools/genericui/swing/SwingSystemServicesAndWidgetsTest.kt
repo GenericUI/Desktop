@@ -36,26 +36,31 @@ import javax.swing.JPasswordField
 import javax.swing.JSplitPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingSystemServicesAndWidgetsTest {
+@JestSuite
+val swingSystemServicesAndWidgetsSuite: JestSuiteNode = jestSuite("SwingSystemServicesAndWidgetsTest") {
 
-    @Test
-    fun standardDialogsUseTestRespondersAndFailFastInHeadlessMode() {
+    it("standardDialogsUseTestRespondersAndFailFastInHeadlessMode") {
+
         val dialogs = SwingStandardDialogsImpl()
         if (GraphicsEnvironment.isHeadless()) {
-            assertFailsWith<IllegalStateException> {
+            var caughtFailure1: Throwable? = null
+            try {
                 dialogs.showAlert(null, "Warn", "Headless check", BootstrapType.WARNING, "OK") {}
+            } catch (t: Throwable) {
+                caughtFailure1 = t
             }
-            assertFailsWith<IllegalStateException> {
+            expect(caughtFailure1 is IllegalStateException).toBe(true)
+            var caughtFailure2: Throwable? = null
+            try {
                 dialogs.showConfirm(null, "Confirm", "Proceed?", "Yes", "No", BootstrapType.PRIMARY) {}
+            } catch (t: Throwable) {
+                caughtFailure2 = t
             }
+            expect(caughtFailure2 is IllegalStateException).toBe(true)
         }
 
         var alertCalled = false
@@ -76,30 +81,66 @@ class SwingSystemServicesAndWidgetsTest {
         dialogs.showChoice(null, "C", "Pick", listOf("A", "B", "C"), 0) { choiceResult = it }
         dialogs.showColorChooser(null, "Color", RgbaColor(0, 0, 0, 255)) { colorResult = it }
 
-        assertTrue(alertCalled)
-        assertEquals(false, confirmResult)
-        assertEquals("typed-value", promptResult)
-        assertEquals(2, choiceResult)
-        assertEquals(RgbaColor(12, 34, 56, 200), colorResult)
+        expect(alertCalled).toBe(true)
+        expect(confirmResult).toEqual(false)
+        expect(promptResult).toEqual("typed-value")
+        expect(choiceResult).toEqual(2)
+        expect(colorResult).toEqual(RgbaColor(12, 34, 56, 200))
         dialogs.dispose()
+
     }
 
-    @Test
-    fun systemTrayAndNotificationsValidateSupportBuildAwtMenuAndBadge() {
+
+    it("systemTrayAndNotificationsValidateSupportBuildAwtMenuAndBadge") {
+
         val tray = SwingSystemTrayImpl()
         val notifications = SwingNotificationManagerImpl()
         notifications.registerChannel(NotificationChannel(id = "alerts", name = "Alerts", highImportance = true))
 
-        assertEquals(SwingSystemTrayImpl.checkSystemTraySupported(), tray.isSupported)
+        expect(tray.isSupported).toEqual(SwingSystemTrayImpl.checkSystemTraySupported())
         if (!tray.isSupported) {
-            assertFailsWith<UnsupportedOperationException> { tray.setIcon("icon.png") }
-            assertFailsWith<UnsupportedOperationException> { tray.setTooltip("GenericUI") }
-            assertFailsWith<UnsupportedOperationException> { tray.setBadgeText("3") }
-            assertFailsWith<UnsupportedOperationException> { tray.setContextMenu(SwingContextMenuImpl()) }
-            assertFailsWith<UnsupportedOperationException> { tray.setOnTrayIconClicked {} }
-            assertFailsWith<UnsupportedOperationException> {
-                notifications.showNotification(Notification(id = "n1", channelId = "alerts", title = "Alert", body = "Hi"))
+            var caughtFailure3: Throwable? = null
+            try {
+                tray.setIcon("icon.png")
+            } catch (t: Throwable) {
+                caughtFailure3 = t
             }
+            expect(caughtFailure3 is UnsupportedOperationException).toBe(true)
+            var caughtFailure4: Throwable? = null
+            try {
+                tray.setTooltip("GenericUI")
+            } catch (t: Throwable) {
+                caughtFailure4 = t
+            }
+            expect(caughtFailure4 is UnsupportedOperationException).toBe(true)
+            var caughtFailure5: Throwable? = null
+            try {
+                tray.setBadgeText("3")
+            } catch (t: Throwable) {
+                caughtFailure5 = t
+            }
+            expect(caughtFailure5 is UnsupportedOperationException).toBe(true)
+            var caughtFailure6: Throwable? = null
+            try {
+                tray.setContextMenu(SwingContextMenuImpl())
+            } catch (t: Throwable) {
+                caughtFailure6 = t
+            }
+            expect(caughtFailure6 is UnsupportedOperationException).toBe(true)
+            var caughtFailure7: Throwable? = null
+            try {
+                tray.setOnTrayIconClicked {}
+            } catch (t: Throwable) {
+                caughtFailure7 = t
+            }
+            expect(caughtFailure7 is UnsupportedOperationException).toBe(true)
+            var caughtFailure8: Throwable? = null
+            try {
+                notifications.showNotification(Notification(id = "n1", channelId = "alerts", title = "Alert", body = "Hi"))
+            } catch (t: Throwable) {
+                caughtFailure8 = t
+            }
+            expect(caughtFailure8 is UnsupportedOperationException).toBe(true)
         }
 
         val ctxMenu = SwingContextMenuImpl()
@@ -120,35 +161,37 @@ class SwingSystemServicesAndWidgetsTest {
         ctxMenu.addChildNative(toggleItem, -1)
         ctxMenu.addChildNative(subMenu, -1)
 
-        val awtMenu = assertNotNull(SwingSystemTrayImpl.buildAwtPopupMenu(ctxMenu))
-        assertEquals(4, awtMenu.itemCount)
-        assertEquals("Open", awtMenu.getItem(0).label)
-        assertTrue(awtMenu.getItem(2) is CheckboxMenuItem)
-        assertTrue((awtMenu.getItem(2) as CheckboxMenuItem).state)
-        assertTrue(awtMenu.getItem(3) is Menu)
-        assertEquals(1, (awtMenu.getItem(3) as Menu).itemCount)
+        val awtMenu = (SwingSystemTrayImpl.buildAwtPopupMenu(ctxMenu)).also { expect(it).toBeNotNull() }!!
+        expect(awtMenu.itemCount).toEqual(4)
+        expect(awtMenu.getItem(0).label).toEqual("Open")
+        expect(awtMenu.getItem(2) is CheckboxMenuItem).toBe(true)
+        expect((awtMenu.getItem(2) as CheckboxMenuItem).state).toBe(true)
+        expect(awtMenu.getItem(3) is Menu).toBe(true)
+        expect((awtMenu.getItem(3) as Menu).itemCount).toEqual(1)
 
         awtMenu.getItem(0).actionListeners.forEach {
             it.actionPerformed(java.awt.event.ActionEvent(awtMenu.getItem(0), 0, "Open"))
         }
-        assertEquals(1, openClicked)
+        expect(openClicked).toEqual(1)
 
         val baseImg = SwingSystemTrayImpl.createDefaultTrayImage()
         val badged = SwingSystemTrayImpl.renderImageWithBadge(baseImg, "9") as BufferedImage
         val bottomRightPixel = badged.getRGB(badged.width - 2, badged.height - 2)
-        assertTrue(((bottomRightPixel ushr 24) and 0xFF) > 0)
+        expect(((bottomRightPixel ushr 24) and 0xFF) > 0).toBe(true)
 
         notifications.dispose()
         tray.dispose()
+
     }
 
-    @Test
-    fun networkMonitorPollsBackgroundAndPermissionManagerChecksRealState() {
+
+    it("networkMonitorPollsBackgroundAndPermissionManagerChecksRealState") {
+
         val onlineState = AtomicBoolean(true)
         val transitions = mutableListOf<Boolean>()
         val changedLatch = CountDownLatch(2)
         val monitor = SwingNetworkMonitorImpl(pollIntervalMs = 20L) { onlineState.get() }
-        assertTrue(monitor.isOnline())
+        expect(monitor.isOnline()).toBe(true)
         monitor.setOnConnectivityChanged { online ->
             transitions.add(online)
             changedLatch.countDown()
@@ -156,8 +199,8 @@ class SwingSystemServicesAndWidgetsTest {
         onlineState.set(false)
         Thread.sleep(60L)
         onlineState.set(true)
-        assertTrue(changedLatch.await(2, TimeUnit.SECONDS))
-        assertEquals(listOf(false, true), transitions)
+        expect(changedLatch.await(2, TimeUnit.SECONDS)).toBe(true)
+        expect(transitions).toEqual(listOf(false, true))
         monitor.dispose()
 
         val perms = SwingPermissionManagerImpl()
@@ -166,65 +209,69 @@ class SwingSystemServicesAndWidgetsTest {
         } else {
             PermissionStatus.NOT_APPLICABLE
         }
-        assertEquals(expectedTrayPerm, perms.checkPermission(PermissionType.NOTIFICATIONS))
-        assertEquals(expectedTrayPerm, perms.checkPermission(PermissionType.SYSTEM_TRAY))
-        assertEquals(PermissionStatus.GRANTED, perms.checkPermission(PermissionType.READ_MEDIA_STORAGE))
+        expect(perms.checkPermission(PermissionType.NOTIFICATIONS)).toEqual(expectedTrayPerm)
+        expect(perms.checkPermission(PermissionType.SYSTEM_TRAY)).toEqual(expectedTrayPerm)
+        expect(perms.checkPermission(PermissionType.READ_MEDIA_STORAGE)).toEqual(PermissionStatus.GRANTED)
 
         var requestedResult: PermissionStatus? = null
         perms.runtimePermissionHandler = { _, reply -> reply(PermissionStatus.DENIED) }
-        assertEquals(PermissionStatus.PROMPT_REQUIRED, perms.checkPermission(PermissionType.CAMERA))
+        expect(perms.checkPermission(PermissionType.CAMERA)).toEqual(PermissionStatus.PROMPT_REQUIRED)
         perms.requestPermission(PermissionType.CAMERA) { requestedResult = it }
-        assertEquals(PermissionStatus.DENIED, requestedResult)
-        assertEquals(PermissionStatus.DENIED, perms.checkPermission(PermissionType.CAMERA))
+        expect(requestedResult).toEqual(PermissionStatus.DENIED)
+        expect(perms.checkPermission(PermissionType.CAMERA)).toEqual(PermissionStatus.DENIED)
         perms.dispose()
+
     }
 
-    @Test
-    fun rangeSliderAndTextInputWireRealSwingListenersAndModes() {
+
+    it("rangeSliderAndTextInputWireRealSwingListenersAndModes") {
+
         val sliderImpl = SwingRangeSliderImpl()
         val sliderEvents = mutableListOf<Double>()
         sliderImpl.setRange(10.0, 50.0, 2.0)
-        assertEquals(10, sliderImpl.nativeWidget.minimum)
-        assertEquals(50, sliderImpl.nativeWidget.maximum)
+        expect(sliderImpl.nativeWidget.minimum).toEqual(10)
+        expect(sliderImpl.nativeWidget.maximum).toEqual(50)
         sliderImpl.setOnValueChanged { sliderEvents.add(it) }
         sliderImpl.nativeWidget.value = 26
-        assertEquals(26.0, sliderImpl.getValue(), 0.001)
-        assertEquals(listOf(26.0), sliderEvents)
+        expect(kotlin.math.abs((sliderImpl.getValue()) - (26.0)) <= (0.001)).toBe(true)
+        expect(sliderEvents).toEqual(listOf(26.0))
 
         sliderImpl.setRange(0.0, 1.0, 0.05)
         sliderImpl.setValue(0.5)
-        assertEquals(0.5, sliderImpl.getValue(), 0.01)
+        expect(kotlin.math.abs((sliderImpl.getValue()) - (0.5)) <= (0.01)).toBe(true)
 
         val textImpl = SwingTextInputImpl()
         val textEvents = mutableListOf<String>()
         textImpl.setOnValueChanged { textEvents.add(it) }
         textImpl.setLabel("Username")
         textImpl.setPlaceholder("Enter handle")
-        assertEquals("Username", textImpl.getLabel())
-        assertEquals("Enter handle", textImpl.getPlaceholder())
+        expect(textImpl.getLabel()).toEqual("Username")
+        expect(textImpl.getPlaceholder()).toEqual("Enter handle")
 
-        assertTrue(textImpl.activeEditor is JTextField)
+        expect(textImpl.activeEditor is JTextField).toBe(true)
         textImpl.activeEditor.document.insertString(0, "alice", null)
-        assertEquals("alice", textImpl.getValue())
-        assertEquals(listOf("alice"), textEvents)
+        expect(textImpl.getValue()).toEqual("alice")
+        expect(textEvents).toEqual(listOf("alice"))
 
         textImpl.setPasswordMode(true)
-        assertTrue(textImpl.activeEditor is JPasswordField)
-        assertEquals("alice", textImpl.getValue())
+        expect(textImpl.activeEditor is JPasswordField).toBe(true)
+        expect(textImpl.getValue()).toEqual("alice")
 
         textImpl.setMultiline(true)
-        assertTrue(textImpl.activeEditor is JTextArea)
-        assertEquals("alice", textImpl.getValue())
+        expect(textImpl.activeEditor is JTextArea).toBe(true)
+        expect(textImpl.getValue()).toEqual("alice")
         textImpl.activeEditor.document.insertString(5, "\nbob", null)
-        assertEquals("alice\nbob", textImpl.getValue())
-        assertTrue(textEvents.last() == "alice\nbob")
+        expect(textImpl.getValue()).toEqual("alice\nbob")
+        expect(textEvents.last() == "alice\nbob").toBe(true)
         textImpl.setFocusedState(true)
-        assertTrue(textImpl.isFocusedState())
+        expect(textImpl.isFocusedState()).toBe(true)
         textImpl.setFocusedState(false)
+
     }
 
-    @Test
-    fun treeViewNavbarBottomNavToolPaletteDockingAndTabsWorkEndToEnd() {
+
+    it("treeViewNavbarBottomNavToolPaletteDockingAndTabsWorkEndToEnd") {
+
         val childNode = TreeNode<String>(id = "child-1", label = "Child One")
         val rootNode = TreeNode<String>(
             id = "root-1",
@@ -243,7 +290,7 @@ class SwingSystemServicesAndWidgetsTest {
         treeImpl.tree.setBounds(0, 0, 320, 200)
         treeImpl.tree.doLayout()
 
-        val rowBounds = assertNotNull(treeImpl.tree.getRowBounds(1))
+        val rowBounds = (treeImpl.tree.getRowBounds(1)).also { expect(it).toBeNotNull() }!!
         val clickX = rowBounds.x + 12
         val clickY = rowBounds.y + rowBounds.height / 2
         val singleClick = MouseEvent(treeImpl.tree, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0, clickX, clickY, 1, false, MouseEvent.BUTTON1)
@@ -254,9 +301,9 @@ class SwingSystemServicesAndWidgetsTest {
             it.mouseClicked(doubleClick)
             it.mousePressed(popupClick)
         }
-        assertEquals("child-1", selectedNodeId)
-        assertEquals("child-1", doubleClickedNodeId)
-        assertEquals("child-1", contextNodeId)
+        expect(selectedNodeId).toEqual("child-1")
+        expect(doubleClickedNodeId).toEqual("child-1")
+        expect(contextNodeId).toEqual("child-1")
         treeImpl.updateViewportMetrics(
             scrollOffsetPx = 0f,
             viewportHeightPx = 200f,
@@ -266,23 +313,23 @@ class SwingSystemServicesAndWidgetsTest {
             trailingSpacerPx = 0f,
             totalContentExtentPx = 56f
         )
-        assertEquals(56f, treeImpl.nativeWidget.getClientProperty("totalContentExtentPx"))
+        expect(treeImpl.nativeWidget.getClientProperty("totalContentExtentPx")).toEqual(56f)
 
         val navbar = SwingNavbarImpl()
         navbar.setBrandTitle("Studio")
         navbar.setShowBrand(true)
-        assertTrue(navbar.isBrandVisible())
+        expect(navbar.isBrandVisible()).toBe(true)
         val navBtn = SwingButtonImpl().apply { setText("File") }
         navbar.addChildNative(navBtn, -1)
-        assertEquals(2, navbar.nativeWidget.componentCount)
+        expect(navbar.nativeWidget.componentCount).toEqual(2)
 
         val bottomNav = SwingBottomNavigationBarImpl()
         var pickedNavId: String? = null
         bottomNav.setOnItemSelected { pickedNavId = it }
         bottomNav.setItems(listOf(Triple("home", "Home", null), Triple("settings", "Settings", null)))
-        assertEquals("home", bottomNav.getSelectedItemId())
-        assertNotNull(bottomNav.buttonForItem("settings")).doClick()
-        assertEquals("settings", pickedNavId)
+        expect(bottomNav.getSelectedItemId()).toEqual("home")
+        bottomNav.buttonForItem("settings").also { expect(it).toBeNotNull() }!!.doClick()
+        expect(pickedNavId).toEqual("settings")
 
         val palette = SwingToolPaletteImpl()
         var selectedTool: String? = null
@@ -299,35 +346,35 @@ class SwingSystemServicesAndWidgetsTest {
         palette.setBackgroundColor(RgbaColor(200, 210, 220, 255))
         palette.setOnToolSelected { selectedTool = it }
         palette.setOnColorsSwapped { fg, bg -> swappedPair = fg to bg }
-        assertNotNull(palette.toolButtonForId("pen")).doClick()
-        assertEquals("pen", selectedTool)
+        palette.toolButtonForId("pen").also { expect(it).toBeNotNull() }!!.doClick()
+        expect(selectedTool).toEqual("pen")
         palette.swapColorsButton.doClick()
-        assertEquals(RgbaColor(200, 210, 220, 255) to RgbaColor(20, 40, 60, 255), swappedPair)
+        expect(swappedPair).toEqual(RgbaColor(200, 210, 220, 255) to RgbaColor(20, 40, 60, 255))
 
         val workspace = SwingDockWorkspaceImpl()
         val leftArea = SwingDockAreaImpl().apply { setPosition(DockPosition.LEFT) }
-        assertEquals(DockPosition.LEFT, leftArea.getDockPosition())
+        expect(leftArea.getDockPosition()).toEqual(DockPosition.LEFT)
         val dockGroup = SwingDockGroupImpl()
         val dockPanel = SwingDockPanelImpl()
         var actionClicks = 0
         dockPanel.setTitle("Layers")
         dockPanel.setHeaderActions(listOf(DockHeaderAction(id = "add", label = "+") { actionClicks++ }))
         dockPanel.addChildNative(SwingTextImpl(), -1)
-        assertNotNull(dockPanel.headerActionButton("add")).doClick()
-        assertEquals(1, actionClicks)
+        dockPanel.headerActionButton("add").also { expect(it).toBeNotNull() }!!.doClick()
+        expect(actionClicks).toEqual(1)
         dockPanel.setCollapsed(true)
-        assertFalse(dockPanel.contentPanel.isVisible)
+        expect(dockPanel.contentPanel.isVisible).toBe(false)
 
         dockGroup.addChildNative(dockPanel, -1)
-        assertEquals("Layers", dockGroup.tabbedPane.getTitleAt(0))
+        expect(dockGroup.tabbedPane.getTitleAt(0)).toEqual("Layers")
         dockGroup.setGroupMode(DockGroupMode.VERTICAL_SPLIT)
-        assertEquals(DockGroupMode.VERTICAL_SPLIT, dockGroup.getGroupMode())
+        expect(dockGroup.getGroupMode()).toEqual(DockGroupMode.VERTICAL_SPLIT)
 
         leftArea.addChildNative(dockGroup, -1)
         workspace.setCentralDocumentNative(SwingContainerImpl())
         workspace.attachDockAreaNative(DockPosition.LEFT, leftArea)
         val workspacePanel = workspace.nativeWidget as JPanel
-        assertTrue(workspacePanel.getComponent(0) is JSplitPane)
+        expect(workspacePanel.getComponent(0) is JSplitPane).toBe(true)
 
         val dockWin = SwingDockWindowImpl()
         var dockCloseCalled = false
@@ -340,7 +387,7 @@ class SwingSystemServicesAndWidgetsTest {
             null
         }
         dockWin.windowClosingListener.windowClosing(closeEvent)
-        assertTrue(dockCloseCalled)
+        expect(dockCloseCalled).toBe(true)
         dockWin.dispose()
 
         val tab = SwingTabImpl(initialClosable = true)
@@ -348,23 +395,25 @@ class SwingSystemServicesAndWidgetsTest {
         var editedTitle: String? = null
         tab.setTitleNative("main.kt")
         tab.setDirtyNative(true)
-        assertTrue(tab.dirtyLabel.isVisible)
+        expect(tab.dirtyLabel.isVisible).toBe(true)
         tab.setEditableNative(true)
         tab.setOnCloseClicked { closeClicked = true }
         tab.setOnTitleEdited { editedTitle = it }
         tab.beginTitleEdit()
-        assertTrue(tab.titleEditor.isVisible)
+        expect(tab.titleEditor.isVisible).toBe(true)
         tab.titleEditor.text = "renamed.kt"
         tab.commitTitleEdit()
-        assertEquals("renamed.kt", editedTitle)
-        assertEquals("renamed.kt", tab.titleVal)
+        expect(editedTitle).toEqual("renamed.kt")
+        expect(tab.titleVal).toEqual("renamed.kt")
         tab.closeButton.doClick()
-        assertTrue(closeClicked)
+        expect(closeClicked).toBe(true)
         tab.dispose()
+
     }
 
-    @Test
-    fun swingImageSupportsTintRecoloringPlaceholderAndAlphaCodecRoundTrip() {
+
+    it("swingImageSupportsTintRecoloringPlaceholderAndAlphaCodecRoundTrip") {
+
         val imgImpl = SwingImageImpl()
         val buf = ImageBuffer(2, 2, PixelFormat.RGBA_8888, ImageColorSpace.SRGB)
         for (y in 0 until 2) {
@@ -375,30 +424,32 @@ class SwingSystemServicesAndWidgetsTest {
         imgImpl.setImageBuffer(buf)
         imgImpl.setTintColor(RgbaColor(255, 0, 0, 255))
         imgImpl.setTintMode(ImageTintMode.SRC_IN)
-        val tinted = assertNotNull(imgImpl.renderedBuffer)
-        assertEquals(255, tinted.getPixel(0, 0).r)
-        assertEquals(0, tinted.getPixel(0, 0).g)
-        assertEquals(0, tinted.getPixel(0, 0).b)
+        val tinted = (imgImpl.renderedBuffer).also { expect(it).toBeNotNull() }!!
+        expect(tinted.getPixel(0, 0).r).toEqual(255)
+        expect(tinted.getPixel(0, 0).g).toEqual(0)
+        expect(tinted.getPixel(0, 0).b).toEqual(0)
 
         imgImpl.setSourceUrl("https://example.invalid/nonexistent.png")
-        assertTrue(imgImpl.isLoading())
-        assertNotNull((imgImpl.nativeWidget as JLabel).icon)
-        assertNull(imgImpl.renderedBuffer)
+        expect(imgImpl.isLoading()).toBe(true)
+        expect((imgImpl.nativeWidget as JLabel).icon).toBeNotNull()
+        expect(imgImpl.renderedBuffer).toBeNull()
         imgImpl.dispose()
 
         val codec = SwingImageIoCodecImpl()
         val pngInput = ImageBuffer(2, 1, PixelFormat.RGBA_8888, ImageColorSpace.SRGB)
         pngInput.setPixel(0, 0, RgbaColor(100, 150, 200, 128))
         pngInput.setPixel(1, 0, RgbaColor(10, 20, 30, 255))
-        val encoded = assertNotNull(codec.encode(pngInput, ImageEncodeOptions(format = ImageFormat.PNG)))
-        val decoded = assertNotNull(codec.decode(ImageSource.fromBytes(encoded), ImageDecodeOptions()))
-        assertEquals(128, decoded.getPixel(0, 0).a)
-        assertEquals(255, decoded.getPixel(1, 0).a)
+        val encoded = (codec.encode(pngInput, ImageEncodeOptions(format = ImageFormat.PNG))).also { expect(it).toBeNotNull() }!!
+        val decoded = (codec.decode(ImageSource.fromBytes(encoded), ImageDecodeOptions())).also { expect(it).toBeNotNull() }!!
+        expect(decoded.getPixel(0, 0).a).toEqual(128)
+        expect(decoded.getPixel(1, 0).a).toEqual(255)
         codec.dispose()
+
     }
 
-    @Test
-    fun swingStyledContainerAndStyledButtonApplyBackdropBlurFromAncestorRoot() {
+
+    it("swingStyledContainerAndStyledButtonApplyBackdropBlurFromAncestorRoot") {
+
         val parent = JPanel(null)
         parent.setBounds(0, 0, 200, 100)
         parent.isOpaque = false
@@ -429,7 +480,7 @@ class SwingSystemServicesAndWidgetsTest {
         parent.add(glassImpl.nativeWidget)
         parent.add(splitPanel)
 
-        assertEquals(6f, glassImpl.nativeWidget.getClientProperty("backdropBlurPx"))
+        expect(glassImpl.nativeWidget.getClientProperty("backdropBlurPx")).toEqual(6f)
         val bmp = java.awt.image.BufferedImage(200, 100, java.awt.image.BufferedImage.TYPE_INT_ARGB)
         val g2 = bmp.createGraphics()
         parent.paint(g2)
@@ -438,8 +489,8 @@ class SwingSystemServicesAndWidgetsTest {
         val seamRgb = bmp.getRGB(99, 50)
         val redCh = (seamRgb ushr 16) and 0xFF
         val blueCh = seamRgb and 0xFF
-        assertTrue(blueCh > 20, "Expected Swing backdrop blur to pull blue across seam, got R=$redCh B=$blueCh")
-        assertTrue(redCh < 245, "Expected Swing backdrop blur to attenuate red at seam, got R=$redCh B=$blueCh")
+        expect(blueCh > 20).toBe(true)
+        expect(redCh < 245).toBe(true)
 
         val btnRoot = JPanel(null).apply {
             setBounds(0, 0, 200, 100)
@@ -462,9 +513,9 @@ class SwingSystemServicesAndWidgetsTest {
         )
         btnImpl.nativeWidget.setBounds(0, 0, 200, 100)
         val resolvedBtn = btnImpl.resolveCurrentVisuals()
-        assertEquals(8f, resolvedBtn.backdropBlurPx)
-        assertNotNull(resolvedBtn.backdropFilter)
-        assertEquals(8f, btnImpl.nativeWidget.getClientProperty("backdropBlurPx"))
+        expect(resolvedBtn.backdropBlurPx).toEqual(8f)
+        expect(resolvedBtn.backdropFilter).toBeNotNull()
+        expect(btnImpl.nativeWidget.getClientProperty("backdropBlurPx")).toEqual(8f)
 
         nestedWrapper.add(btnImpl.nativeWidget)
         btnRoot.add(nestedWrapper)
@@ -477,10 +528,11 @@ class SwingSystemServicesAndWidgetsTest {
         val btnSeamRgb = btnBmp.getRGB(99, 50)
         val btnR = (btnSeamRgb ushr 16) and 0xFF
         val btnB = btnSeamRgb and 0xFF
-        assertTrue(btnB > 20, "Expected nested Swing StyledButton backdrop blur across seam, got R=$btnR B=$btnB")
-        assertTrue(btnR < 245, "Expected nested Swing StyledButton backdrop blur to attenuate red, got R=$btnR B=$btnB")
+        expect(btnB > 20).toBe(true)
+        expect(btnR < 245).toBe(true)
 
         glassImpl.dispose()
         btnImpl.dispose()
+
     }
 }

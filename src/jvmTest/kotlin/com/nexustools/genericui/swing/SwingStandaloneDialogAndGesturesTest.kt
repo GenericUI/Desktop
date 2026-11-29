@@ -14,25 +14,23 @@ import java.awt.event.WindowEvent
 import javax.swing.JComponent
 import javax.swing.SwingUtilities
 import javax.swing.WindowConstants
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingStandaloneDialogAndGesturesTest {
-
-    private fun runEdtAware(block: () -> Unit) {
-        if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
-            block()
-        } else {
-            SwingUtilities.invokeAndWait { block() }
-        }
+private fun runEdtAware(block: () -> Unit) {
+    if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
+        block()
+    } else {
+        SwingUtilities.invokeAndWait { block() }
     }
+}
 
-    @Test
-    fun standaloneDialogOpensWithoutOwnerAndPropagatesCloseCallback() {
+@JestSuite
+val swingStandaloneDialogAndGesturesSuite: JestSuiteNode = jestSuite("SwingStandaloneDialogAndGesturesTest") {
+
+    it("standaloneDialogOpensWithoutOwnerAndPropagatesCloseCallback") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -48,35 +46,35 @@ class SwingStandaloneDialogAndGesturesTest {
 
                 dialog.open()
 
-                assertTrue(dialog.isWindowShown)
+                expect(dialog.isWindowShown).toBe(true)
                 val dialogImpl = dialog.ensureNativeImpl() as SwingDialogWindowImpl
-                assertNull(dialogImpl.ownerWindow)
-                assertEquals(false, dialogImpl.nativeWidget.getClientProperty("attachedToMainWindow"))
-                assertEquals(false, dialogImpl.nativeWidget.rootPane.getClientProperty("attachedToMainWindow"))
-                assertEquals(true, dialogImpl.nativeWidget.rootPane.getClientProperty("isSeparateNativeWindow"))
+                expect(dialogImpl.ownerWindow).toBeNull()
+                expect(dialogImpl.nativeWidget.getClientProperty("attachedToMainWindow")).toEqual(false)
+                expect(dialogImpl.nativeWidget.rootPane.getClientProperty("attachedToMainWindow")).toEqual(false)
+                expect(dialogImpl.nativeWidget.rootPane.getClientProperty("isSeparateNativeWindow")).toEqual(true)
 
                 dialogImpl.setTitle("Renamed Standalone")
-                assertEquals("Renamed Standalone", dialogImpl.getTitle())
-                dialogImpl.setPreferredSize(Size(400, 260))
+                expect(dialogImpl.getTitle()).toEqual("Renamed Standalone")
+                dialogImpl.setPreferredSizeInternal(Size(400, 260))
                 dialogImpl.setBounds(40, 50, 400, 260)
                 dialogImpl.bringToFront()
 
                 val jDialog = dialogImpl.jDialog
                 if (jDialog != null) {
-                    assertNull(jDialog.owner, "Standalone JDialog must not attach to any owner frame")
-                    assertEquals(WindowConstants.DO_NOTHING_ON_CLOSE, jDialog.defaultCloseOperation)
+                    expect(jDialog.owner).toBeNull()
+                    expect(jDialog.defaultCloseOperation).toEqual(WindowConstants.DO_NOTHING_ON_CLOSE)
                     jDialog.dispatchEvent(WindowEvent(jDialog, WindowEvent.WINDOW_CLOSING))
                 } else {
                     dialog.close()
                 }
 
-                assertFalse(dialog.isWindowShown)
-                assertFalse(dialogImpl.isVisible())
-                assertNull(dialogImpl.jDialog)
-                assertEquals(1, closeCount)
+                expect(dialog.isWindowShown).toBe(false)
+                expect(dialogImpl.isVisible()).toBe(false)
+                expect(dialogImpl.jDialog).toBeNull()
+                expect(closeCount).toEqual(1)
 
                 dialogImpl.closeDialog()
-                assertEquals(1, closeCount, "Closing twice must not double-fire close callback")
+                expect(closeCount).toEqual(1)
             } finally {
                 if (dialog.isWindowShown) {
                     dialog.close()
@@ -85,10 +83,12 @@ class SwingStandaloneDialogAndGesturesTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 
-    @Test
-    fun hiddenOwnerDialogDoesNotAttachToInvisibleOwnerAndPropagatesCloseError() {
+
+    it("hiddenOwnerDialogDoesNotAttachToInvisibleOwnerAndPropagatesCloseError") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -102,7 +102,7 @@ class SwingStandaloneDialogAndGesturesTest {
             val dialog = DialogWindow(title = "Owned By Hidden")
             try {
                 hiddenOwner.show(factory)
-                assertFalse(hiddenOwner.isVisible)
+                expect(hiddenOwner.isVisible).toBe(false)
 
                 dialog.setContent(Container())
                 dialog.open(hiddenOwner)
@@ -110,16 +110,20 @@ class SwingStandaloneDialogAndGesturesTest {
                 val dialogImpl = dialog.ensureNativeImpl() as SwingDialogWindowImpl
                 val jDialog = dialogImpl.jDialog
                 if (jDialog != null) {
-                    assertNull(jDialog.owner, "Invisible owner frame must not own JDialog")
+                    expect(jDialog.owner).toBeNull()
                 }
 
                 dialogImpl.setOnDialogClosed {
                     throw IllegalStateException("Deterministic close error propagation")
                 }
-                assertFailsWith<IllegalStateException> {
+                var caughtFailure1: Throwable? = null
+                try {
                     dialogImpl.closeDialog()
+                } catch (t: Throwable) {
+                    caughtFailure1 = t
                 }
-                assertFalse(dialogImpl.isVisible())
+                expect(caughtFailure1 is IllegalStateException).toBe(true)
+                expect(dialogImpl.isVisible()).toBe(false)
             } finally {
                 val impl = dialog.nativeImpl as? SwingDialogWindowImpl
                 impl?.setOnDialogClosed(null)
@@ -131,10 +135,12 @@ class SwingStandaloneDialogAndGesturesTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 
-    @Test
-    fun swingContainerDispatchesDoubleClickAndDraggedPointerMove() {
+
+    it("swingContainerDispatchesDoubleClickAndDraggedPointerMove") {
+
         runEdtAware {
             val factory = SwingNativeFactory()
             val prevFactory = GenericUI.activeFactory
@@ -161,11 +167,11 @@ class SwingStandaloneDialogAndGesturesTest {
                 comp.dispatchEvent(MouseEvent(comp, MouseEvent.MOUSE_RELEASED, now + 20, 0, 124, 96, 1, false, MouseEvent.BUTTON1))
                 comp.dispatchEvent(MouseEvent(comp, MouseEvent.MOUSE_CLICKED, now + 30, 0, 124, 96, 2, false, MouseEvent.BUTTON1))
 
-                assertEquals(0, clicks, "Double click count=2 must dispatch double click instead of single click")
-                assertEquals(1, doubleClicks)
-                assertTrue(movedEvents.isNotEmpty(), "Dragged pointer motion must reach onPointerMove")
-                assertEquals(124f, movedEvents.last().x)
-                assertEquals(96f, movedEvents.last().y)
+                expect(clicks).toEqual(0)
+                expect(doubleClicks).toEqual(1)
+                expect(movedEvents.isNotEmpty()).toBe(true)
+                expect(movedEvents.last().x).toEqual(124f)
+                expect(movedEvents.last().y).toEqual(96f)
             } finally {
                 if (host.isWindowShown) {
                     host.close()
@@ -173,5 +179,6 @@ class SwingStandaloneDialogAndGesturesTest {
                 GenericUI.activeFactory = prevFactory
             }
         }
+
     }
 }

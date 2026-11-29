@@ -46,22 +46,21 @@ import platform.windows.GWL_STYLE
 import platform.windows.GetClassNameW
 import platform.windows.GetWindowLongW
 import platform.windows.HWND
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class WindowsUxThemeAndCurCodecTest {
+private fun readWin32ClassName(hwnd: HWND): String = memScoped {
+    val buf = allocArray<UShortVar>(128)
+    GetClassNameW(hwnd, buf, 128)
+    buf.toKString()
+}
 
-    private fun readWin32ClassName(hwnd: HWND): String = memScoped {
-        val buf = allocArray<UShortVar>(128)
-        GetClassNameW(hwnd, buf, 128)
-        buf.toKString()
-    }
+@JestSuite
+val windowsUxThemeAndCurCodecSuite: JestSuiteNode = jestSuite("WindowsUxThemeAndCurCodecTest") {
 
-    @Test
-    fun testWindowsCurCodecEncodesImageBufferAndSvgWithExactHotspotAndIdType2() {
+    it("testWindowsCurCodecEncodesImageBufferAndSvgWithExactHotspotAndIdType2") {
+
         val image = ImageBuffer(24, 24)
         image.fill(RgbaColor.TRANSPARENT)
         image.setPixel(7, 9, RgbaColor(220, 53, 69, 255))
@@ -73,15 +72,15 @@ class WindowsUxThemeAndCurCodecTest {
             fallback = CssCursor.CROSSHAIR
         )
         val curBytes = WindowsCurCodec.encodeToCurBytes(imageCursor)
-        assertNotNull(curBytes)
-        assertTrue(WindowsCurCodec.isValidCurBinary(curBytes))
+        expect(curBytes).toBeNotNull(); if (curBytes == null) throw AssertionError("Expected curBytes to be non-null")
+        expect(WindowsCurCodec.isValidCurBinary(curBytes)).toBe(true)
 
-        assertEquals(0, (curBytes[0].toInt() and 0xFF) or ((curBytes[1].toInt() and 0xFF) shl 8))
-        assertEquals(2, (curBytes[2].toInt() and 0xFF) or ((curBytes[3].toInt() and 0xFF) shl 8))
-        assertEquals(1, (curBytes[4].toInt() and 0xFF) or ((curBytes[5].toInt() and 0xFF) shl 8))
+        expect((curBytes[0].toInt() and 0xFF) or ((curBytes[1].toInt() and 0xFF) shl 8)).toEqual(0)
+        expect((curBytes[2].toInt() and 0xFF) or ((curBytes[3].toInt() and 0xFF) shl 8)).toEqual(2)
+        expect((curBytes[4].toInt() and 0xFF) or ((curBytes[5].toInt() and 0xFF) shl 8)).toEqual(1)
 
-        assertEquals(7 to 9, WindowsCurCodec.parseCurHotspot(curBytes))
-        assertEquals(24 to 24, WindowsCurCodec.parseCurDimensions(curBytes))
+        expect(WindowsCurCodec.parseCurHotspot(curBytes)).toEqual(7 to 9)
+        expect(WindowsCurCodec.parseCurDimensions(curBytes)).toEqual(24 to 24)
 
         val svgCursor = CssCustomCursor.fromSvg(
             svgMarkup = """<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10" fill="#0d6efd"/></svg>""",
@@ -92,19 +91,21 @@ class WindowsUxThemeAndCurCodecTest {
             fallback = CssCursor.POINTER
         )
         val svgCurBytes = WindowsCurCodec.encodeToCurBytes(svgCursor)
-        assertNotNull(svgCurBytes)
-        assertTrue(WindowsCurCodec.isValidCurBinary(svgCurBytes))
-        assertEquals(16 to 16, WindowsCurCodec.parseCurHotspot(svgCurBytes))
-        assertEquals(32 to 32, WindowsCurCodec.parseCurDimensions(svgCurBytes))
+        expect(svgCurBytes).toBeNotNull(); if (svgCurBytes == null) throw AssertionError("Expected svgCurBytes to be non-null")
+        expect(WindowsCurCodec.isValidCurBinary(svgCurBytes)).toBe(true)
+        expect(WindowsCurCodec.parseCurHotspot(svgCurBytes)).toEqual(16 to 16)
+        expect(WindowsCurCodec.parseCurDimensions(svgCurBytes)).toEqual(32 to 32)
+
     }
 
-    @Test
-    fun testDesktopBaseNativeImplUserCssClassIsolationHidesBootstrapEnumClasses() {
+
+    it("testDesktopBaseNativeImplUserCssClassIsolationHidesBootstrapEnumClasses") {
+
         GenericUI.initialize(WindowsNativeFactory())
         val window = Window("Test Window")
 
         val button = Button("Delete Item")
-        button.getBootstrap().apply {
+        button.bootstrap.apply {
             type = BootstrapType.DANGER
             width = BootstrapWidth.W_100
             display = DisplayMode.FLEX
@@ -115,35 +116,37 @@ class WindowsUxThemeAndCurCodecTest {
         window.show()
 
         val impl = button.ensureNativeImpl() as DesktopBaseNativeImpl<*>
-        assertTrue(impl.getClasses().isEmpty())
-        assertEquals("", impl.getClass())
-        assertFalse(impl.hasClass("btn-danger"))
-        assertFalse(impl.hasClass("w-100"))
-        assertFalse(impl.hasClass("d-flex"))
-        assertFalse(impl.hasClass("px-4"))
-        assertFalse(impl.hasClass("mx-auto"))
+        expect(impl.getClasses().isEmpty()).toBe(true)
+        expect(impl.getClass()).toEqual("")
+        expect(impl.hasClass("btn-danger")).toBe(false)
+        expect(impl.hasClass("w-100")).toBe(false)
+        expect(impl.hasClass("d-flex")).toBe(false)
+        expect(impl.hasClass("px-4")).toBe(false)
+        expect(impl.hasClass("mx-auto")).toBe(false)
 
         val internalEnumClasses = impl.getEnumClasses()
-        assertTrue(internalEnumClasses.contains("btn-danger"))
-        assertTrue(internalEnumClasses.contains("w-100"))
-        assertTrue(internalEnumClasses.contains("d-flex"))
-        assertTrue(internalEnumClasses.contains("px-4"))
-        assertTrue(internalEnumClasses.contains("mx-auto"))
-        assertEquals(1.0f, impl.resolveBootstrapWidthFraction())
-        assertEquals(true to true, impl.isHorizontalMarginAuto())
-        assertEquals(SpacingScale.S4.toPixels(), impl.getEffectivePaddingInsets().left)
-        assertEquals(SpacingScale.S4.toPixels(), impl.getEffectivePaddingInsets().right)
+        expect(internalEnumClasses.contains("btn-danger")).toBe(true)
+        expect(internalEnumClasses.contains("w-100")).toBe(true)
+        expect(internalEnumClasses.contains("d-flex")).toBe(true)
+        expect(internalEnumClasses.contains("px-4")).toBe(true)
+        expect(internalEnumClasses.contains("mx-auto")).toBe(true)
+        expect(impl.resolveBootstrapWidthFraction()).toEqual(1.0f)
+        expect(impl.isHorizontalMarginAuto()).toEqual(true to true)
+        expect(impl.getEffectivePaddingInsets().left).toEqual(SpacingScale.S4.toPixels())
+        expect(impl.getEffectivePaddingInsets().right).toEqual(SpacingScale.S4.toPixels())
 
         button.addClass("my-custom-action")
-        assertEquals(setOf("my-custom-action"), impl.getClasses())
-        assertEquals("my-custom-action", impl.getClass())
-        assertTrue(impl.hasClass("my-custom-action"))
-        assertFalse(impl.hasClass("btn-danger"))
-        assertFalse(impl.hasClass("w-100"))
+        expect(impl.getClasses()).toEqual(setOf("my-custom-action"))
+        expect(impl.getClass()).toEqual("my-custom-action")
+        expect(impl.hasClass("my-custom-action")).toBe(true)
+        expect(impl.hasClass("btn-danger")).toBe(false)
+        expect(impl.hasClass("w-100")).toBe(false)
+
     }
 
-    @Test
-    fun testUnstyledNativeControlVsBootstrapTypeSemanticTintingAndThemeAuto() {
+
+    it("testUnstyledNativeControlVsBootstrapTypeSemanticTintingAndThemeAuto") {
+
         val prevOverride = SystemThemeDetector.overrideDetectedTheme
         val prevForced = Win32NativeWindowHost.forcedThemeMode
         try {
@@ -155,76 +158,70 @@ class WindowsUxThemeAndCurCodecTest {
             window.addChild(unstyledBtn)
             window.show()
             val unstyledImpl = unstyledBtn.ensureNativeImpl() as DesktopButtonNativeImpl<*>
-            assertTrue(unstyledImpl.isNativeDefaultButtonMode())
-            val unstyledHwnd = assertNotNull((unstyledImpl.nativeWidget as Win32HwndHandle).hwnd)
-            assertEquals("Button", readWin32ClassName(unstyledHwnd))
-            assertEquals(BS_PUSHBUTTON, GetWindowLongW(unstyledHwnd, GWL_STYLE) and 0x0F)
+            expect(unstyledImpl.isNativeDefaultButtonMode()).toBe(true)
+            val unstyledHwnd = ((unstyledImpl.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(unstyledHwnd)).toEqual("Button")
+            expect(GetWindowLongW(unstyledHwnd, GWL_STYLE) and 0x0F).toEqual(BS_PUSHBUTTON)
 
             val dangerBtn = Button("Danger Action").apply {
-                setType(BootstrapType.DANGER)
+                type = BootstrapType.DANGER
             }
             window.addChild(dangerBtn)
             val dangerImpl = dangerBtn.ensureNativeImpl() as DesktopButtonNativeImpl<*>
-            assertFalse(dangerImpl.isNativeDefaultButtonMode())
-            val dangerHwnd = assertNotNull((dangerImpl.nativeWidget as Win32HwndHandle).hwnd)
-            assertEquals("Button", readWin32ClassName(dangerHwnd))
+            expect(dangerImpl.isNativeDefaultButtonMode()).toBe(false)
+            val dangerHwnd = ((dangerImpl.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(dangerHwnd)).toEqual("Button")
 
             val lightSpec = Win32StyledWidgetHelper.resolveBootstrapButtonVisualSpec(dangerImpl, isDark = false)
             val darkSpec = Win32StyledWidgetHelper.resolveBootstrapButtonVisualSpec(dangerImpl, isDark = true)
-            assertEquals(BootstrapColorPalette.resolveColor(BootstrapType.DANGER, darkMode = false), lightSpec.backgroundColor)
-            assertEquals(BootstrapColorPalette.resolveColor(BootstrapType.DANGER, darkMode = true), darkSpec.backgroundColor)
-            assertEquals(BootstrapColorPalette.resolveForegroundOn(BootstrapType.DANGER), lightSpec.textColor)
+            expect(lightSpec.backgroundColor).toEqual(BootstrapColorPalette.resolveColor(BootstrapType.DANGER, darkMode = false))
+            expect(darkSpec.backgroundColor).toEqual(BootstrapColorPalette.resolveColor(BootstrapType.DANGER, darkMode = true))
+            expect(lightSpec.textColor).toEqual(BootstrapColorPalette.resolveForegroundOn(BootstrapType.DANGER))
 
             // Standard Button ignores inline aesthetic backgroundColor override while StyledButton obeys it
             val customBg = RgbaColor(18, 140, 95)
-            dangerBtn.getStyle().apply {
+            dangerBtn.style.apply {
                 backgroundColor = customBg
                 paddingLeft = CssLength.px(18)
             }
-            assertEquals(
-                BootstrapColorPalette.resolveColor(BootstrapType.DANGER, darkMode = false),
-                Win32StyledWidgetHelper.resolveBootstrapButtonVisualSpec(dangerImpl, isDark = false).backgroundColor
-            )
-            assertEquals(18, dangerImpl.getEffectivePaddingInsets().left)
+            expect(Win32StyledWidgetHelper.resolveBootstrapButtonVisualSpec(dangerImpl, isDark = false).backgroundColor).toEqual(BootstrapColorPalette.resolveColor(BootstrapType.DANGER, darkMode = false))
+            expect(dangerImpl.getEffectivePaddingInsets().left).toEqual(18)
 
             val styledDangerBtn = StyledButton("Styled Danger").apply {
-                setType(BootstrapType.DANGER)
+                type = BootstrapType.DANGER
             }
             window.addChild(styledDangerBtn)
             val styledDangerImpl = styledDangerBtn.ensureNativeImpl() as DesktopBaseNativeImpl<*>
             val styledHandle = styledDangerImpl.nativeWidget as Win32HwndHandle
-            assertEquals("GenericUIStyledButtonW", readWin32ClassName(assertNotNull(styledHandle.hwnd)))
-            styledDangerBtn.getStyle().apply {
+            expect(readWin32ClassName((styledHandle.hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("GenericUIStyledButtonW")
+            styledDangerBtn.style.apply {
                 backgroundColor = customBg
                 paddingLeft = CssLength.px(18)
             }
-            assertEquals(
-                customBg,
-                Win32StyledWidgetHelper.resolveEffectiveVisualSpec(
+            expect(Win32StyledWidgetHelper.resolveEffectiveVisualSpec(
                     styledHandle,
                     styledDangerImpl,
                     "GenericUIStyledButtonW",
                     isDark = false
-                ).backgroundColor
-            )
-            assertEquals(18, styledDangerImpl.getEffectivePaddingInsets().left)
+                ).backgroundColor).toEqual(customBg)
+            expect(styledDangerImpl.getEffectivePaddingInsets().left).toEqual(18)
 
             // Button-only BootstrapType rule: ToggleButton uses genuine "Button" (WC_BUTTON) with NM_CUSTOMDRAW
             // tinting when DANGER is set, while non-Button native controls retain genuine unmodified Win32 / ComCtl32 HWND classes.
             val toggleBtn = ToggleButton("Toggle", selected = true, type = BootstrapType.DANGER)
-            val dropdownBtn = DropdownButton("Menu").apply { setType(BootstrapType.PRIMARY) }
-            val splitDropdownBtn = SplitDropdownButton("Split").apply { setType(BootstrapType.SUCCESS) }
-            val progressDanger = ProgressBar(progress = 0.5f).apply { setType(BootstrapType.DANGER) }
-            val checkboxDanger = CheckBox("Check", checked = true).apply { setType(BootstrapType.DANGER) }
-            val sliderDanger = RangeSlider(minValue = 50.0, maxValue = 50.0).apply { setType(BootstrapType.DANGER) }
-            val selectDanger = Select(listOf(SelectOption("a", "A")), "a").apply { setType(BootstrapType.DANGER) }
+            val dropdownBtn = DropdownButton("Menu").apply { bootstrap.type = BootstrapType.PRIMARY }
+            val splitDropdownBtn = SplitDropdownButton("Split").apply { bootstrap.type = BootstrapType.SUCCESS }
+            val progressDanger = ProgressBar(progress = 0.5f).apply { bootstrap.type = BootstrapType.DANGER }
+            val checkboxDanger = CheckBox("Check", checked = true).apply { bootstrap.type = BootstrapType.DANGER }
+            val sliderDanger = RangeSlider(minValue = 50.0, maxValue = 50.0).apply { bootstrap.type = BootstrapType.DANGER }
+            val selectDanger = Select(listOf(SelectOption("a", "A")), "a").apply { bootstrap.type = BootstrapType.DANGER }
             val tabsDanger = TabContainer().apply {
-                setType(BootstrapType.DANGER)
+                bootstrap.type = BootstrapType.DANGER
                 addTab(Tab(title = "T1"), Text("Body"))
             }
-            val scrollDanger = ScrollView().apply { setType(BootstrapType.DANGER) }
-            val textFieldDanger = TextField("Hello").apply { setType(BootstrapType.DANGER) }
-            val containerDanger = Container().apply { setType(BootstrapType.DANGER) }
+            val scrollDanger = ScrollView().apply { bootstrap.type = BootstrapType.DANGER }
+            val textFieldDanger = TextField("Hello").apply { bootstrap.type = BootstrapType.DANGER }
+            val containerDanger = Container().apply { bootstrap.type = BootstrapType.DANGER }
 
             listOf(
                 toggleBtn,
@@ -241,26 +238,26 @@ class WindowsUxThemeAndCurCodecTest {
             ).forEach { window.addChild(it) }
 
             val toggleImpl = toggleBtn.ensureNativeImpl() as DesktopButtonNativeImpl<*>
-            assertFalse(toggleImpl.isNativeDefaultButtonMode())
-            assertEquals("Button", readWin32ClassName(assertNotNull((toggleImpl.nativeWidget as Win32HwndHandle).hwnd)))
+            expect(toggleImpl.isNativeDefaultButtonMode()).toBe(false)
+            expect(readWin32ClassName(((toggleImpl.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("Button")
 
-            val ddHwnd = assertNotNull((dropdownBtn.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)
-            assertEquals("Button", readWin32ClassName(ddHwnd))
-            assertEquals(BS_SPLITBUTTON, GetWindowLongW(ddHwnd, GWL_STYLE) and 0x0F)
+            val ddHwnd = ((dropdownBtn.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(ddHwnd)).toEqual("Button")
+            expect(GetWindowLongW(ddHwnd, GWL_STYLE) and 0x0F).toEqual(BS_SPLITBUTTON)
 
-            val splitHwnd = assertNotNull((splitDropdownBtn.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)
-            assertEquals("Button", readWin32ClassName(splitHwnd))
-            assertEquals(BS_SPLITBUTTON, GetWindowLongW(splitHwnd, GWL_STYLE) and 0x0F)
+            val splitHwnd = ((splitDropdownBtn.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(splitHwnd)).toEqual("Button")
+            expect(GetWindowLongW(splitHwnd, GWL_STYLE) and 0x0F).toEqual(BS_SPLITBUTTON)
 
-            assertEquals("msctls_progress32", readWin32ClassName(assertNotNull((progressDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)))
-            val chkHwnd = assertNotNull((checkboxDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)
-            assertEquals("Button", readWin32ClassName(chkHwnd))
-            assertEquals(BS_AUTOCHECKBOX, GetWindowLongW(chkHwnd, GWL_STYLE) and 0x0F)
-            assertEquals("msctls_trackbar32", readWin32ClassName(assertNotNull((sliderDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)))
-            assertEquals("ComboBox", readWin32ClassName(assertNotNull((selectDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)))
-            assertEquals("SysTabControl32", readWin32ClassName(assertNotNull((tabsDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)))
-            assertEquals("GenericUIScrollViewW", readWin32ClassName(assertNotNull((scrollDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)))
-            assertEquals("Edit", readWin32ClassName(assertNotNull((textFieldDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd)))
+            expect(readWin32ClassName(((progressDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("msctls_progress32")
+            val chkHwnd = ((checkboxDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!
+            expect(readWin32ClassName(chkHwnd)).toEqual("Button")
+            expect(GetWindowLongW(chkHwnd, GWL_STYLE) and 0x0F).toEqual(BS_AUTOCHECKBOX)
+            expect(readWin32ClassName(((sliderDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("msctls_trackbar32")
+            expect(readWin32ClassName(((selectDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("ComboBox")
+            expect(readWin32ClassName(((tabsDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("SysTabControl32")
+            expect(readWin32ClassName(((scrollDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("GenericUIScrollViewW")
+            expect(readWin32ClassName(((textFieldDanger.ensureNativeImpl()!!.nativeWidget as Win32HwndHandle).hwnd).also { expect(it).toBeNotNull() }!!)).toEqual("Edit")
 
             // ThemeMode.AUTO detection
             val app = Application(Container("div"))
@@ -268,19 +265,20 @@ class WindowsUxThemeAndCurCodecTest {
             val appImpl = app.appNativeImpl as WindowsApplicationNativeImpl
             SystemThemeDetector.overrideDetectedTheme = ThemeMode.DARK
             app.setThemeMode(ThemeMode.AUTO)
-            assertEquals(ThemeMode.AUTO, app.getThemeMode())
-            assertEquals(ThemeMode.DARK, app.getResolvedTheme())
-            assertEquals(true, appImpl.nativeApplication.attributes["dwmUseImmersiveDarkMode"])
-            assertTrue(Win32NativeWindowHost.isWindowsSystemDarkTheme())
+            expect(app.getThemeMode()).toEqual(ThemeMode.AUTO)
+            expect(app.getResolvedTheme()).toEqual(ThemeMode.DARK)
+            expect(appImpl.nativeApplication.attributes["dwmUseImmersiveDarkMode"]).toEqual(true)
+            expect(Win32NativeWindowHost.isWindowsSystemDarkTheme()).toBe(true)
 
             SystemThemeDetector.overrideDetectedTheme = ThemeMode.LIGHT
             app.setThemeMode(ThemeMode.AUTO)
-            assertEquals(ThemeMode.LIGHT, app.getResolvedTheme())
-            assertEquals(false, appImpl.nativeApplication.attributes["dwmUseImmersiveDarkMode"])
-            assertFalse(Win32NativeWindowHost.isWindowsSystemDarkTheme())
+            expect(app.getResolvedTheme()).toEqual(ThemeMode.LIGHT)
+            expect(appImpl.nativeApplication.attributes["dwmUseImmersiveDarkMode"]).toEqual(false)
+            expect(Win32NativeWindowHost.isWindowsSystemDarkTheme()).toBe(false)
         } finally {
             SystemThemeDetector.overrideDetectedTheme = prevOverride
             Win32NativeWindowHost.forcedThemeMode = prevForced
         }
+
     }
 }

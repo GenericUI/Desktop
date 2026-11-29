@@ -3,13 +3,19 @@ package com.nexustools.genericui.desktop.core
 import com.nexustools.genericui.core.AbstractContainerNativeImpl
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
+import com.nexustools.genericui.style.css.ComponentStyle
+import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.transition.ContainerAnimationFrameState
+import kotlin.math.max
 
 /**
  * Shared desktop base implementation of [AbstractContainerNativeImpl] managing native child widget
- * attachment, insertion, removal, clearing, and retained layout controller delegation.
+ * attachment, insertion, removal, clearing, HTML-like overflow/scroll state, and retained layout
+ * controller delegation.
  */
 open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
     nativeWidget: W,
@@ -21,6 +27,25 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
         private set
     private val childImplsLock = kotlin.concurrent.AtomicInt(0)
     protected var layoutController: DesktopContainerLayoutController? = null
+
+    protected var overflowXState: OverflowBehavior = OverflowBehavior.HIDDEN
+        private set
+    protected var overflowYState: OverflowBehavior = OverflowBehavior.HIDDEN
+        private set
+    protected var overflowViewportWidth: Int = 0
+        private set
+    protected var overflowViewportHeight: Int = 0
+        private set
+    protected var overflowScrollX: Int = 0
+        private set
+    protected var overflowScrollY: Int = 0
+        private set
+    protected var overflowScrollWidth: Int = 0
+        private set
+    protected var overflowScrollHeight: Int = 0
+        private set
+    protected var onScrollListenerState: ((scrollX: Int, scrollY: Int) -> Unit)? = null
+        private set
 
     private inline fun <T> withChildImplsLock(block: () -> T): T {
         while (!childImplsLock.compareAndSet(0, 1)) {
@@ -55,6 +80,143 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
 
     open fun layoutChildrenInBounds(width: Float, height: Float) {
         layoutController?.layoutInBounds(width, height)
+    }
+
+    protected open fun defaultOverflowBehavior(): OverflowBehavior = OverflowBehavior.HIDDEN
+
+    private fun syncOverflowPolicyFromStyles() {
+        val defaultOv = defaultOverflowBehavior()
+        val comp = lastComponentStyle
+        val compX = comp?.overflowX ?: comp?.overflow
+        val compY = comp?.overflowY ?: comp?.overflow
+        val bootOv = lastBootstrap?.overflow ?: getStyleSnapshot().overflow
+        val sheet = lastComputedStyle
+        val sheetX = sheet?.overflowX ?: sheet?.overflow
+        val sheetY = sheet?.overflowY ?: sheet?.overflow
+        val rawX = compX ?: bootOv ?: sheetX ?: defaultOv
+        val rawY = compY ?: bootOv ?: sheetY ?: defaultOv
+        val paired = (sheet ?: ComputedStyle.EMPTY)
+            .copy(overflow = null, overflowX = rawX, overflowY = rawY)
+            .resolveEffectiveOverflowAxes(defaultOv)
+        syncOverflowPolicy(paired.first, paired.second)
+    }
+
+    override fun applyComponentStyle(style: ComponentStyle) {
+        super<DesktopBaseNativeImpl>.applyComponentStyle(style)
+        syncOverflowPolicyFromStyles()
+    }
+
+    override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
+        super<DesktopBaseNativeImpl>.applyComponentBootstrap(bootstrap)
+        syncOverflowPolicyFromStyles()
+    }
+
+    override fun applyComputedStyle(style: ComputedStyle) {
+        super.applyComputedStyle(style)
+        syncOverflowPolicyFromStyles()
+    }
+
+    protected open fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {}
+
+    protected open fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean = false
+
+    protected open fun onNativeLayoutOverflowMetricsUpdated(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        contentWidth: Int,
+        contentHeight: Int
+    ) {}
+
+    override fun syncOverflowPolicy(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        overflowXState = overflowX
+        overflowYState = overflowY
+        nativeWidget.attributes["overflowX"] = overflowX.name.lowercase()
+        nativeWidget.attributes["overflowY"] = overflowY.name.lowercase()
+        var nextX = overflowScrollX
+        var nextY = overflowScrollY
+        if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) nextX = 0
+        if (overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE) nextY = 0
+        if (nextX != overflowScrollX || nextY != overflowScrollY) {
+            setStoredScrollPosition(nextX, nextY, fireListener = true)
+        }
+        onNativeOverflowPolicySynced(overflowX, overflowY)
+    }
+
+    override fun setScrollPosition(x: Int, y: Int, smooth: Boolean) {
+        if (onNativeSetScrollPosition(x, y, smooth)) return
+        val maxX = max(0, overflowScrollWidth - overflowViewportWidth)
+        val maxY = max(0, overflowScrollHeight - overflowViewportHeight)
+        val nextX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) {
+            0
+        } else {
+            x.coerceIn(0, maxX)
+        }
+        val nextY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) {
+            0
+        } else {
+            y.coerceIn(0, maxY)
+        }
+        setStoredScrollPosition(nextX, nextY, fireListener = true)
+    }
+
+    override fun getScrollX(): Int = overflowScrollX
+
+    override fun getScrollY(): Int = overflowScrollY
+
+    override fun getScrollWidth(): Int = max(overflowViewportWidth, overflowScrollWidth)
+
+    override fun getScrollHeight(): Int = max(overflowViewportHeight, overflowScrollHeight)
+
+    override fun setOnScroll(listener: ((scrollX: Int, scrollY: Int) -> Unit)?) {
+        onScrollListenerState = listener
+    }
+
+    fun updateOverflowLayoutMetrics(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        contentWidth: Int,
+        contentHeight: Int
+    ) {
+        val safeVw = viewportWidth.coerceAtLeast(0)
+        val safeVh = viewportHeight.coerceAtLeast(0)
+        val safeCw = max(safeVw, contentWidth.coerceAtLeast(0))
+        val safeCh = max(safeVh, contentHeight.coerceAtLeast(0))
+        overflowViewportWidth = safeVw
+        overflowViewportHeight = safeVh
+        overflowScrollWidth = safeCw
+        overflowScrollHeight = safeCh
+        nativeWidget.attributes["scrollWidth"] = safeCw
+        nativeWidget.attributes["scrollHeight"] = safeCh
+
+        val maxX = max(0, safeCw - safeVw)
+        val maxY = max(0, safeCh - safeVh)
+        val clampedX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) {
+            0
+        } else {
+            overflowScrollX.coerceIn(0, maxX)
+        }
+        val clampedY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) {
+            0
+        } else {
+            overflowScrollY.coerceIn(0, maxY)
+        }
+        if (clampedX != overflowScrollX || clampedY != overflowScrollY) {
+            setStoredScrollPosition(clampedX, clampedY, fireListener = true)
+        }
+        onNativeLayoutOverflowMetricsUpdated(safeVw, safeVh, safeCw, safeCh)
+    }
+
+    internal fun setStoredScrollPosition(x: Int, y: Int, fireListener: Boolean) {
+        val clampedX = x.coerceAtLeast(0)
+        val clampedY = y.coerceAtLeast(0)
+        val changed = clampedX != overflowScrollX || clampedY != overflowScrollY
+        overflowScrollX = clampedX
+        overflowScrollY = clampedY
+        nativeWidget.attributes["scrollX"] = clampedX
+        nativeWidget.attributes["scrollY"] = clampedY
+        if (changed && fireListener) {
+            onScrollListenerState?.invoke(clampedX, clampedY)
+        }
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {

@@ -88,24 +88,28 @@ class SwingMarkdownViewImpl : SwingBaseNativeImpl(
         val readableHex = String.format("#%02x%02x%02x", readableColor.red, readableColor.green, readableColor.blue)
         val defaultHex = (themeColors.onSurface ?: themeColors.onBackground)?.toHex(includeAlpha = false)
             ?: readableHex
-        val colorCss = compStyle?.getTextColor()?.toHex(includeAlpha = false)
+        val colorCss = compStyle?.color?.toHex(includeAlpha = false)
             ?: computed?.textColor?.toHex(includeAlpha = false)
             ?: bootColorHex
             ?: defaultHex
-        val fontFamily = compStyle?.getFontFamily()?.resolvedPrimaryName() ?: computed?.fontFamily ?: "SansSerif"
-        val fontSizePx = compStyle?.fontSizePx ?: computed?.fontSizePx ?: 14f
+        val fontFamily = compStyle?.fontFamily?.resolvedPrimaryName()
+            ?: computed?.fontFamily?.resolvedPrimaryName()
+            ?: "SansSerif"
+        val fontSizePx = compStyle?.fontSize?.resolvePx()
+            ?: computed?.fontSize?.resolvePx()
+            ?: 14f
 
-        val compAlign = compStyle?.getTextAlign()
-        val computedAlign = computed?.textAlign?.trim()?.lowercase()
+        val compAlign = compStyle?.textAlign
+        val computedAlign = computed?.textAlign
         val bootAlign = styleSnapshot.textAlignment
         val alignCss = when {
-            compAlign == TextAlignment.CENTER || computedAlign == "center" || bootAlign == TextAlignment.CENTER -> "center"
-            compAlign == TextAlignment.END || computedAlign == "right" || computedAlign == "end" || bootAlign == TextAlignment.END -> "right"
-            compAlign == TextAlignment.JUSTIFY || computedAlign == "justify" || bootAlign == TextAlignment.JUSTIFY -> "justify"
+            compAlign == TextAlignment.CENTER || computedAlign == TextAlignment.CENTER || bootAlign == TextAlignment.CENTER -> "center"
+            compAlign == TextAlignment.END || computedAlign == TextAlignment.END || bootAlign == TextAlignment.END -> "right"
+            compAlign == TextAlignment.JUSTIFY || computedAlign == TextAlignment.JUSTIFY || bootAlign == TextAlignment.JUSTIFY -> "justify"
             else -> "left"
         }
 
-        val textTransform = compStyle?.getTextTransform() ?: computed?.textTransform ?: styleSnapshot.textTransform
+        val textTransform = compStyle?.textTransform ?: computed?.textTransform ?: styleSnapshot.textTransform
         val safeMarkdown = (rawMarkdown as String?) ?: ""
         val transformedMd = when (textTransform) {
             TextTransform.UPPERCASE -> safeMarkdown.uppercase()

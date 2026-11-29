@@ -1,7 +1,8 @@
 package com.nexustools.genericui.desktop.core
 
 import com.nexustools.genericui.enums.ui.ObjectFit
-import kotlin.math.roundToInt
+import com.nexustools.genericui.system.surface.SystemInteractiveSurfaceSpec
+import com.nexustools.genericui.system.surface.SystemSurfacePresentationRect
 
 /**
  * Generic pixel/hardware surface descriptor attached to a [DesktopNativeWidget] by surface-providing
@@ -91,36 +92,30 @@ class DesktopInteractiveSurfaceSpec(
         }
     }
 
+    fun toSystemSpec(): SystemInteractiveSurfaceSpec = SystemInteractiveSurfaceSpec(
+        surfaceWidth = surfaceWidth,
+        surfaceHeight = surfaceHeight,
+        swapCount = swapCount,
+        acquireBgraPtr = acquireBgraPtr,
+        captureBgra = captureBgra,
+        captureRgba = captureRgba,
+        resizeSurface = resizeSurface,
+        preferHardwareStretchBlit = preferHardwareStretchBlit,
+        suppressDefaultBorder = suppressDefaultBorder,
+        defaultAspectRatio = defaultAspectRatio,
+        isActiveStream = isActiveStream,
+        activeCaptionText = activeCaptionText,
+        onBeforePresentFrame = onBeforePresentFrame,
+        preferredFrameRateHz = preferredFrameRateHz,
+        contentFitMode = contentFitMode,
+        contentAspectRatio = contentAspectRatio
+    )
+
     fun attachTo(widget: DesktopNativeWidget) {
         widget.interactiveSurfaceSpec = this
         widget.isIsolatedStageSubtreeRoot = true
-        widget.attributes["surfaceWidth"] = surfaceWidth
-        widget.attributes["surfaceHeight"] = surfaceHeight
-        widget.attributes["swapCount"] = swapCount
-        widget.attributes["preferHardwareStretchBlit"] = preferHardwareStretchBlit
-        widget.attributes["suppressDefaultBorder"] = suppressDefaultBorder
+        toSystemSpec().populateAttributes(widget.attributes)
         widget.attributes["onBeforePresentFrame"] = { sc: Long, ts: Double? -> dispatchBeforePresentFrame(sc, ts) }
-        if (defaultAspectRatio != null) {
-            widget.attributes["defaultAspectRatio"] = defaultAspectRatio
-        }
-        if (acquireBgraPtr != null) {
-            widget.attributes["captureBgraPtr"] = acquireBgraPtr
-        }
-        if (captureBgra != null) {
-            widget.attributes["captureBgra"] = captureBgra
-        }
-        if (captureRgba != null) {
-            widget.attributes["captureRgba"] = captureRgba
-        }
-        if (resizeSurface != null) {
-            widget.attributes["resizeSurface"] = resizeSurface
-        }
-        if (contentFitMode != null) {
-            widget.attributes["contentFitMode"] = contentFitMode
-        }
-        if (contentAspectRatio != null) {
-            widget.attributes["contentAspectRatio"] = contentAspectRatio
-        }
         widget.notifyTreeInvalidated(visualOnly = false)
     }
 
@@ -131,13 +126,14 @@ class DesktopInteractiveSurfaceSpec(
             srcW: Int,
             srcH: Int,
             spec: DesktopInteractiveSurfaceSpec
-        ): PresentationRect = computePresentationRect(
-            containerW = containerW,
-            containerH = containerH,
-            srcW = srcW,
-            srcH = srcH,
-            aspectRatio = spec.resolveContentAspectRatio(srcW, srcH),
-            fitMode = spec.resolveContentFitMode()
+        ): PresentationRect = fromSystemRect(
+            SystemInteractiveSurfaceSpec.computePresentationRect(
+                containerW = containerW,
+                containerH = containerH,
+                srcW = srcW,
+                srcH = srcH,
+                spec = spec.toSystemSpec()
+            )
         )
 
         fun computePresentationRect(
@@ -147,96 +143,33 @@ class DesktopInteractiveSurfaceSpec(
             srcH: Int,
             aspectRatio: Float,
             fitMode: ObjectFit
-        ): PresentationRect {
-            val cw = containerW.coerceAtLeast(0.0)
-            val ch = containerH.coerceAtLeast(0.0)
-            val sw = srcW.coerceAtLeast(1)
-            val sh = srcH.coerceAtLeast(1)
-            val ratio = if (aspectRatio.isFinite() && aspectRatio > 0.01f) {
-                aspectRatio.toDouble()
-            } else {
-                sw.toDouble() / sh.toDouble()
-            }
-            if (cw <= 0.0 || ch <= 0.0) {
-                return PresentationRect(0.0, 0.0, 0.0, 0.0, 0, 0, sw, sh, 0, 0, 0, 0)
-            }
-
-            val effectiveFit = when (fitMode) {
-                ObjectFit.SCALE_DOWN -> if (sw <= cw && sh <= ch) ObjectFit.NONE else ObjectFit.CONTAIN
-                else -> fitMode
-            }
-
-            val (dstX, dstY, dstW, dstH) = when (effectiveFit) {
-                ObjectFit.FILL -> listOf(0.0, 0.0, cw, ch)
-                ObjectFit.CONTAIN -> {
-                    val (dw, dh) = if ((cw / ch) > ratio) (ch * ratio) to ch else cw to (cw / ratio)
-                    listOf((cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh)
-                }
-                ObjectFit.COVER -> {
-                    val (dw, dh) = if ((cw / ch) > ratio) cw to (cw / ratio) else (ch * ratio) to ch
-                    listOf((cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh)
-                }
-                ObjectFit.NONE, ObjectFit.SCALE_DOWN -> {
-                    val dw = sw.toDouble()
-                    val dh = sh.toDouble()
-                    listOf((cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh)
-                }
-            }
-
-            val maxCw = cw.toInt().coerceAtLeast(0)
-            val maxCh = ch.toInt().coerceAtLeast(0)
-            val left = maxOf(0.0, dstX)
-            val top = maxOf(0.0, dstY)
-            val right = minOf(cw, dstX + dstW)
-            val bottom = minOf(ch, dstY + dstH)
-
-            val clippedLeft = left.roundToInt().coerceIn(0, maxCw)
-            val clippedTop = top.roundToInt().coerceIn(0, maxCh)
-            val clippedRight = right.roundToInt().coerceIn(clippedLeft, maxCw)
-            val clippedBottom = bottom.roundToInt().coerceIn(clippedTop, maxCh)
-            val clippedDstW = clippedRight - clippedLeft
-            val clippedDstH = clippedBottom - clippedTop
-
-            if (dstW <= 0.0 || dstH <= 0.0 || clippedDstW <= 0 || clippedDstH <= 0) {
-                return PresentationRect(dstX, dstY, dstW, dstH, 0, 0, sw, sh, 0, 0, 0, 0)
-            }
-
-            val u0 = ((clippedLeft - dstX) / dstW).coerceIn(0.0, 1.0)
-            val u1 = ((clippedRight - dstX) / dstW).coerceIn(u0, 1.0)
-            val v0 = ((clippedTop - dstY) / dstH).coerceIn(0.0, 1.0)
-            val v1 = ((clippedBottom - dstY) / dstH).coerceIn(v0, 1.0)
-
-            val cropSrcX = (u0 * sw).roundToInt().coerceIn(0, sw - 1)
-            val cropSrcY = (v0 * sh).roundToInt().coerceIn(0, sh - 1)
-            val cropSrcEndX = (u1 * sw).roundToInt().coerceIn(cropSrcX + 1, sw)
-            val cropSrcEndY = (v1 * sh).roundToInt().coerceIn(cropSrcY + 1, sh)
-
-            return PresentationRect(
-                dstX = dstX,
-                dstY = dstY,
-                dstW = dstW,
-                dstH = dstH,
-                srcX = cropSrcX,
-                srcY = cropSrcY,
-                srcW = (cropSrcEndX - cropSrcX).coerceAtLeast(1),
-                srcH = (cropSrcEndY - cropSrcY).coerceAtLeast(1),
-                clippedDstX = clippedLeft,
-                clippedDstY = clippedTop,
-                clippedDstW = clippedDstW,
-                clippedDstH = clippedDstH
+        ): PresentationRect = fromSystemRect(
+            SystemInteractiveSurfaceSpec.computePresentationRect(
+                containerW = containerW,
+                containerH = containerH,
+                srcW = srcW,
+                srcH = srcH,
+                aspectRatio = aspectRatio,
+                fitMode = fitMode
             )
-        }
+        )
 
-        fun resolveBgraRowStrideBytes(width: Int, height: Int, reportedSizeOrStride: Int): Int {
-            val minStride = width.coerceAtLeast(1) * 4
-            if (reportedSizeOrStride <= 0) return minStride
-            val h = height.coerceAtLeast(1)
-            val minTotalBytes = minStride.toLong() * h.toLong()
-            return if (h > 1 && reportedSizeOrStride.toLong() >= minTotalBytes && reportedSizeOrStride % h == 0) {
-                reportedSizeOrStride / h
-            } else {
-                reportedSizeOrStride.coerceAtLeast(minStride)
-            }
-        }
+        fun resolveBgraRowStrideBytes(width: Int, height: Int, reportedSizeOrStride: Int): Int =
+            SystemInteractiveSurfaceSpec.resolveBgraRowStrideBytes(width, height, reportedSizeOrStride)
+
+        private fun fromSystemRect(rect: SystemSurfacePresentationRect): PresentationRect = PresentationRect(
+            dstX = rect.dstX,
+            dstY = rect.dstY,
+            dstW = rect.dstW,
+            dstH = rect.dstH,
+            srcX = rect.srcX,
+            srcY = rect.srcY,
+            srcW = rect.srcW,
+            srcH = rect.srcH,
+            clippedDstX = rect.clippedDstX,
+            clippedDstY = rect.clippedDstY,
+            clippedDstW = rect.clippedDstW,
+            clippedDstH = rect.clippedDstH
+        )
     }
 }

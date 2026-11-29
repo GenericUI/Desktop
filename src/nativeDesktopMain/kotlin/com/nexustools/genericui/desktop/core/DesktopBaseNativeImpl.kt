@@ -186,6 +186,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
+    internal fun setOpacityInternal(opacity: Float, notifyTree: Boolean = true) {
+        applyResolvedOpacity(opacity, notifyTree = notifyTree)
+    }
+
     protected fun applyResolvedOpacity(opacity: Float, notifyTree: Boolean = false) {
         val clamped = opacity.coerceIn(0f, 1f)
         val changed = nativeWidget.opacity != clamped
@@ -221,7 +225,11 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             }
             else -> {
                 nativeWidget.attributes.remove("customCursor")
-                nativeWidget.attributes["cursor"] = cursor.toCssString()
+                if (fallbackCssString != null) {
+                    nativeWidget.attributes["cursor"] = fallbackCssString
+                } else {
+                    nativeWidget.attributes.remove("cursor")
+                }
             }
         }
         if (lastDispatchedCursor != cursor) {
@@ -717,7 +725,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
 
         if (style.cursor != null) {
-            setCustomCursor(style.cursor)
+            setCustomCursorInternal(style.cursor)
         }
 
         val compVisHidden = lastComponentStyle?.visibility == CssVisibility.HIDDEN ||
@@ -774,13 +782,13 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         putOrRemove("styleRight", resolvedRight)
         putOrRemove("styleBottom", resolvedBottom)
         putOrRemove("styleLeft", resolvedLeft)
-        putOrRemove("top", sheet?.top ?: comp?.top?.toCssString())
-        putOrRemove("left", sheet?.left ?: comp?.left?.toCssString())
+        putOrRemove("top", sheet?.top ?: comp?.top)
+        putOrRemove("left", sheet?.left ?: comp?.left)
 
         comp?.aspectRatio?.let { nativeWidget.attributes["aspectRatio"] = it }
 
         val resolvedPosition = comp?.position?.cssValue
-            ?: sheet?.position?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: sheet?.position?.cssValue
             ?: when {
                 styleSnapshot.position == PositionMode.ABSOLUTE || "position-absolute" in tokens -> "absolute"
                 styleSnapshot.position == PositionMode.RELATIVE || "position-relative" in tokens -> "relative"
@@ -811,9 +819,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         putOrRemove("pointerEvents", resolvedPointerEvents)
 
         val resolvedOverflow = comp?.overflow?.name?.lowercase()
-            ?: sheet?.overflow?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: sheet?.overflow?.name?.lowercase()
             ?: when {
                 styleSnapshot.overflow == OverflowBehavior.HIDDEN || "overflow-hidden" in tokens -> "hidden"
+                styleSnapshot.overflow == OverflowBehavior.CLIP -> "clip"
                 styleSnapshot.overflow == OverflowBehavior.AUTO || "overflow-auto" in tokens -> "auto"
                 styleSnapshot.overflow == OverflowBehavior.SCROLL || "overflow-scroll" in tokens -> "scroll"
                 styleSnapshot.overflow == OverflowBehavior.VISIBLE -> "visible"
@@ -831,30 +840,19 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         putOrRemove("zIndex", resolvedZIndex)
         syncPointerEventsAndZIndexHooks()
 
-        val t2d = comp?.transform ?: sheet?.transform2D
-        val tStr = comp?.transform?.toCssString() ?: sheet?.transform ?: t2d?.toCssString()
-        if (t2d != null) {
-            nativeWidget.attributes["transform2D"] = t2d
-        } else {
-            nativeWidget.attributes.remove("transform2D")
-        }
-        if (tStr != null && !tStr.equals("none", ignoreCase = true)) {
-            nativeWidget.attributes["transform"] = tStr
+        val resolvedTransform = (comp?.transform ?: sheet?.transform)?.takeIf { !it.isIdentity }
+        nativeWidget.attributes.remove("transform2D")
+        if (resolvedTransform != null) {
+            nativeWidget.attributes["transform"] = resolvedTransform
         } else {
             nativeWidget.attributes.remove("transform")
         }
-        val parsedTransform = t2d?.let { CssTransform.fromTransform2D(it) }
-            ?: tStr?.let { CssTransform.parse(it) }
-        setResolvedTransform(parsedTransform)
+        setResolvedTransform(resolvedTransform)
 
         val resolvedCursor: CssCursorValue? = customCursorState
             ?: comp?.cursor
-            ?: sheet?.customCursor
-            ?: sheet?.cursor?.let { CssCursor.fromCss(it) }
-        applyCursor(
-            cursor = resolvedCursor,
-            fallbackCssString = if (resolvedCursor == null) sheet?.cursor else null
-        )
+            ?: sheet?.cursor
+        applyCursor(cursor = resolvedCursor, fallbackCssString = null)
         if (nativeWidget.attributes["cursor"] != prevCursorAttr ||
             nativeWidget.attributes["customCursor"] != prevCustomCursorAttr ||
             nativeWidget.attributes["pointerEvents"] != prevPointerEventsAttr
@@ -875,194 +873,14 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
     fun getComponentBootstrap(): ComponentBootstrap? = lastBootstrap
 
-    override fun setCustomCursor(cursor: CssCursorValue?) {
+    fun setCustomCursorInternal(cursor: CssCursorValue?) {
         if (customCursorState == cursor) return
         customCursorState = cursor
         syncResolvedLayoutAndInteractionAttributes()
     }
 
     fun getCustomCursor(): CssCursorValue? =
-        customCursorState ?: lastComponentStyle?.cursor ?: lastComputedStyle?.customCursor
-
-    // -------------------------------------------------------------------------
-    // NativeImpl Bootstrap Enum Methods
-    // -------------------------------------------------------------------------
-
-    override fun setType(type: BootstrapType?) {
-        if (styleSnapshot.type == type) return
-        styleSnapshot = styleSnapshot.copy(type = type)
-        onStyleChanged()
-    }
-
-    override fun getType(): BootstrapType? = styleSnapshot.type
-
-    override fun setOutline(outline: Boolean) {
-        if (styleSnapshot.outline == outline) return
-        styleSnapshot = styleSnapshot.copy(outline = outline)
-        onStyleChanged()
-    }
-
-    override fun isOutline(): Boolean = styleSnapshot.outline
-
-    override fun setSize(size: BootstrapSize?) {
-        if (styleSnapshot.size == size) return
-        styleSnapshot = styleSnapshot.copy(size = size)
-        onStyleChanged()
-    }
-
-    override fun getSize(): BootstrapSize? = styleSnapshot.size
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        if (styleSnapshot.backgroundType == type) return
-        styleSnapshot = styleSnapshot.copy(backgroundType = type)
-        onStyleChanged()
-    }
-
-    override fun getBackgroundType(): BootstrapType? = styleSnapshot.backgroundType
-
-    override fun setTextColorType(type: BootstrapType?) {
-        if (styleSnapshot.textColorType == type) return
-        styleSnapshot = styleSnapshot.copy(textColorType = type)
-        onStyleChanged()
-    }
-
-    override fun getTextColorType(): BootstrapType? = styleSnapshot.textColorType
-
-    override fun setBorderType(type: BootstrapType?) {
-        if (styleSnapshot.borderType == type) return
-        styleSnapshot = styleSnapshot.copy(borderType = type)
-        onStyleChanged()
-    }
-
-    override fun getBorderType(): BootstrapType? = styleSnapshot.borderType
-
-    override fun setTextAlignment(alignment: TextAlignment?) {
-        if (styleSnapshot.textAlignment == alignment) return
-        styleSnapshot = styleSnapshot.copy(textAlignment = alignment)
-        onStyleChanged()
-    }
-
-    override fun getTextAlignment(): TextAlignment? = styleSnapshot.textAlignment
-
-    override fun setFontWeight(weight: FontWeight?) {
-        if (styleSnapshot.fontWeight == weight) return
-        styleSnapshot = styleSnapshot.copy(fontWeight = weight)
-        onStyleChanged()
-    }
-
-    override fun getFontWeight(): FontWeight? = styleSnapshot.fontWeight
-
-    override fun setTextTransform(transform: TextTransform?) {
-        if (styleSnapshot.textTransform == transform) return
-        styleSnapshot = styleSnapshot.copy(textTransform = transform)
-        onStyleChanged()
-    }
-
-    override fun getTextTransform(): TextTransform? = styleSnapshot.textTransform
-
-    override fun setTextOverflow(overflow: TextOverflow?) {
-        if (styleSnapshot.textOverflow == overflow) return
-        styleSnapshot = styleSnapshot.copy(textOverflow = overflow)
-        onStyleChanged()
-    }
-
-    override fun getTextOverflow(): TextOverflow? = styleSnapshot.textOverflow
-
-    override fun setBorderRadius(radius: BorderRadiusStyle?) {
-        if (styleSnapshot.borderRadius == radius) return
-        styleSnapshot = styleSnapshot.copy(borderRadius = radius)
-        onStyleChanged()
-    }
-
-    override fun getBorderRadius(): BorderRadiusStyle? = styleSnapshot.borderRadius
-
-    override fun setShadow(shadow: ShadowElevation?) {
-        if (styleSnapshot.shadow == shadow) return
-        styleSnapshot = styleSnapshot.copy(shadow = shadow)
-        onStyleChanged()
-    }
-
-    override fun getShadow(): ShadowElevation? = styleSnapshot.shadow
-
-    override fun setDisplay(display: DisplayMode?) {
-        if (styleSnapshot.display == display) return
-        styleSnapshot = styleSnapshot.copy(display = display)
-        onStyleChanged()
-    }
-
-    override fun getDisplay(): DisplayMode? = styleSnapshot.display
-
-    override fun setFlexDirection(direction: FlexDirection?) {
-        if (styleSnapshot.flexDirection == direction) return
-        styleSnapshot = styleSnapshot.copy(flexDirection = direction)
-        onStyleChanged()
-    }
-
-    override fun getFlexDirection(): FlexDirection? = styleSnapshot.flexDirection
-
-    override fun setFlexWrap(wrap: FlexWrap?) {
-        if (styleSnapshot.flexWrap == wrap) return
-        styleSnapshot = styleSnapshot.copy(flexWrap = wrap)
-        onStyleChanged()
-    }
-
-    override fun getFlexWrap(): FlexWrap? = styleSnapshot.flexWrap
-
-    override fun setJustifyContent(justify: JustifyContent?) {
-        if (styleSnapshot.justifyContent == justify) return
-        styleSnapshot = styleSnapshot.copy(justifyContent = justify)
-        onStyleChanged()
-    }
-
-    override fun getJustifyContent(): JustifyContent? = styleSnapshot.justifyContent
-
-    override fun setAlignItems(align: AlignItems?) {
-        if (styleSnapshot.alignItems == align) return
-        styleSnapshot = styleSnapshot.copy(alignItems = align)
-        onStyleChanged()
-    }
-
-    override fun getAlignItems(): AlignItems? = styleSnapshot.alignItems
-
-    override fun setAlignSelf(align: AlignSelf?) {
-        if (styleSnapshot.alignSelf == align) return
-        styleSnapshot = styleSnapshot.copy(alignSelf = align)
-        onStyleChanged()
-    }
-
-    override fun getAlignSelf(): AlignSelf? = styleSnapshot.alignSelf
-
-    override fun setOverflow(overflow: OverflowBehavior?) {
-        if (styleSnapshot.overflow == overflow) return
-        styleSnapshot = styleSnapshot.copy(overflow = overflow)
-        onStyleChanged()
-    }
-
-    override fun getOverflow(): OverflowBehavior? = styleSnapshot.overflow
-
-    override fun setPosition(position: PositionMode?) {
-        if (styleSnapshot.position == position) return
-        styleSnapshot = styleSnapshot.copy(position = position)
-        onStyleChanged()
-    }
-
-    override fun getPosition(): PositionMode? = styleSnapshot.position
-
-    override fun setMarginAll(scale: SpacingScale?) {
-        if (styleSnapshot.marginAll == scale) return
-        styleSnapshot = styleSnapshot.copy(marginAll = scale)
-        onStyleChanged()
-    }
-
-    override fun getMarginAll(): SpacingScale? = styleSnapshot.marginAll
-
-    override fun setPaddingAll(scale: SpacingScale?) {
-        if (styleSnapshot.paddingAll == scale) return
-        styleSnapshot = styleSnapshot.copy(paddingAll = scale)
-        onStyleChanged()
-    }
-
-    override fun getPaddingAll(): SpacingScale? = styleSnapshot.paddingAll
+        customCursorState ?: lastComponentStyle?.cursor ?: lastComputedStyle?.cursor
 
     // -------------------------------------------------------------------------
     // Geometry, Visibility & Layout Resolution Helpers
@@ -1112,11 +930,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
     override fun isFocusable(): Boolean = focusableState
 
-    override fun setOpacity(opacity: Float) {
-        applyResolvedOpacity(opacity, notifyTree = true)
-    }
-
-    override fun getOpacity(): Float = nativeWidget.opacity
+    fun getOpacityInternal(): Float = nativeWidget.opacity
 
     override fun setTooltipText(tooltip: String?) {
         if (nativeWidget.tooltipText != tooltip) {
@@ -1149,7 +963,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
-    override fun setPreferredSize(size: Size?) {
+    open fun setPreferredSizeInternal(size: Size?) {
         val prevSize = nativeWidget.preferredSize
         nativeWidget.preferredSize = size
         val nextBounds = if (size != null) {
@@ -1224,7 +1038,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         return Rect(wx, wy, local.width, local.height)
     }
 
-    override fun setPadding(padding: EdgeInsets) {
+    open fun setPaddingInternal(padding: EdgeInsets) {
         val nextExplicit = if (padding == EdgeInsets.ZERO) null else padding
         val changed = explicitPadding != nextExplicit || nativeWidget.padding != padding
         explicitPadding = nextExplicit
@@ -1238,7 +1052,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
-    override fun setMargin(margin: EdgeInsets) {
+    open fun setMarginInternal(margin: EdgeInsets) {
         val nextExplicit = if (margin == EdgeInsets.ZERO) null else margin
         val changed = explicitMargin != nextExplicit || nativeWidget.margin != margin
         explicitMargin = nextExplicit
@@ -1352,7 +1166,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         if (acceptsAestheticSkinStyles()) {
             style.backgroundColor?.let { nativeWidget.attributes["backgroundColor"] = it }
                 ?: run { if (lastComponentStyle?.backgroundColor == null) nativeWidget.attributes.remove("backgroundColor") }
-            style.backgroundGradient?.let {
+            style.backgroundImage?.gradient?.let {
                 backgroundGradientState = it
                 nativeWidget.attributes["backgroundGradient"] = it
             }
@@ -1364,7 +1178,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
         if (acceptsTypographyStyles()) {
             style.textColor?.let { nativeWidget.attributes["textColor"] = it }
-            val resolvedFontSizePx = lastComponentStyle?.fontSize?.resolvePx() ?: style.fontSizePx
+            val resolvedFontSizePx = lastComponentStyle?.fontSize?.resolvePx() ?: style.fontSize?.resolvePx()
             if (resolvedFontSizePx != null) {
                 nativeWidget.attributes["fontSizePx"] = resolvedFontSizePx
             } else {
@@ -1384,10 +1198,12 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("fontWeight")
         }
         style.accentColor?.let { nativeWidget.attributes["accentColor"] = it }
-        val resolvedOp = (style.opacity ?: lastComponentStyle?.opacity ?: 1f).coerceIn(0f, 1f)
+        val resolvedOp = (lastComponentStyle?.opacity ?: style.opacity).coerceIn(0f, 1f)
         applyResolvedOpacity(resolvedOp, notifyTree = false)
-        if (style.transition != null) nativeWidget.attributes["transition"] = style.transition else nativeWidget.attributes.remove("transition")
-        if (style.backgroundImageUrl != null) nativeWidget.attributes["backgroundImageUrl"] = style.backgroundImageUrl else nativeWidget.attributes.remove("backgroundImageUrl")
+        val effTransitions = style.resolveEffectiveTransitions()
+        if (effTransitions.isNotEmpty()) nativeWidget.attributes["transition"] = effTransitions else nativeWidget.attributes.remove("transition")
+        val bgImgUrl = style.backgroundImage?.urlOrPath
+        if (bgImgUrl != null) nativeWidget.attributes["backgroundImageUrl"] = bgImgUrl else nativeWidget.attributes.remove("backgroundImageUrl")
         if (style.textShadow != null) nativeWidget.attributes["textShadow"] = style.textShadow else nativeWidget.attributes.remove("textShadow")
         if (style.boxShadow != null) nativeWidget.attributes["boxShadow"] = style.boxShadow else nativeWidget.attributes.remove("boxShadow")
         if (!acceptsAestheticSkinStyles()) {
@@ -1576,7 +1392,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             AestheticStylePolicy.isStandardButtonTagOrPrefix(tagName, componentClassPrefix)
     }
 
-    override fun setBackgroundGradient(gradient: Gradient?) {
+    open fun setBackgroundGradientInternal(gradient: Gradient?) {
         if (backgroundGradientState != gradient || nativeWidget.attributes["backgroundGradient"] != gradient) {
             backgroundGradientState = gradient
             nativeWidget.attributes["backgroundGradient"] = gradient
@@ -1584,10 +1400,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
-    override fun getBackgroundGradient(): Gradient? =
+    open fun getBackgroundGradientInternal(): Gradient? =
         backgroundGradientState
             ?: lastComponentStyle?.backgroundImage?.gradient
-            ?: lastComputedStyle?.backgroundGradient
+            ?: lastComputedStyle?.backgroundImage?.gradient
 
     override fun setHoveredState(hovered: Boolean) {
         val effective = hovered && nativeWidget.enabled
@@ -1685,7 +1501,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             ?: lastComputedStyle?.textColor
 
     fun getEffectiveBackgroundGradient(): Gradient? =
-        resolveEffectiveStyle()?.backgroundGradient
+        resolveEffectiveStyle()?.backgroundImage?.gradient
             ?: lastComponentStyle?.backgroundImage?.gradient
             ?: backgroundGradientState
 

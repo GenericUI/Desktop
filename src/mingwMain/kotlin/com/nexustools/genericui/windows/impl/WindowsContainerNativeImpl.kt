@@ -4,14 +4,18 @@ package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopContainerNativeImpl
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.style.css.CssCursorValue
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.windows.Win32ControlMessageRouter
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32LayeredStageHostHwnd
 import com.nexustools.genericui.windows.Win32NativeWindowHost
+import com.nexustools.genericui.windows.Win32OverflowScrollController
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
 import platform.windows.InvalidateRect
+import platform.windows.WM_MOUSEWHEEL
 import platform.windows.WS_CHILD
 import platform.windows.WS_CLIPCHILDREN
 import platform.windows.WS_CLIPSIBLINGS
@@ -19,13 +23,17 @@ import platform.windows.WS_VISIBLE
 
 /**
  * Retained Win32 container implementation (`"GenericUIContainerW"`, `"GenericUISemanticSurfaceW"`,
- * or `"GenericUILayeredStageHostW"` when hosting a layered interactive/video stage + overlays).
+ * or `"GenericUILayeredStageHostW"` when hosting a layered interactive/video stage + overlays)
+ * supporting HTML-like overflow clipping and dynamic `WS_VSCROLL`/`WS_HSCROLL` scrollbars via
+ * [Win32OverflowScrollController].
  */
 class WindowsContainerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIContainerW"),
     classPrefix: String = "container",
     tagName: String = "div"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix, tagName) {
+
+    internal val overflowController = Win32OverflowScrollController(this)
 
     init {
         val initialClass = resolveTargetWin32Class()
@@ -34,6 +42,17 @@ class WindowsContainerNativeImpl(
             handle = nativeWidget,
             win32ClassName = initialClass
         )
+        nativeWidget.onScrollCallback = { msg, wParam, _ ->
+            overflowController.handleScrollMessage(msg.toInt(), wParam)
+        }
+        nativeWidget.customMessageCallback = { hwnd, msg, wParam, _ ->
+            val msgInt = msg.toInt()
+            if (msgInt == WM_MOUSEWHEEL || msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG) {
+                if (overflowController.handleWheelMessage(hwnd, msgInt, wParam)) 0L else null
+            } else {
+                null
+            }
+        }
         if (initialClass == "GenericUILayeredStageHostW") {
             Win32LayeredStageHostHwnd.registerStageHost(nativeWidget, this)
         }
@@ -45,8 +64,26 @@ class WindowsContainerNativeImpl(
         resolveSemanticSurfaceSpec(Win32NativeWindowHost.isEffectivelyDarkTheme()) != null ||
             getEffectiveBackgroundColor() != null ||
             getEffectiveBackgroundGradient() != null ||
-            (resolveEffectiveStyle()?.borderWidthPx ?: 0f) > 0f -> "GenericUISemanticSurfaceW"
+            (resolveEffectiveStyle()?.borderWidth?.top?.resolvePx(
+                CssResolveContext(densityScale = Win32OverflowScrollController.resolveDensityScale(nativeWidget.hwnd))
+            ) ?: 0f) > 0f -> "GenericUISemanticSurfaceW"
         else -> "GenericUIContainerW"
+    }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        overflowController.syncOverflowPolicy(overflowX, overflowY)
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean =
+        overflowController.setScrollPosition(x, y)
+
+    override fun onNativeLayoutOverflowMetricsUpdated(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        contentWidth: Int,
+        contentHeight: Int
+    ) {
+        overflowController.updateOverflowMetrics(viewportWidth, viewportHeight, contentWidth, contentHeight)
     }
 
     private fun syncContainerWindowClassIfNeeded() {

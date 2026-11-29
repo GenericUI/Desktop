@@ -15,15 +15,54 @@ import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.gtk.Gtk4DynamicBindings
 import com.nexustools.genericui.gtk.GtkApplicationNativeImpl
 import com.nexustools.genericui.gtk.GtkWidgetHandle
+import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.style.theme.SystemThemeDetector
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.asStableRef
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.staticCFunction
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Shared retained GTK4 container materializer & child lifecycle helper supporting plain transparent
  * containers (`GtkBox + GtkCustomLayout`), `LayeredContainer` (`GtkOverlay + GtkCustomLayout`),
- * styled/semantic overlay surfaces, and overflow clipping without duplicating container plumbing.
+ * styled/semantic overlay surfaces, and HTML-like overflow / `GtkScrolledWindow` wrapping without
+ * duplicating container plumbing.
  */
 object GtkRetainedContainerSupport {
+
+    private class OverflowScrollBinding(
+        val host: DesktopBaseContainerNativeImpl<GtkWidgetHandle>,
+        var innerRootPtr: COpaquePointer,
+        var vAdjPtr: COpaquePointer? = null,
+        var hAdjPtr: COpaquePointer? = null,
+        var syncingScroll: Boolean = false
+    ) {
+        var signalRef: StableRef<OverflowScrollBinding>? = null
+
+        fun disposeSignals() {
+            signalRef?.dispose()
+            signalRef = null
+            vAdjPtr = null
+            hAdjPtr = null
+        }
+    }
+
+    private val adjValueChangedCb = staticCFunction<COpaquePointer?, COpaquePointer?, Unit> { _, userData ->
+        val binding = userData?.asStableRef<OverflowScrollBinding>()?.get() ?: return@staticCFunction
+        if (binding.syncingScroll) return@staticCFunction
+        val sx = binding.hAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentGetValue(it).roundToInt() }
+            ?: binding.host.getScrollX()
+        val sy = binding.vAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentGetValue(it).roundToInt() }
+            ?: binding.host.getScrollY()
+        val ox = binding.host.nativeWidget.attributes["overflowXEnum"] as? OverflowBehavior ?: OverflowBehavior.HIDDEN
+        val oy = binding.host.nativeWidget.attributes["overflowYEnum"] as? OverflowBehavior ?: OverflowBehavior.HIDDEN
+        val clampedX = if (ox == OverflowBehavior.CLIP || ox == OverflowBehavior.VISIBLE) 0 else sx.coerceAtLeast(0)
+        val clampedY = if (oy == OverflowBehavior.CLIP || oy == OverflowBehavior.VISIBLE) 0 else sy.coerceAtLeast(0)
+        binding.host.setStoredScrollPosition(clampedX, clampedY, fireListener = true)
+    }
 
     fun isDarkTheme(): Boolean =
         (Application.current?.getResolvedTheme() ?: GtkApplicationNativeImpl.detectGtkSystemTheme()) == ThemeMode.DARK
@@ -200,21 +239,122 @@ object GtkRetainedContainerSupport {
         GtkCustomLayoutManager.requestRelayout(parentPtr)
     }
 
-    fun syncOverflowPolicy(host: DesktopBaseContainerNativeImpl<GtkWidgetHandle>) {
-        val ptr = host.nativeWidget.realGtkWidgetPtr ?: return
-        val overflowAttr = (host.nativeWidget.attributes["overflow"] as? String)?.lowercase()
-        val overflowYAttr = host.nativeWidget.attributes["overflowY"]
-        val overflowXAttr = host.nativeWidget.attributes["overflowX"]
-        val shouldClip = host.getOverflow() == OverflowBehavior.HIDDEN ||
-            overflowAttr == "hidden" ||
-            overflowYAttr == OverflowBehavior.HIDDEN ||
-            overflowXAttr == OverflowBehavior.HIDDEN ||
-            overflowYAttr?.toString()?.equals("hidden", ignoreCase = true) == true ||
-            overflowXAttr?.toString()?.equals("hidden", ignoreCase = true) == true ||
-            "overflow-hidden" in host.nativeWidget.cachedAllClassTokens
-        Gtk4DynamicBindings.gtkWidgetSetOverflow(
-            ptr,
-            if (shouldClip) Gtk4DynamicBindings.GTK_OVERFLOW_HIDDEN else Gtk4DynamicBindings.GTK_OVERFLOW_VISIBLE
-        )
+    fun syncOverflowPolicy(
+        host: DesktopBaseContainerNativeImpl<GtkWidgetHandle>,
+        overflowX: OverflowBehavior = (host.nativeWidget.attributes["overflowXEnum"] as? OverflowBehavior) ?: OverflowBehavior.HIDDEN,
+        overflowY: OverflowBehavior = (host.nativeWidget.attributes["overflowYEnum"] as? OverflowBehavior) ?: OverflowBehavior.HIDDEN
+    ) {
+        val handle = host.nativeWidget
+        handle.attributes["overflowXEnum"] = overflowX
+        handle.attributes["overflowYEnum"] = overflowY
+
+        val ptr = handle.realGtkWidgetPtr ?: return
+        val needsScrolled = overflowX == OverflowBehavior.AUTO ||
+            overflowX == OverflowBehavior.SCROLL ||
+            overflowY == OverflowBehavior.AUTO ||
+            overflowY == OverflowBehavior.SCROLL
+
+        if (needsScrolled) {
+            var binding = handle.attributes["gtkOverflowBinding"] as? OverflowScrollBinding
+            val sw = if (handle.scrolledWindowPtr != null) {
+                handle.scrolledWindowPtr!!
+            } else {
+                val createdSw = Gtk4DynamicBindings.gtkScrolledWindowNew() ?: return
+                val innerRoot = ptr
+                binding?.disposeSignals()
+                val newBinding = OverflowScrollBinding(host = host, innerRootPtr = innerRoot)
+                binding = newBinding
+                handle.attributes["gtkOverflowBinding"] = newBinding
+                handle.scrolledWindowPtr = createdSw
+                GtkWidgetLifecycleBridge.swapLiveWidgetInParent(host, innerRoot, createdSw)
+                Gtk4DynamicBindings.gtkScrolledWindowSetChild(createdSw, innerRoot)
+
+                val ref = StableRef.create(newBinding)
+                newBinding.signalRef = ref
+                newBinding.vAdjPtr = Gtk4DynamicBindings.gtkScrolledWindowGetVadjustment(createdSw)?.also { vAdj ->
+                    LinuxGlibGioBindings.signalConnect(vAdj, "value-changed", adjValueChangedCb.reinterpret(), ref.asCPointer())
+                }
+                newBinding.hAdjPtr = Gtk4DynamicBindings.gtkScrolledWindowGetHadjustment(createdSw)?.also { hAdj ->
+                    LinuxGlibGioBindings.signalConnect(hAdj, "value-changed", adjValueChangedCb.reinterpret(), ref.asCPointer())
+                }
+                createdSw
+            }
+            Gtk4DynamicBindings.gtkScrolledWindowSetPolicy(
+                sw,
+                mapGtkPolicy(overflowX),
+                mapGtkPolicy(overflowY)
+            )
+            Gtk4DynamicBindings.gtkWidgetSetOverflow(sw, Gtk4DynamicBindings.GTK_OVERFLOW_HIDDEN)
+            binding?.innerRootPtr?.let { inner ->
+                Gtk4DynamicBindings.gtkWidgetSetOverflow(inner, Gtk4DynamicBindings.GTK_OVERFLOW_VISIBLE)
+            }
+            if (binding != null) {
+                applyScrollPositionToAdjustments(binding, host.getScrollX(), host.getScrollY())
+            }
+        } else {
+            val existingSw = handle.scrolledWindowPtr
+            val binding = handle.attributes["gtkOverflowBinding"] as? OverflowScrollBinding
+            if (existingSw != null && binding != null) {
+                val innerRoot = binding.innerRootPtr
+                binding.disposeSignals()
+                handle.attributes.remove("gtkOverflowBinding")
+                handle.scrolledWindowPtr = null
+                Gtk4DynamicBindings.gtkScrolledWindowSetChild(existingSw, null)
+                GtkWidgetLifecycleBridge.swapLiveWidgetInParent(host, existingSw, innerRoot)
+            }
+            val livePtr = handle.realGtkWidgetPtr ?: return
+            val shouldClip = overflowX != OverflowBehavior.VISIBLE || overflowY != OverflowBehavior.VISIBLE
+            Gtk4DynamicBindings.gtkWidgetSetOverflow(
+                livePtr,
+                if (shouldClip) Gtk4DynamicBindings.GTK_OVERFLOW_HIDDEN else Gtk4DynamicBindings.GTK_OVERFLOW_VISIBLE
+            )
+            val layoutPtr = handle.containerLayoutBoxPtr ?: livePtr
+            GtkCustomLayoutManager.requestRelayout(layoutPtr)
+        }
+    }
+
+    fun setScrollPosition(
+        host: DesktopBaseContainerNativeImpl<GtkWidgetHandle>,
+        x: Int,
+        y: Int
+    ): Boolean {
+        val handle = host.nativeWidget
+        val ox = (handle.attributes["overflowXEnum"] as? OverflowBehavior) ?: OverflowBehavior.HIDDEN
+        val oy = (handle.attributes["overflowYEnum"] as? OverflowBehavior) ?: OverflowBehavior.HIDDEN
+        val maxX = max(0, host.getScrollWidth() - handle.bounds.width.coerceAtLeast(0))
+        val maxY = max(0, host.getScrollHeight() - handle.bounds.height.coerceAtLeast(0))
+        val targetX = if (ox == OverflowBehavior.CLIP || ox == OverflowBehavior.VISIBLE) 0 else x.coerceIn(0, maxX)
+        val targetY = if (oy == OverflowBehavior.CLIP || oy == OverflowBehavior.VISIBLE) 0 else y.coerceIn(0, maxY)
+        host.setStoredScrollPosition(targetX, targetY, fireListener = true)
+
+        val binding = handle.attributes["gtkOverflowBinding"] as? OverflowScrollBinding
+        if (binding != null && handle.scrolledWindowPtr != null) {
+            applyScrollPositionToAdjustments(binding, targetX, targetY)
+        } else {
+            val layoutPtr = handle.containerLayoutBoxPtr ?: handle.realGtkWidgetPtr
+            GtkCustomLayoutManager.requestRelayout(layoutPtr)
+        }
+        return true
+    }
+
+    fun releaseOverflowBinding(handle: GtkWidgetHandle) {
+        (handle.attributes.remove("gtkOverflowBinding") as? OverflowScrollBinding)?.disposeSignals()
+        handle.scrolledWindowPtr = null
+    }
+
+    private fun applyScrollPositionToAdjustments(binding: OverflowScrollBinding, x: Int, y: Int) {
+        binding.syncingScroll = true
+        try {
+            binding.hAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentSetValue(it, x.toDouble()) }
+            binding.vAdjPtr?.let { Gtk4DynamicBindings.gtkAdjustmentSetValue(it, y.toDouble()) }
+        } finally {
+            binding.syncingScroll = false
+        }
+    }
+
+    private fun mapGtkPolicy(policy: OverflowBehavior): Int = when (policy) {
+        OverflowBehavior.SCROLL -> Gtk4DynamicBindings.GTK_POLICY_ALWAYS
+        OverflowBehavior.AUTO -> Gtk4DynamicBindings.GTK_POLICY_AUTOMATIC
+        OverflowBehavior.HIDDEN, OverflowBehavior.CLIP, OverflowBehavior.VISIBLE -> Gtk4DynamicBindings.GTK_POLICY_NEVER
     }
 }

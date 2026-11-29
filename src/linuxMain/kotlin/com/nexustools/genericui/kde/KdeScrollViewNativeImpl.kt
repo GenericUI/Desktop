@@ -5,6 +5,7 @@ package com.nexustools.genericui.kde
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopScrollViewNativeImpl
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -33,6 +34,26 @@ open class KdeScrollViewNativeImpl(
 
         nativeWidget.attachToQWidget(saPtr, "QScrollArea", customPainted = false)
         KdePainterSupport.attachStandardInputHooks(saPtr, this, KdeVTableBridge.HOOK_RESIZE, dispatchLeftClickOnRelease = false)
+        syncOverflowPolicy(OverflowBehavior.AUTO, OverflowBehavior.AUTO)
+
+        KdeDynamicBindings.scrollAreaHBar(saPtr)?.let { hBar ->
+            KdeVTableBridge.connectSignal(hBar, "valueChanged(int)") { args ->
+                if (suppressScrollSignal) return@connectSignal
+                val nx = KdeVTableBridge.readSignalArgInt(args, 1) ?: KdeDynamicBindings.getSliderValue(hBar)
+                val clampedX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) 0 else nx.coerceAtLeast(0)
+                updateScrollPositionFromHost(clampedX, scrollY)
+                setStoredScrollPosition(clampedX, scrollY, fireListener = true)
+            }
+        }
+        KdeDynamicBindings.scrollAreaVBar(saPtr)?.let { vBar ->
+            KdeVTableBridge.connectSignal(vBar, "valueChanged(int)") { args ->
+                if (suppressScrollSignal) return@connectSignal
+                val ny = KdeVTableBridge.readSignalArgInt(args, 1) ?: KdeDynamicBindings.getSliderValue(vBar)
+                val clampedY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) 0 else ny.coerceAtLeast(0)
+                updateScrollPositionFromHost(scrollX, clampedY)
+                setStoredScrollPosition(scrollX, clampedY, fireListener = true)
+            }
+        }
 
         KdeVTableBridge.attachWidgetHooks(saPtr, KdeVTableBridge.HOOK_RESIZE) {
             onResize = { _, w, h ->
@@ -92,8 +113,34 @@ open class KdeScrollViewNativeImpl(
         }
     }
 
+    private fun mapQtPolicy(policy: OverflowBehavior): Int = when (policy) {
+        OverflowBehavior.SCROLL -> KdeDynamicBindings.SCROLLBAR_ALWAYS_ON
+        OverflowBehavior.AUTO -> KdeDynamicBindings.SCROLLBAR_AS_NEEDED
+        OverflowBehavior.HIDDEN, OverflowBehavior.CLIP, OverflowBehavior.VISIBLE -> KdeDynamicBindings.SCROLLBAR_ALWAYS_OFF
+    }
+
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        val saPtr = nativeWidget.qWidgetPtr
+        if (saPtr != null && !nativeWidget.kdeDestroyed) {
+            KdeDynamicBindings.scrollAreaSetScrollBarPolicies(saPtr, mapQtPolicy(overflowX), mapQtPolicy(overflowY))
+        }
+        val nextX = if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) 0 else scrollX
+        val nextY = if (overflowY == OverflowBehavior.CLIP || overflowY == OverflowBehavior.VISIBLE) 0 else scrollY
+        if (nextX != scrollX || nextY != scrollY) {
+            scrollTo(nextX, nextY)
+        }
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean {
+        scrollTo(x, y)
+        return true
+    }
+
     override fun scrollTo(x: Int, y: Int) {
-        super.scrollTo(x, y)
+        val targetX = if (overflowXState == OverflowBehavior.CLIP || overflowXState == OverflowBehavior.VISIBLE) 0 else x.coerceAtLeast(0)
+        val targetY = if (overflowYState == OverflowBehavior.CLIP || overflowYState == OverflowBehavior.VISIBLE) 0 else y.coerceAtLeast(0)
+        super.scrollTo(targetX, targetY)
+        setStoredScrollPosition(targetX, targetY, fireListener = true)
         syncScrollBarsFromState()
     }
 
@@ -120,13 +167,13 @@ open class KdeScrollViewNativeImpl(
     override fun onNativeVisibilityChanged(visible: Boolean) { nativeWidget.syncVisibilityToNative(visible) }
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
 

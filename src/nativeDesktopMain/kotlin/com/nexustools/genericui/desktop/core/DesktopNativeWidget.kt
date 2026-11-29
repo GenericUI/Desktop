@@ -111,7 +111,11 @@ open class DesktopNativeWidget(
                     is String -> out[k] = v
                     is Number -> out[k] = v.toString()
                     is Boolean -> out[k] = v.toString()
-                    is com.nexustools.genericui.style.css.CssLength -> out[k] = v.toCssString()
+                    is com.nexustools.genericui.style.css.CssLength -> out[k] = when {
+                        v.isAuto -> "auto"
+                        v.isNone -> "none"
+                        else -> "${v.value}${v.unit.symbol}"
+                    }
                     is com.nexustools.genericui.style.css.CssAspectRatio -> out[k] = v.numericRatio.toString()
                 }
             }

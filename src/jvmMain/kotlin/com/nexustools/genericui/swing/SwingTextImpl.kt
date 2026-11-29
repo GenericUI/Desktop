@@ -55,13 +55,13 @@ class SwingTextImpl(
         val computed = lastComputedStyle
         val isBadge = isBadge()
 
-        val compAlign = compStyle?.getTextAlign()
-        val computedAlign = computed?.textAlign?.trim()?.lowercase()
+        val compAlign = compStyle?.textAlign
+        val computedAlign = computed?.textAlign
         val bootAlign = styleSnapshot.textAlignment
         nativeWidget.horizontalAlignment = when {
-            compAlign == TextAlignment.CENTER || computedAlign == "center" || bootAlign == TextAlignment.CENTER ->
+            compAlign == TextAlignment.CENTER || computedAlign == TextAlignment.CENTER || bootAlign == TextAlignment.CENTER ->
                 SwingConstants.CENTER
-            compAlign == TextAlignment.END || computedAlign == "right" || computedAlign == "end" || bootAlign == TextAlignment.END ->
+            compAlign == TextAlignment.END || computedAlign == TextAlignment.END || bootAlign == TextAlignment.END ->
                 SwingConstants.RIGHT
             isBadge -> SwingConstants.CENTER
             else -> SwingConstants.LEFT
@@ -89,13 +89,13 @@ class SwingTextImpl(
         val baseFont = nativeWidget.font
         if (baseFont != null) {
             val attrs = HashMap<TextAttribute, Any?>()
-            val textDecoration = compStyle?.getTextDecoration() ?: computed?.textDecoration
+            val textDecoration = compStyle?.textDecoration ?: computed?.textDecoration
             if (textDecoration == CssTextDecoration.UNDERLINE) {
                 attrs[TextAttribute.UNDERLINE] = TextAttribute.UNDERLINE_ON
             } else if (textDecoration == CssTextDecoration.LINE_THROUGH) {
                 attrs[TextAttribute.STRIKETHROUGH] = TextAttribute.STRIKETHROUGH_ON
             }
-            val letterSpacingPx = (compStyle?.getLetterSpacing() ?: computed?.letterSpacing)?.resolvePx()
+            val letterSpacingPx = (compStyle?.letterSpacing ?: computed?.letterSpacing)?.resolvePx()
             if (letterSpacingPx != null && letterSpacingPx != 0f) {
                 attrs[TextAttribute.TRACKING] = (letterSpacingPx / baseFont.size2D.coerceAtLeast(1f)).toDouble()
             }
@@ -114,8 +114,7 @@ class SwingTextImpl(
 
     internal fun shouldNoWrap(): Boolean {
         if (maxLinesVal == 1) return true
-        val ws = lastComponentStyle?.getWhiteSpace()
-            ?: lastComputedStyle?.whiteSpace?.let { raw -> CssWhiteSpace.entries.firstOrNull { it.cssValue.equals(raw, true) } }
+        val ws = lastComponentStyle?.whiteSpace ?: lastComputedStyle?.whiteSpace
         return ws == CssWhiteSpace.NOWRAP || ws == CssWhiteSpace.PRE
     }
 
@@ -160,7 +159,7 @@ class SwingTextImpl(
 
     private fun applyDisplayText() {
         val safeRawText = (rawText as String?) ?: ""
-        val transform = lastComponentStyle?.getTextTransform() ?: lastComputedStyle?.textTransform ?: styleSnapshot.textTransform
+        val transform = lastComponentStyle?.textTransform ?: lastComputedStyle?.textTransform ?: styleSnapshot.textTransform
         val transformed = when (transform) {
             TextTransform.UPPERCASE -> safeRawText.uppercase()
             TextTransform.LOWERCASE -> safeRawText.lowercase()

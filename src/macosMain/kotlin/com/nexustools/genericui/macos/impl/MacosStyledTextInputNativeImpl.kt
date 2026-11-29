@@ -470,7 +470,9 @@ class MacosStyledTextInputNativeImpl(
 
     private fun resolveEditorFont(visuals: StyledVisualSpec): NSFont {
         val base = MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 13.0, false)
-        val px = visuals.fontSizePx?.takeIf { it > 0f }?.toDouble() ?: lastComputedStyle?.fontSizePx?.toDouble() ?: base.pointSize
+        val px = visuals.fontSizePx?.takeIf { it > 0f }?.toDouble()
+            ?: lastComputedStyle?.fontSize?.resolvePx()?.toDouble()
+            ?: base.pointSize
         val numericWeight = visuals.fontWeightNumeric ?: lastComputedStyle?.fontWeightNumeric
         val weightFloat = when {
             numericWeight != null && numericWeight >= 700 -> NSFontWeightBold
@@ -480,12 +482,13 @@ class MacosStyledTextInputNativeImpl(
             numericWeight != null && numericWeight <= 300 -> NSFontWeightLight
             else -> NSFontWeightRegular
         }
-        val familyName = (visuals.fontFamily ?: lastComputedStyle?.fontFamily)
+        val familyName = visuals.fontFamily
             ?.trim()
             ?.split(',')
             ?.firstOrNull()
             ?.trim()
             ?.trim('\'', '"')
+            ?: lastComputedStyle?.fontFamily?.resolvedPrimaryName()
         var font = if (!familyName.isNullOrEmpty() &&
             !familyName.equals("system-ui", ignoreCase = true) &&
             !familyName.equals("sans-serif", ignoreCase = true) &&
@@ -561,7 +564,7 @@ class MacosStyledTextInputNativeImpl(
             syncMultilinePlaceholderVisibility()
 
             host.setHidden(!nativeWidget.visible)
-            host.setAlphaValue(getOpacity().coerceIn(0f, 1f).toDouble())
+            host.setAlphaValue(getOpacityInternal().coerceIn(0f, 1f).toDouble())
             host.setToolTip(nativeWidget.tooltipText)
             MacosFocusSupport.applyFocusable(host, nativeWidget.isEffectivelyFocusable())
         } finally {
@@ -598,11 +601,11 @@ class MacosStyledTextInputNativeImpl(
         val isDark = MacosAppKitAppearance.isDarkTheme(nativeWidget)
         val computed = lastComputedStyle
 
-        host.setAlphaValue(getOpacity().coerceIn(0f, 1f).toDouble())
+        host.setAlphaValue(getOpacityInternal().coerceIn(0f, 1f).toDouble())
         host.surfaceSupport.applyStyledVisuals(
             spec = visuals,
             cornerRadii = computed?.borderRadius,
-            boxShadow = computed?.boxShadowList?.shadows?.firstOrNull(),
+            boxShadow = computed?.boxShadow?.shadows?.firstOrNull(),
             isFocused = isFocusedState(),
             clipOverflow = false,
             darkTheme = isDark,
@@ -753,11 +756,11 @@ class MacosStyledTextInputNativeImpl(
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
         if (property.equals("opacity", ignoreCase = true)) {
-            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
-            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
+            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
+            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
-            setOpacity(targetAlpha)
+            setOpacityInternal(targetAlpha)
             if (spec.durationMs <= 0f) {
                 onComplete()
             }

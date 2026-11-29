@@ -68,7 +68,7 @@ open class KdeStyledButtonNativeImpl(
             gradientOverride = grad,
             backdropFilterOverride = backdrop,
             focused = focused,
-            opacity = visuals.opacity ?: getOpacity(),
+            opacity = visuals.opacity ?: getOpacityInternal(),
             isPressed = pressed,
             isHovered = hovered
         )
@@ -76,7 +76,7 @@ open class KdeStyledButtonNativeImpl(
         val label = getText()
         if (label.isNotEmpty()) {
             val textColor = visuals.textColor ?: getEffectiveTextColor() ?: RgbaColor(0x23, 0x26, 0x29)
-            val fontSize = computed?.fontSizePx ?: (nativeWidget.attributes["fontSizePx"] as? Number)?.toFloat() ?: 14f
+            val fontSize = computed?.fontSize?.resolvePx() ?: (nativeWidget.attributes["fontSizePx"] as? Number)?.toFloat() ?: 14f
             val bold = (computed?.fontWeightNumeric ?: 400) >= 600
             KdeDynamicBindings.painterDrawText(
                 p = painter,
@@ -88,7 +88,7 @@ open class KdeStyledButtonNativeImpl(
                 color = textColor,
                 fontSizePx = fontSize,
                 fontWeight = if (bold) 700 else 400,
-                fontFamily = computed?.fontFamily,
+                fontFamily = computed?.fontFamily?.resolvedPrimaryName(),
                 alignmentFlags = KdeDynamicBindings.ALIGN_CENTER
             )
         }
@@ -98,7 +98,7 @@ open class KdeStyledButtonNativeImpl(
         val base = super.measureIntrinsicSize(maxWidth, maxHeight)
         val label = getText()
         if (label.isEmpty()) return base
-        val fontSize = lastComputedStyle?.fontSizePx ?: (nativeWidget.attributes["fontSizePx"] as? Number)?.toFloat() ?: 14f
+        val fontSize = lastComputedStyle?.fontSize?.resolvePx() ?: (nativeWidget.attributes["fontSizePx"] as? Number)?.toFloat() ?: 14f
         val measured = KdeDynamicBindings.measureTextSize(label, fontSize)
         return Size(
             maxOf(base.width.toFloat(), (measured.first + 24.0).toFloat()),
@@ -116,13 +116,13 @@ open class KdeStyledButtonNativeImpl(
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
     override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
     override fun onNativeTooltipChanged(tooltip: String?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, nativeWidget.isSelfPointerEventsNone(), tooltip, getOpacityInternal())
     }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, cursor, nativeWidget.isSelfPointerEventsNone(), nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) {
-        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacity())
+        KdePainterSupport.applyCommonWidgetProperties(nativeWidget, customCursorState, pointerEventsNone, nativeWidget.tooltipText, getOpacityInternal())
     }
     override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
     override fun onNativeZIndexChanged(zIndex: Int) { KdePainterSupport.restackParentByZOrder(nativeWidget) }

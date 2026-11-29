@@ -164,7 +164,7 @@ internal object MacosAppKitAppearance {
         defaultSizePt: Double = 13.0,
         defaultBold: Boolean = false
     ): NSFont {
-        val px = style?.fontSizePx?.toDouble()
+        val px = style?.fontSize?.resolvePx()?.toDouble()
             ?: when (snapshot?.size) {
                 com.nexustools.genericui.enums.bootstrap.BootstrapSize.SM -> 12.0
                 com.nexustools.genericui.enums.bootstrap.BootstrapSize.LG -> 16.0
@@ -181,7 +181,7 @@ internal object MacosAppKitAppearance {
             bold -> NSFontWeightSemibold
             else -> NSFontWeightRegular
         }
-        val familyName = style?.fontFamily?.trim()?.split(',')?.firstOrNull()?.trim()?.trim('\'', '"')
+        val familyName = style?.fontFamily?.resolvedPrimaryName()
         var font = if (!familyName.isNullOrEmpty() &&
             !familyName.equals("system-ui", ignoreCase = true) &&
             !familyName.equals("sans-serif", ignoreCase = true) &&
@@ -202,7 +202,7 @@ internal object MacosAppKitAppearance {
     }
 
     fun resolveAlignment(style: ComputedStyle?, defaultAlignment: NSTextAlignment = NSTextAlignmentLeft): NSTextAlignment {
-        val align = style?.textAlign?.lowercase() ?: return defaultAlignment
+        val align = style?.textAlign?.name?.lowercase() ?: return defaultAlignment
         return when (align) {
             "center" -> NSTextAlignmentCenter
             "right", "end" -> NSTextAlignmentRight
@@ -232,7 +232,7 @@ internal object MacosAppKitAppearance {
         if (strikethrough || "line-through" in deco) {
             attrs[NSStrikethroughStyleAttributeName] = NSNumber.numberWithInteger(NSUnderlineStyleSingle.toLong())
         }
-        val fontSizePx = style?.fontSizePx ?: defaultFont.pointSize.toFloat()
+        val fontSizePx = style?.fontSize?.resolvePx() ?: defaultFont.pointSize.toFloat()
         val pStyle = NSMutableParagraphStyle()
         pStyle.setAlignment(alignment)
         if (applyLineHeight) {

@@ -15,25 +15,86 @@ import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.window.TitleBar
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class LinuxTitleBarDetectorAndRendererTest {
+private class FakeWindowActions : LinuxTitleBarWindowActions {
+    var closeCount = 0
+    var minimizeCount = 0
+    var maximizeCount = 0
+    var menuCount = 0
+    var keepAboveCount = 0
+    var keepBelowCount = 0
+    var allDesktopsCount = 0
+    var shadeCount = 0
+    var moveCount = 0
+    var dblMaxCount = 0
 
-    @AfterTest
-    fun tearDown() {
+    override fun onClose() { closeCount++ }
+    override fun onMinimize() { minimizeCount++ }
+    override fun onMaximizeOrRestore() { maximizeCount++ }
+    override fun onShowWindowMenu(screenX: Int, screenY: Int) { menuCount++ }
+    override fun onToggleKeepAbove() { keepAboveCount++ }
+    override fun onToggleKeepBelow() { keepBelowCount++ }
+    override fun onToggleAllDesktops() { allDesktopsCount++ }
+    override fun onToggleShade() { shadeCount++ }
+    override fun onStartSystemMove() { moveCount++ }
+    override fun onDoubleClickMaximize() { dblMaxCount++ }
+}
+private class RecordingTitleBarCanvas : LinuxTitleBarCanvas {
+    data class CircleCall(val cx: Float, val cy: Float, val radius: Float, val color: RgbaColor)
+    data class LineCall(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val color: RgbaColor)
+    data class TextCall(val text: String, val bounds: Rect, val color: RgbaColor, val centered: Boolean)
+    data class ArgbBlitCall(val firstPixel: Int, val width: Int, val height: Int, val dstRect: Rect)
+
+    var gradientTopRoundedCount = 0
+    val circleFills = ArrayList<CircleCall>()
+    val circleStrokes = ArrayList<CircleCall>()
+    val lines = ArrayList<LineCall>()
+    val drawnTexts = ArrayList<TextCall>()
+    val argbBlits = ArrayList<ArgbBlitCall>()
+
+    override fun save() {}
+    override fun restore() {}
+    override fun clipRect(rect: Rect) {}
+    override fun fillRect(rect: Rect, color: RgbaColor) {}
+    override fun fillTopRoundedRect(rect: Rect, topRadiusPx: Float, color: RgbaColor) {}
+    override fun fillLinearGradientTopRounded(rect: Rect, topRadiusPx: Float, topColor: RgbaColor, bottomColor: RgbaColor) {
+        gradientTopRoundedCount++
+    }
+    override fun fillRoundedRect(rect: Rect, radiusPx: Float, color: RgbaColor) {}
+    override fun strokeRoundedRect(rect: Rect, radiusPx: Float, color: RgbaColor, strokeWidthPx: Float) {}
+    override fun fillCircle(cx: Float, cy: Float, radius: Float, color: RgbaColor) {
+        circleFills.add(CircleCall(cx, cy, radius, color))
+    }
+    override fun strokeCircle(cx: Float, cy: Float, radius: Float, color: RgbaColor, strokeWidthPx: Float) {
+        circleStrokes.add(CircleCall(cx, cy, radius, color))
+    }
+    override fun drawLine(x1: Float, y1: Float, x2: Float, y2: Float, color: RgbaColor, strokeWidthPx: Float) {
+        lines.add(LineCall(x1, y1, x2, y2, color))
+    }
+    override fun drawText(text: String, bounds: Rect, color: RgbaColor, fontSizePx: Float, bold: Boolean, centered: Boolean) {
+        drawnTexts.add(TextCall(text, bounds, color, centered))
+    }
+    override fun measureTextWidth(text: String, fontSizePx: Float, bold: Boolean): Int =
+        text.length * 7
+    override fun drawArgbPixels(pixels: IntArray, srcWidth: Int, srcHeight: Int, dstRect: Rect, opacity: Float) {
+        argbBlits.add(ArgbBlitCall(pixels.firstOrNull() ?: 0, srcWidth, srcHeight, dstRect))
+    }
+}
+
+@JestSuite
+val linuxTitleBarDetectorAndRendererSuite: JestSuiteNode = jestSuite("LinuxTitleBarDetectorAndRendererTest") {
+    afterEach {
+
         LinuxTitleBarProfileManager.setTestProfileOverride(null)
+
     }
 
-    @Test
-    fun detectsAllElevenYaruVariantsLightDarkAndButtonLayouts() {
+
+    it("detectsAllElevenYaruVariantsLightDarkAndButtonLayouts") {
+
         val variants = listOf(
             "Yaru",
             "Yaru-purple",
@@ -57,21 +118,18 @@ class LinuxTitleBarDetectorAndRendererTest {
                     gnomeWmButtonLayout = ":minimize,maximize,close"
                 )
             )
-            assertEquals(LinuxWmType.MUTTER_YARU, lightProfile.wmType)
-            assertEquals(LinuxTitleBarThemeFamily.YARU, lightProfile.themeFamily)
-            assertTrue(lightProfile.isReplicable)
-            assertNull(lightProfile.fallbackReason)
-            assertFalse(lightProfile.palette.isDark)
-            assertTrue(lightProfile.metrics.buttonCircular)
-            assertEquals(emptyList(), lightProfile.leftButtons)
-            assertEquals(
-                listOf(
+            expect(lightProfile.wmType).toEqual(LinuxWmType.MUTTER_YARU)
+            expect(lightProfile.themeFamily).toEqual(LinuxTitleBarThemeFamily.YARU)
+            expect(lightProfile.isReplicable).toBe(true)
+            expect(lightProfile.fallbackReason).toBeNull()
+            expect(lightProfile.palette.isDark).toBe(false)
+            expect(lightProfile.metrics.buttonCircular).toBe(true)
+            expect(lightProfile.leftButtons).toEqual(emptyList())
+            expect(lightProfile.rightButtons).toEqual(listOf(
                     LinuxTitleButtonKind.MINIMIZE,
                     LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE,
                     LinuxTitleButtonKind.CLOSE
-                ),
-                lightProfile.rightButtons
-            )
+                ))
             seenAccents.add(lightProfile.palette.accentColor)
 
             val darkProfile = LinuxWmDetector.detectFromSnapshot(
@@ -82,25 +140,24 @@ class LinuxTitleBarDetectorAndRendererTest {
                     gnomeWmButtonLayout = "close,minimize,maximize:"
                 )
             )
-            assertEquals(LinuxWmType.MUTTER_YARU, darkProfile.wmType)
-            assertTrue(darkProfile.isReplicable)
-            assertTrue(darkProfile.palette.isDark)
-            assertEquals(lightProfile.palette.accentColor, darkProfile.palette.accentColor)
-            assertEquals(
-                listOf(
+            expect(darkProfile.wmType).toEqual(LinuxWmType.MUTTER_YARU)
+            expect(darkProfile.isReplicable).toBe(true)
+            expect(darkProfile.palette.isDark).toBe(true)
+            expect(darkProfile.palette.accentColor).toEqual(lightProfile.palette.accentColor)
+            expect(darkProfile.leftButtons).toEqual(listOf(
                     LinuxTitleButtonKind.CLOSE,
                     LinuxTitleButtonKind.MINIMIZE,
                     LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE
-                ),
-                darkProfile.leftButtons
-            )
-            assertEquals(emptyList(), darkProfile.rightButtons)
+                ))
+            expect(darkProfile.rightButtons).toEqual(emptyList())
         }
-        assertEquals(11, seenAccents.size, "Expected 11 distinct Yaru accent colors")
+        expect(seenAccents.size).toEqual(11)
+
     }
 
-    @Test
-    fun detectsLibadwaitaNineGnomeAccentsAndPortalFallbacks() {
+
+    it("detectsLibadwaitaNineGnomeAccentsAndPortalFallbacks") {
+
         val gnomeAccents = listOf("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")
         val seenAccents = HashSet<RgbaColor>()
         for (accent in gnomeAccents) {
@@ -114,14 +171,14 @@ class LinuxTitleBarDetectorAndRendererTest {
                     gnomeWmButtonLayout = ":close"
                 )
             )
-            assertEquals(LinuxWmType.MUTTER_LIBADWAITA, profile.wmType)
-            assertEquals(LinuxTitleBarThemeFamily.LIBADWAITA, profile.themeFamily)
-            assertTrue(profile.isReplicable)
-            assertTrue(profile.palette.isDark)
-            assertEquals(listOf(LinuxTitleButtonKind.CLOSE), profile.rightButtons)
+            expect(profile.wmType).toEqual(LinuxWmType.MUTTER_LIBADWAITA)
+            expect(profile.themeFamily).toEqual(LinuxTitleBarThemeFamily.LIBADWAITA)
+            expect(profile.isReplicable).toBe(true)
+            expect(profile.palette.isDark).toBe(true)
+            expect(profile.rightButtons).toEqual(listOf(LinuxTitleButtonKind.CLOSE))
             seenAccents.add(profile.palette.accentColor)
         }
-        assertEquals(9, seenAccents.size)
+        expect(seenAccents.size).toEqual(9)
 
         val customPortalAccent = RgbaColor(42, 180, 200)
         val portalProfile = LinuxWmDetector.detectFromSnapshot(
@@ -132,14 +189,16 @@ class LinuxTitleBarDetectorAndRendererTest {
                 portalAccentColor = customPortalAccent
             )
         )
-        assertEquals(LinuxWmType.MUTTER_LIBADWAITA, portalProfile.wmType)
-        assertTrue(portalProfile.isReplicable)
-        assertTrue(portalProfile.palette.isDark)
-        assertEquals(customPortalAccent, portalProfile.palette.accentColor)
+        expect(portalProfile.wmType).toEqual(LinuxWmType.MUTTER_LIBADWAITA)
+        expect(portalProfile.isReplicable).toBe(true)
+        expect(portalProfile.palette.isDark).toBe(true)
+        expect(portalProfile.palette.accentColor).toEqual(customPortalAccent)
+
     }
 
-    @Test
-    fun detectsKwinBreezeParsesAllButtonNamesBreezeRcAndKdeGlobals() {
+
+    it("detectsKwinBreezeParsesAllButtonNamesBreezeRcAndKdeGlobals") {
+
         val kwinRc = """
             [org.kde.kdecoration2]
             library=org.kde.breeze
@@ -179,49 +238,40 @@ class LinuxTitleBarDetectorAndRendererTest {
             )
         )
 
-        assertEquals(LinuxWmType.KWIN_BREEZE, profile.wmType)
-        assertEquals(LinuxTitleBarThemeFamily.BREEZE, profile.themeFamily)
-        assertTrue(profile.isReplicable)
-        assertNull(profile.fallbackReason)
-        assertTrue(profile.palette.isDark)
-        assertTrue(profile.palette.outlineCloseButton)
-        assertTrue(profile.metrics.drawMaximizedBorder)
-        assertEquals(24, profile.metrics.buttonWidthPx)
-        assertEquals(RgbaColor(120, 200, 80), profile.palette.accentColor)
-        assertEquals(RgbaColor(245, 246, 247), profile.palette.activeTitleText)
-        assertEquals(RgbaColor(135, 140, 145), profile.palette.inactiveTitleText)
-        assertNotEquals(profile.palette.activeBgTop, profile.palette.activeBgBottom)
+        expect(profile.wmType).toEqual(LinuxWmType.KWIN_BREEZE)
+        expect(profile.themeFamily).toEqual(LinuxTitleBarThemeFamily.BREEZE)
+        expect(profile.isReplicable).toBe(true)
+        expect(profile.fallbackReason).toBeNull()
+        expect(profile.palette.isDark).toBe(true)
+        expect(profile.palette.outlineCloseButton).toBe(true)
+        expect(profile.metrics.drawMaximizedBorder).toBe(true)
+        expect(profile.metrics.buttonWidthPx).toEqual(24)
+        expect(profile.palette.accentColor).toEqual(RgbaColor(120, 200, 80))
+        expect(profile.palette.activeTitleText).toEqual(RgbaColor(245, 246, 247))
+        expect(profile.palette.inactiveTitleText).toEqual(RgbaColor(135, 140, 145))
+        expect(profile.palette.activeBgBottom).not.toEqual(profile.palette.activeBgTop)
 
-        assertEquals(
-            listOf(
+        expect(profile.leftButtons).toEqual(listOf(
                 LinuxTitleButtonKind.MENU,
                 LinuxTitleButtonKind.MENU,
                 LinuxTitleButtonKind.ON_ALL_DESKTOPS,
                 LinuxTitleButtonKind.CONTEXT_HELP,
                 LinuxTitleButtonKind.SPACER
-            ),
-            profile.leftButtons
-        )
-        assertEquals(
-            listOf(
+            ))
+        expect(profile.rightButtons).toEqual(listOf(
                 LinuxTitleButtonKind.KEEP_ABOVE,
                 LinuxTitleButtonKind.KEEP_BELOW,
                 LinuxTitleButtonKind.MINIMIZE,
                 LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE,
                 LinuxTitleButtonKind.CLOSE
-            ),
-            profile.rightButtons
-        )
+            ))
 
         // Default KWin button layout when ButtonsOnLeft/ButtonsOnRight keys are absent, plus explicit empty left override
         val defaultButtons = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(xdgCurrentDesktop = "KDE", ewmhWmName = "KWin")
         )
-        assertEquals(listOf(LinuxTitleButtonKind.MENU), defaultButtons.leftButtons)
-        assertEquals(
-            listOf(LinuxTitleButtonKind.MINIMIZE, LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE, LinuxTitleButtonKind.CLOSE),
-            defaultButtons.rightButtons
-        )
+        expect(defaultButtons.leftButtons).toEqual(listOf(LinuxTitleButtonKind.MENU))
+        expect(defaultButtons.rightButtons).toEqual(listOf(LinuxTitleButtonKind.MINIMIZE, LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE, LinuxTitleButtonKind.CLOSE))
 
         val emptyLeft = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(
@@ -230,12 +280,14 @@ class LinuxTitleBarDetectorAndRendererTest {
                 kwinRcContent = "[org.kde.kdecoration2]\nButtonsOnLeft=\nButtonsOnRight=IX\n"
             )
         )
-        assertEquals(emptyList(), emptyLeft.leftButtons)
-        assertEquals(listOf(LinuxTitleButtonKind.MINIMIZE, LinuxTitleButtonKind.CLOSE), emptyLeft.rightButtons)
+        expect(emptyLeft.leftButtons).toEqual(emptyList())
+        expect(emptyLeft.rightButtons).toEqual(listOf(LinuxTitleButtonKind.MINIMIZE, LinuxTitleButtonKind.CLOSE))
+
     }
 
-    @Test
-    fun detectsMuffinMintYTenAccentsAndRejectsCustomMetacity() {
+
+    it("detectsMuffinMintYTenAccentsAndRejectsCustomMetacity") {
+
         val accents = listOf("Aqua", "Blue", "Brown", "Grey", "Orange", "Pink", "Purple", "Red", "Sand", "Teal")
         val seenAccents = HashSet<RgbaColor>()
         for (accent in accents) {
@@ -247,10 +299,10 @@ class LinuxTitleBarDetectorAndRendererTest {
                     cinnamonWmButtonLayout = ":minimize,maximize,close"
                 )
             )
-            assertEquals(LinuxWmType.MUFFIN_MINT_Y, light.wmType)
-            assertEquals(LinuxTitleBarThemeFamily.MINT_Y, light.themeFamily)
-            assertTrue(light.isReplicable)
-            assertFalse(light.palette.isDark)
+            expect(light.wmType).toEqual(LinuxWmType.MUFFIN_MINT_Y)
+            expect(light.themeFamily).toEqual(LinuxTitleBarThemeFamily.MINT_Y)
+            expect(light.isReplicable).toBe(true)
+            expect(light.palette.isDark).toBe(false)
             seenAccents.add(light.palette.accentColor)
 
             val dark = LinuxWmDetector.detectFromSnapshot(
@@ -260,11 +312,11 @@ class LinuxTitleBarDetectorAndRendererTest {
                     cinnamonWmTheme = "Mint-Y-Dark-$accent"
                 )
             )
-            assertTrue(dark.isReplicable)
-            assertTrue(dark.palette.isDark)
-            assertEquals(light.palette.accentColor, dark.palette.accentColor)
+            expect(dark.isReplicable).toBe(true)
+            expect(dark.palette.isDark).toBe(true)
+            expect(dark.palette.accentColor).toEqual(light.palette.accentColor)
         }
-        assertEquals(10, seenAccents.size)
+        expect(seenAccents.size).toEqual(10)
 
         val rejected = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(
@@ -273,13 +325,15 @@ class LinuxTitleBarDetectorAndRendererTest {
                 cinnamonWmTheme = "Mint-X"
             )
         )
-        assertFalse(rejected.isReplicable)
-        assertEquals(LinuxTitleBarThemeFamily.NONE, rejected.themeFamily)
-        assertNotNull(rejected.fallbackReason)
+        expect(rejected.isReplicable).toBe(false)
+        expect(rejected.themeFamily).toEqual(LinuxTitleBarThemeFamily.NONE)
+        expect(rejected.fallbackReason).toBeNotNull()
+
     }
 
-    @Test
-    fun detectsXfwm4DecodesXpmAndPngSpritesAndRejectsMissingAssets() {
+
+    it("detectsXfwm4DecodesXpmAndPngSpritesAndRejectsMissingAssets") {
+
         val sampleXpm = """
             /* XPM */
             static char * close_active_xpm[] = {
@@ -347,41 +401,38 @@ class LinuxTitleBarDetectorAndRendererTest {
                 xfwm4ThemeFiles = themeFiles
             )
         )
-        assertEquals(LinuxWmType.XFWM4, profile.wmType)
-        assertEquals(LinuxTitleBarThemeFamily.XFWM4_THEME, profile.themeFamily)
-        assertTrue(profile.isReplicable)
-        assertNotNull(profile.xfwm4Assets)
-        assertEquals(listOf(LinuxTitleButtonKind.MENU, LinuxTitleButtonKind.ON_ALL_DESKTOPS), profile.leftButtons)
-        assertEquals(
-            listOf(
+        expect(profile.wmType).toEqual(LinuxWmType.XFWM4)
+        expect(profile.themeFamily).toEqual(LinuxTitleBarThemeFamily.XFWM4_THEME)
+        expect(profile.isReplicable).toBe(true)
+        expect(profile.xfwm4Assets).toBeNotNull()
+        expect(profile.leftButtons).toEqual(listOf(LinuxTitleButtonKind.MENU, LinuxTitleButtonKind.ON_ALL_DESKTOPS))
+        expect(profile.rightButtons).toEqual(listOf(
                 LinuxTitleButtonKind.MINIMIZE,
                 LinuxTitleButtonKind.SHADE,
                 LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE,
                 LinuxTitleButtonKind.CLOSE
-            ),
-            profile.rightButtons
-        )
+            ))
 
         val assets = profile.xfwm4Assets!!
         val closeActive = assets.buttonActive[LinuxTitleButtonKind.CLOSE]
-        assertNotNull(closeActive)
-        assertEquals(4, closeActive.width)
-        assertEquals(4, closeActive.height)
-        assertEquals(0x00000000, closeActive.pixels[0]) // ' ' -> None
+        expect(closeActive).toBeNotNull(); if (closeActive == null) throw AssertionError("Expected closeActive to be non-null")
+        expect(closeActive.width).toEqual(4)
+        expect(closeActive.height).toEqual(4)
+        expect(closeActive.pixels[0]).toEqual(0x00000000) // ' ' -> None
         // '.' had symbolic s active_color_1 = #306090
-        assertEquals(RgbaColor(0x30, 0x60, 0x90).toArgbInt(), closeActive.pixels[1])
+        expect(closeActive.pixels[1]).toEqual(RgbaColor(0x30, 0x60, 0x90).toArgbInt())
         // '+' had 12-digit hex #FFFFFFFFFFFF
-        assertEquals(RgbaColor(255, 255, 255).toArgbInt(), closeActive.pixels[2])
+        expect(closeActive.pixels[2]).toEqual(RgbaColor(255, 255, 255).toArgbInt())
 
         val closePrelight = assets.buttonPrelight[LinuxTitleButtonKind.CLOSE]
-        assertNotNull(closePrelight)
-        assertEquals(4, closePrelight.width)
-        assertEquals(RgbaColor(10, 40, 220, 255).toArgbInt(), closePrelight.pixels[0])
+        expect(closePrelight).toBeNotNull(); if (closePrelight == null) throw AssertionError("Expected closePrelight to be non-null")
+        expect(closePrelight.width).toEqual(4)
+        expect(closePrelight.pixels[0]).toEqual(RgbaColor(10, 40, 220, 255).toArgbInt())
 
         // 2-cpp XPM check
-        assertEquals(1, assets.titleActiveSlices.size)
-        assertEquals(RgbaColor(0x22, 0x44, 0x66).toArgbInt(), assets.titleActiveSlices[0].pixels[0])
-        assertEquals(RgbaColor(0x33, 0x55, 0x77).toArgbInt(), assets.titleActiveSlices[0].pixels[1])
+        expect(assets.titleActiveSlices.size).toEqual(1)
+        expect(assets.titleActiveSlices[0].pixels[0]).toEqual(RgbaColor(0x22, 0x44, 0x66).toArgbInt())
+        expect(assets.titleActiveSlices[0].pixels[1]).toEqual(RgbaColor(0x33, 0x55, 0x77).toArgbInt())
 
         // Missing Xfwm4 assets must fail cleanly with isReplicable = false
         val missingAssetsProfile = LinuxWmDetector.detectFromSnapshot(
@@ -392,18 +443,24 @@ class LinuxTitleBarDetectorAndRendererTest {
                 xfwm4ThemeFiles = emptyMap()
             )
         )
-        assertFalse(missingAssetsProfile.isReplicable)
-        assertEquals(LinuxTitleBarThemeFamily.NONE, missingAssetsProfile.themeFamily)
-        assertNotNull(missingAssetsProfile.fallbackReason)
+        expect(missingAssetsProfile.isReplicable).toBe(false)
+        expect(missingAssetsProfile.themeFamily).toEqual(LinuxTitleBarThemeFamily.NONE)
+        expect(missingAssetsProfile.fallbackReason).toBeNotNull()
 
         // Malformed XPM throws cleanly without silent failure
-        assertFailsWith<IllegalArgumentException> {
+        var caughtFailure1: Throwable? = null
+        try {
             LinuxXpmPixmapDecoder.decode("not valid xpm")
+        } catch (t: Throwable) {
+            caughtFailure1 = t
         }
+        expect(caughtFailure1 is IllegalArgumentException).toBe(true)
+
     }
 
-    @Test
-    fun detectsMarcoStockThemesAndRejectsUnknownMetacityThemes() {
+
+    it("detectsMarcoStockThemesAndRejectsUnknownMetacityThemes") {
+
         val stockThemes = listOf("Menta", "BlackMATE", "TraditionalOk", "TraditionalGreen", "Yaru-MATE", "Yaru-MATE-dark")
         for (theme in stockThemes) {
             val profile = LinuxWmDetector.detectFromSnapshot(
@@ -414,9 +471,9 @@ class LinuxTitleBarDetectorAndRendererTest {
                     marcoButtonLayout = "menu:minimize,maximize,close"
                 )
             )
-            assertEquals(LinuxWmType.MARCO, profile.wmType)
-            assertEquals(LinuxTitleBarThemeFamily.MARCO_THEME, profile.themeFamily)
-            assertTrue(profile.isReplicable, "Expected stock Marco theme $theme to be replicable")
+            expect(profile.wmType).toEqual(LinuxWmType.MARCO)
+            expect(profile.themeFamily).toEqual(LinuxTitleBarThemeFamily.MARCO_THEME)
+            expect(profile.isReplicable).toBe(true)
         }
 
         val unknownMarco = LinuxWmDetector.detectFromSnapshot(
@@ -426,13 +483,15 @@ class LinuxTitleBarDetectorAndRendererTest {
                 marcoTheme = "CustomThirdPartyMetacity"
             )
         )
-        assertFalse(unknownMarco.isReplicable)
-        assertEquals(LinuxTitleBarThemeFamily.NONE, unknownMarco.themeFamily)
-        assertNotNull(unknownMarco.fallbackReason)
+        expect(unknownMarco.isReplicable).toBe(false)
+        expect(unknownMarco.themeFamily).toEqual(LinuxTitleBarThemeFamily.NONE)
+        expect(unknownMarco.fallbackReason).toBeNotNull()
+
     }
 
-    @Test
-    fun rejectsTilingMinimalWmsUnsupportedCompositorsPluginsThemesAndGtkCssOverrides() {
+
+    it("rejectsTilingMinimalWmsUnsupportedCompositorsPluginsThemesAndGtkCssOverrides") {
+
         val tilingWms = listOf(
             "Sway", "Hyprland", "i3", "bspwm", "dwm", "Awesome",
             "Qtile", "XMonad", "Niri", "River", "dwl", "Herbstluftwm", "Spectrwm"
@@ -441,15 +500,15 @@ class LinuxTitleBarDetectorAndRendererTest {
             val res = LinuxWmDetector.detectFromSnapshot(
                 LinuxWmEnvironmentSnapshot(xdgCurrentDesktop = wm, ewmhWmName = wm)
             )
-            assertFalse(res.isReplicable, "Expected tiling WM '$wm' to be rejected")
-            assertEquals(LinuxWmType.UNKNOWN_OR_UNSUPPORTED, res.wmType)
-            assertNotNull(res.fallbackReason)
+            expect(res.isReplicable).toBe(false)
+            expect(res.wmType).toEqual(LinuxWmType.UNKNOWN_OR_UNSUPPORTED)
+            expect(res.fallbackReason).toBeNotNull()
         }
 
         // Socket-based Sway / Hyprland / i3 rejections
-        assertFalse(LinuxWmDetector.detectFromSnapshot(LinuxWmEnvironmentSnapshot(swaySock = "/run/user/1000/sway-ipc.sock")).isReplicable)
-        assertFalse(LinuxWmDetector.detectFromSnapshot(LinuxWmEnvironmentSnapshot(hyprlandInstanceSignature = "abc123")).isReplicable)
-        assertFalse(LinuxWmDetector.detectFromSnapshot(LinuxWmEnvironmentSnapshot(i3Sock = "/run/user/1000/i3/ipc-socket")).isReplicable)
+        expect(LinuxWmDetector.detectFromSnapshot(LinuxWmEnvironmentSnapshot(swaySock = "/run/user/1000/sway-ipc.sock")).isReplicable).toBe(false)
+        expect(LinuxWmDetector.detectFromSnapshot(LinuxWmEnvironmentSnapshot(hyprlandInstanceSignature = "abc123")).isReplicable).toBe(false)
+        expect(LinuxWmDetector.detectFromSnapshot(LinuxWmEnvironmentSnapshot(i3Sock = "/run/user/1000/i3/ipc-socket")).isReplicable).toBe(false)
 
         val unsupportedCompositors = listOf(
             "Openbox", "Labwc", "Wayfire", "Fluxbox", "IceWM", "COSMIC", "Enlightenment", "UnknownWM"
@@ -458,8 +517,8 @@ class LinuxTitleBarDetectorAndRendererTest {
             val res = LinuxWmDetector.detectFromSnapshot(
                 LinuxWmEnvironmentSnapshot(xdgCurrentDesktop = wm, ewmhWmName = wm)
             )
-            assertFalse(res.isReplicable, "Expected compositor '$wm' to be rejected")
-            assertNotNull(res.fallbackReason)
+            expect(res.isReplicable).toBe(false)
+            expect(res.fallbackReason).toBeNotNull()
         }
 
         // Custom kdecoration2 plugins rejected
@@ -470,8 +529,8 @@ class LinuxTitleBarDetectorAndRendererTest {
                 kwinRcContent = "[org.kde.kdecoration2]\nlibrary=org.kde.kwin.aurorae\ntheme=__aurorae__svg__Sweet\n"
             )
         )
-        assertFalse(aurorae.isReplicable)
-        assertTrue(aurorae.fallbackReason!!.contains("aurorae", ignoreCase = true))
+        expect(aurorae.isReplicable).toBe(false)
+        expect(aurorae.fallbackReason!!.contains("aurorae", ignoreCase = true)).toBe(true)
 
         val klassy = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(
@@ -480,7 +539,7 @@ class LinuxTitleBarDetectorAndRendererTest {
                 kwinRcContent = "[org.kde.kdecoration2]\nlibrary=org.kde.klassy\ntheme=Klassy\n"
             )
         )
-        assertFalse(klassy.isReplicable)
+        expect(klassy.isReplicable).toBe(false)
 
         // Unrecognized GTK theme rejected
         val customGtk = LinuxWmDetector.detectFromSnapshot(
@@ -490,7 +549,7 @@ class LinuxTitleBarDetectorAndRendererTest {
                 gnomeGtkTheme = "Catppuccin-Mocha"
             )
         )
-        assertFalse(customGtk.isReplicable)
+        expect(customGtk.isReplicable).toBe(false)
 
         // Structural GTK CSS overrides rejected across headerbar / windowcontrols / .titlebar / decoration
         for (cssRule in listOf(
@@ -506,7 +565,7 @@ class LinuxTitleBarDetectorAndRendererTest {
                     gtk4UserCssContent = cssRule
                 )
             )
-            assertFalse(cssRejected4.isReplicable, "Expected gtk4 CSS '$cssRule' to be rejected")
+            expect(cssRejected4.isReplicable).toBe(false)
 
             val cssRejected3 = LinuxWmDetector.detectFromSnapshot(
                 LinuxWmEnvironmentSnapshot(
@@ -516,7 +575,7 @@ class LinuxTitleBarDetectorAndRendererTest {
                     gtk3UserCssContent = cssRule
                 )
             )
-            assertFalse(cssRejected3.isReplicable, "Expected gtk3 CSS '$cssRule' to be rejected")
+            expect(cssRejected3.isReplicable).toBe(false)
         }
 
         // Harmless @define-color or unrelated CSS comments must NOT falsely reject
@@ -531,11 +590,13 @@ class LinuxTitleBarDetectorAndRendererTest {
                 """.trimIndent()
             )
         )
-        assertTrue(safeCss.isReplicable)
+        expect(safeCss.isReplicable).toBe(true)
+
     }
 
-    @Test
-    fun layoutEngineHitTestsDragBoundsAndActionDispatcher() {
+
+    it("layoutEngineHitTestsDragBoundsAndActionDispatcher") {
+
         val profile = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(
                 xdgCurrentDesktop = "KDE",
@@ -552,31 +613,31 @@ class LinuxTitleBarDetectorAndRendererTest {
         )
 
         // Left has MENU (SPACER skipped from clickable hits, adds horizontal gap)
-        assertEquals(1, layout.leftButtons.size)
-        assertEquals(LinuxTitleButtonKind.MENU, layout.leftButtons[0].kind)
+        expect(layout.leftButtons.size).toEqual(1)
+        expect(layout.leftButtons[0].kind).toEqual(LinuxTitleButtonKind.MENU)
         // Right has KEEP_ABOVE, MINIMIZE, MAXIMIZE_OR_RESTORE, CLOSE
-        assertEquals(4, layout.rightButtons.size)
+        expect(layout.rightButtons.size).toEqual(4)
         val closeHit = layout.rightButtons.last()
-        assertEquals(LinuxTitleButtonKind.CLOSE, closeHit.kind)
+        expect(closeHit.kind).toEqual(LinuxTitleButtonKind.CLOSE)
 
-        assertTrue(layout.leadingSlotBounds.x >= layout.contentSlotBounds.x)
-        assertEquals(48, layout.leadingSlotBounds.width)
-        assertEquals(120, layout.centerSlotBounds.width)
-        assertEquals(64, layout.trailingSlotBounds.width)
-        assertTrue(layout.trailingSlotBounds.right <= layout.contentSlotBounds.right)
+        expect(layout.leadingSlotBounds.x >= layout.contentSlotBounds.x).toBe(true)
+        expect(layout.leadingSlotBounds.width).toEqual(48)
+        expect(layout.centerSlotBounds.width).toEqual(120)
+        expect(layout.trailingSlotBounds.width).toEqual(64)
+        expect(layout.trailingSlotBounds.right <= layout.contentSlotBounds.right).toBe(true)
 
         val closeCenterX = closeHit.bounds.x + closeHit.bounds.width / 2
         val closeCenterY = closeHit.bounds.y + closeHit.bounds.height / 2
-        assertEquals(LinuxTitleButtonKind.CLOSE, LinuxTitleBarLayoutEngine.hitTestButton(layout, closeCenterX, closeCenterY)?.kind)
-        assertFalse(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, closeCenterX, closeCenterY))
+        expect(LinuxTitleBarLayoutEngine.hitTestButton(layout, closeCenterX, closeCenterY)?.kind).toEqual(LinuxTitleButtonKind.CLOSE)
+        expect(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, closeCenterX, closeCenterY)).toBe(false)
 
         val spacerAreaX = layout.leftButtons[0].bounds.right + 4
-        assertNull(LinuxTitleBarLayoutEngine.hitTestButton(layout, spacerAreaX, closeCenterY))
-        assertTrue(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, spacerAreaX, closeCenterY))
+        expect(LinuxTitleBarLayoutEngine.hitTestButton(layout, spacerAreaX, closeCenterY)).toBeNull()
+        expect(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, spacerAreaX, closeCenterY)).toBe(true)
 
         val widgetRect = Rect(layout.leadingSlotBounds.x + 2, 4, 40, 24)
-        assertFalse(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, widgetRect.x + 5, 10, listOf(widgetRect)))
-        assertTrue(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, 400, 16, listOf(widgetRect)))
+        expect(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, widgetRect.x + 5, 10, listOf(widgetRect))).toBe(false)
+        expect(LinuxTitleBarLayoutEngine.isDraggableBackground(layout, 400, 16, listOf(widgetRect))).toBe(true)
 
         val actions = FakeWindowActions()
         for (kind in listOf(
@@ -589,20 +650,22 @@ class LinuxTitleBarDetectorAndRendererTest {
             LinuxTitleButtonKind.ON_ALL_DESKTOPS,
             LinuxTitleButtonKind.SHADE
         )) {
-            assertTrue(LinuxTitleBarLayoutEngine.dispatchButtonAction(kind, actions, 10, 20))
+            expect(LinuxTitleBarLayoutEngine.dispatchButtonAction(kind, actions, 10, 20)).toBe(true)
         }
-        assertEquals(1, actions.closeCount)
-        assertEquals(1, actions.minimizeCount)
-        assertEquals(1, actions.maximizeCount)
-        assertEquals(1, actions.menuCount)
-        assertEquals(1, actions.keepAboveCount)
-        assertEquals(1, actions.keepBelowCount)
-        assertEquals(1, actions.allDesktopsCount)
-        assertEquals(1, actions.shadeCount)
+        expect(actions.closeCount).toEqual(1)
+        expect(actions.minimizeCount).toEqual(1)
+        expect(actions.maximizeCount).toEqual(1)
+        expect(actions.menuCount).toEqual(1)
+        expect(actions.keepAboveCount).toEqual(1)
+        expect(actions.keepBelowCount).toEqual(1)
+        expect(actions.allDesktopsCount).toEqual(1)
+        expect(actions.shadeCount).toEqual(1)
+
     }
 
-    @Test
-    fun rendererDrawsDistinctVectorAndPixmapStatesAcrossAllSixFamilies() {
+
+    it("rendererDrawsDistinctVectorAndPixmapStatesAcrossAllSixFamilies") {
+
         val bar = Rect(0, 0, 640, 38)
 
         // 1. Yaru active vs backdrop vs close hover
@@ -612,12 +675,12 @@ class LinuxTitleBarDetectorAndRendererTest {
         val yaruLayout = LinuxTitleBarLayoutEngine.computeLayout(yaru, bar)
         val yaruActiveCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(yaruActiveCanvas, yaru, yaruLayout, "GenericUI", isActiveWindow = true, isMaximized = false, hoveredButton = LinuxTitleButtonKind.CLOSE)
-        assertTrue(yaruActiveCanvas.circleFills.any { it.color == yaru.palette.closeBgHover })
-        assertTrue(yaruActiveCanvas.drawnTexts.any { it.text == "GenericUI" && it.color == yaru.palette.activeTitleText })
+        expect(yaruActiveCanvas.circleFills.any { it.color == yaru.palette.closeBgHover }).toBe(true)
+        expect(yaruActiveCanvas.drawnTexts.any { it.text == "GenericUI" && it.color == yaru.palette.activeTitleText }).toBe(true)
 
         val yaruBackdropCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(yaruBackdropCanvas, yaru, yaruLayout, "GenericUI", isActiveWindow = false, isMaximized = false)
-        assertTrue(yaruBackdropCanvas.drawnTexts.any { it.color == yaru.palette.inactiveTitleText })
+        expect(yaruBackdropCanvas.drawnTexts.any { it.color == yaru.palette.inactiveTitleText }).toBe(true)
 
         // 2. Libadwaita translucent disc hover
         val adw = LinuxWmDetector.detectFromSnapshot(
@@ -626,7 +689,7 @@ class LinuxTitleBarDetectorAndRendererTest {
         val adwLayout = LinuxTitleBarLayoutEngine.computeLayout(adw, bar)
         val adwCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(adwCanvas, adw, adwLayout, "Adwaita App", isActiveWindow = true, isMaximized = false, hoveredButton = LinuxTitleButtonKind.CLOSE)
-        assertTrue(adwCanvas.circleFills.any { it.color == adw.palette.closeBgHover })
+        expect(adwCanvas.circleFills.any { it.color == adw.palette.closeBgHover }).toBe(true)
 
         // 3. KWin Breeze outlineCloseButton ring + crimson hover + top highlight + separator + maximized border
         val breeze = LinuxWmDetector.detectFromSnapshot(
@@ -640,9 +703,9 @@ class LinuxTitleBarDetectorAndRendererTest {
         val breezeLayout = LinuxTitleBarLayoutEngine.computeLayout(breeze, Rect(0, 0, 640, 30))
         val breezeNormalCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(breezeNormalCanvas, breeze, breezeLayout, "KDE Window", isActiveWindow = true, isMaximized = false)
-        assertTrue(breezeNormalCanvas.circleStrokes.isNotEmpty(), "Expected Breeze outlineCloseButton + pin ring strokes")
-        assertTrue(breezeNormalCanvas.gradientTopRoundedCount > 0)
-        assertTrue(breezeNormalCanvas.lines.size >= 4)
+        expect(breezeNormalCanvas.circleStrokes.isNotEmpty()).toBe(true)
+        expect(breezeNormalCanvas.gradientTopRoundedCount > 0).toBe(true)
+        expect(breezeNormalCanvas.lines.size >= 4).toBe(true)
 
         val breezeHoverMaxCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(
@@ -651,7 +714,7 @@ class LinuxTitleBarDetectorAndRendererTest {
             hoveredButton = LinuxTitleButtonKind.CLOSE,
             buttonStates = setOf(LinuxTitleButtonKind.KEEP_ABOVE)
         )
-        assertTrue(breezeHoverMaxCanvas.circleFills.any { it.color == breeze.palette.closeBgHover })
+        expect(breezeHoverMaxCanvas.circleFills.any { it.color == breeze.palette.closeBgHover }).toBe(true)
 
         // 4. Mint-Y accent close disc
         val mintY = LinuxWmDetector.detectFromSnapshot(
@@ -660,7 +723,7 @@ class LinuxTitleBarDetectorAndRendererTest {
         val mintLayout = LinuxTitleBarLayoutEngine.computeLayout(mintY, bar)
         val mintCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(mintCanvas, mintY, mintLayout, "Mint Window", isActiveWindow = true, isMaximized = false)
-        assertTrue(mintCanvas.circleFills.any { it.color == mintY.palette.accentColor })
+        expect(mintCanvas.circleFills.any { it.color == mintY.palette.accentColor }).toBe(true)
 
         // 5. Marco
         val marco = LinuxWmDetector.detectFromSnapshot(
@@ -669,7 +732,7 @@ class LinuxTitleBarDetectorAndRendererTest {
         val marcoLayout = LinuxTitleBarLayoutEngine.computeLayout(marco, bar)
         val marcoCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(marcoCanvas, marco, marcoLayout, "MATE Window", isActiveWindow = true, isMaximized = false)
-        assertTrue(marcoCanvas.drawnTexts.any { it.text == "MATE Window" })
+        expect(marcoCanvas.drawnTexts.any { it.text == "MATE Window" }).toBe(true)
 
         // 6. Xfwm4 pixmap blits
         val sprite = LinuxXfwm4SpriteSet(IntArray(16) { 0xFF336699.toInt() }, 4, 4)
@@ -687,19 +750,21 @@ class LinuxTitleBarDetectorAndRendererTest {
         val xfwmLayout = LinuxTitleBarLayoutEngine.computeLayout(xfwm, Rect(0, 0, 400, 28))
         val xfwmCanvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(xfwmCanvas, xfwm, xfwmLayout, "Xfce Window", isActiveWindow = true, isMaximized = false, hoveredButton = LinuxTitleButtonKind.CLOSE)
-        assertTrue(xfwmCanvas.argbBlits.size >= 4)
-        assertTrue(xfwmCanvas.argbBlits.any { it.firstPixel == 0xFFFF0000.toInt() })
+        expect(xfwmCanvas.argbBlits.size >= 4).toBe(true)
+        expect(xfwmCanvas.argbBlits.any { it.firstPixel == 0xFFFF0000.toInt() }).toBe(true)
+
     }
 
-    @Test
-    fun profileManagerCapabilitiesSafeGSettingsLookupAndMdiTitleBarHelper() {
+
+    it("profileManagerCapabilitiesSafeGSettingsLookupAndMdiTitleBarHelper") {
+
         // Safe GSettings check must NEVER abort on missing schema
-        assertFalse(LinuxGlibGioBindings.gsettingsHasSchema("org.nexustools.nonexistent.schema.check"))
-        assertNull(LinuxGlibGioBindings.gsettingsReadString("org.nexustools.nonexistent.schema.check", "missing-key"))
+        expect(LinuxGlibGioBindings.gsettingsHasSchema("org.nexustools.nonexistent.schema.check")).toBe(false)
+        expect(LinuxGlibGioBindings.gsettingsReadString("org.nexustools.nonexistent.schema.check", "missing-key")).toBeNull()
 
         // Live probe executes safely in any host/container environment
         val live = LinuxWmDetector.probeLiveEnvironment()
-        assertNotNull(live)
+        expect(live).toBeNotNull(); if (live == null) throw AssertionError("Expected live to be non-null")
 
         // Leading controls placement (Ubuntu left controls)
         val leftYaru = LinuxWmDetector.detectFromSnapshot(
@@ -712,14 +777,14 @@ class LinuxTitleBarDetectorAndRendererTest {
         )
         LinuxTitleBarProfileManager.setTestProfileOverride(leftYaru)
         val capsLeading = LinuxTitleBarProfileManager.resolveTitleCapabilities()
-        assertTrue(capsLeading.supportsCustomTitleBar)
-        assertTrue(capsLeading.canEmbedComponentsInTitleBar)
-        assertEquals(TitleBarControlsPlacement.LEADING, capsLeading.defaultControlsPlacement)
+        expect(capsLeading.supportsCustomTitleBar).toBe(true)
+        expect(capsLeading.canEmbedComponentsInTitleBar).toBe(true)
+        expect(capsLeading.defaultControlsPlacement).toEqual(TitleBarControlsPlacement.LEADING)
 
         val toolCaps = LinuxTitleBarProfileManager.resolveTitleCapabilities(isToolModalWindow = true, minimizable = false)
-        assertTrue(toolCaps.isToolWindowTitleBar)
-        assertFalse(toolCaps.supportsMinimizeButton)
-        assertFalse(toolCaps.supportsMaximizeButton)
+        expect(toolCaps.isToolWindowTitleBar).toBe(true)
+        expect(toolCaps.supportsMinimizeButton).toBe(false)
+        expect(toolCaps.supportsMaximizeButton).toBe(false)
 
         // Non-replicable WM falls back cleanly in TitleCapabilities, while emulated MDI falls back to Breeze/Libadwaita
         val swayRejected = LinuxWmDetector.detectFromSnapshot(
@@ -727,25 +792,25 @@ class LinuxTitleBarDetectorAndRendererTest {
         )
         LinuxTitleBarProfileManager.setTestProfileOverride(swayRejected)
         val unsupportedCaps = LinuxTitleBarProfileManager.resolveTitleCapabilities()
-        assertFalse(unsupportedCaps.supportsCustomTitleBar)
-        assertFalse(unsupportedCaps.canEmbedComponentsInTitleBar)
-        assertFalse(unsupportedCaps.supportsEmbeddedMenuBar)
+        expect(unsupportedCaps.supportsCustomTitleBar).toBe(false)
+        expect(unsupportedCaps.canEmbedComponentsInTitleBar).toBe(false)
+        expect(unsupportedCaps.supportsEmbeddedMenuBar).toBe(false)
 
         val mdiQtDark = LinuxTitleBarProfileManager.resolveEmulatedMdiProfile(preferKdeStyle = true, isDarkFallback = true)
-        assertTrue(mdiQtDark.isReplicable)
-        assertEquals(LinuxTitleBarThemeFamily.BREEZE, mdiQtDark.themeFamily)
-        assertTrue(mdiQtDark.palette.isDark)
+        expect(mdiQtDark.isReplicable).toBe(true)
+        expect(mdiQtDark.themeFamily).toEqual(LinuxTitleBarThemeFamily.BREEZE)
+        expect(mdiQtDark.palette.isDark).toBe(true)
 
         val mdiGtkLight = LinuxTitleBarProfileManager.resolveEmulatedMdiProfile(preferKdeStyle = false, isDarkFallback = false)
-        assertTrue(mdiGtkLight.isReplicable)
-        assertEquals(LinuxTitleBarThemeFamily.LIBADWAITA, mdiGtkLight.themeFamily)
-        assertFalse(mdiGtkLight.palette.isDark)
+        expect(mdiGtkLight.isReplicable).toBe(true)
+        expect(mdiGtkLight.themeFamily).toEqual(LinuxTitleBarThemeFamily.LIBADWAITA)
+        expect(mdiGtkLight.palette.isDark).toBe(false)
 
         // MDI helper orchestration with MdiContainer + MdiWindow
         val container = MdiContainer()
         val win1 = container.createWindow("w1", "Doc One", bounds = Rect(10, 10, 420, 300))
         win1.setTitleBar(TitleBar(controlsPlacement = TitleBarControlsPlacement.TRAILING).apply {
-            addLeading(Button("New").apply { widthPx = 44 })
+            addLeading(Button("New").apply { style.width = com.nexustools.genericui.style.css.CssLength.px(44) })
         })
 
         val headerBounds = Rect(0, 0, 420, 30)
@@ -755,26 +820,26 @@ class LinuxTitleBarDetectorAndRendererTest {
             preferKdeStyle = true,
             isDarkFallback = false
         )
-        assertEquals(44, mdiLayout.leadingSlotBounds.width)
-        assertEquals(3, mdiLayout.rightButtons.size)
+        expect(mdiLayout.leadingSlotBounds.width).toEqual(44)
+        expect(mdiLayout.rightButtons.size).toEqual(3)
 
         val mdiCanvas = RecordingTitleBarCanvas()
         LinuxMdiTitleBarHelper.renderMdiHeaderBar(mdiCanvas, win1, mdiLayout, preferKdeStyle = true)
-        assertTrue(mdiCanvas.drawnTexts.any { it.text == "Doc One" })
+        expect(mdiCanvas.drawnTexts.any { it.text == "Doc One" }).toBe(true)
 
         // Double-click background maximizes MDI window
         val bgOutcome = LinuxMdiTitleBarHelper.dispatchMdiHeaderAction(win1, mdiLayout, 200, 15, isDoubleClick = true)
-        assertTrue(bgOutcome.handled)
-        assertTrue(bgOutcome.toggledMaximizeByDoubleClick)
-        assertEquals(MdiWindowState.MAXIMIZED, win1.windowState)
+        expect(bgOutcome.handled).toBe(true)
+        expect(bgOutcome.toggledMaximizeByDoubleClick).toBe(true)
+        expect(win1.windowState).toEqual(MdiWindowState.MAXIMIZED)
 
         // Restore via double-click again, then drag on normal background
         LinuxMdiTitleBarHelper.dispatchMdiHeaderAction(win1, mdiLayout, 200, 15, isDoubleClick = true)
-        assertEquals(MdiWindowState.NORMAL, win1.windowState)
+        expect(win1.windowState).toEqual(MdiWindowState.NORMAL)
 
         val dragOutcome = LinuxMdiTitleBarHelper.dispatchMdiHeaderAction(win1, mdiLayout, 200, 15, isDoubleClick = false)
-        assertTrue(dragOutcome.handled)
-        assertTrue(dragOutcome.startedDrag)
+        expect(dragOutcome.handled).toBe(true)
+        expect(dragOutcome.startedDrag).toBe(true)
 
         // Click close button closes win1 inside container
         val closeBtn = mdiLayout.rightButtons.last()
@@ -784,13 +849,15 @@ class LinuxTitleBarDetectorAndRendererTest {
             closeBtn.bounds.x + closeBtn.bounds.width / 2,
             closeBtn.bounds.y + closeBtn.bounds.height / 2
         )
-        assertTrue(closeOutcome.handled)
-        assertEquals(LinuxTitleButtonKind.CLOSE, closeOutcome.clickedButton)
-        assertNull(container.findWindow("w1"))
+        expect(closeOutcome.handled).toBe(true)
+        expect(closeOutcome.clickedButton).toEqual(LinuxTitleButtonKind.CLOSE)
+        expect(container.findWindow("w1")).toBeNull()
+
     }
 
-    @Test
-    fun showWindowIconFalseExcludesMenuButtonAndExpandsLeadingSlot() {
+
+    it("showWindowIconFalseExcludesMenuButtonAndExpandsLeadingSlot") {
+
         val breezeWithMenu = LinuxWmDetector.detectFromSnapshot(
             LinuxWmEnvironmentSnapshot(
                 xdgCurrentDesktop = "KDE",
@@ -814,23 +881,23 @@ class LinuxTitleBarDetectorAndRendererTest {
             showWindowIcon = false
         )
 
-        assertTrue(withIcon.leftButtons.any { it.kind == LinuxTitleButtonKind.MENU })
-        assertTrue(withoutIcon.leftButtons.none { it.kind == LinuxTitleButtonKind.MENU })
-        assertEquals(4, withoutIcon.rightButtons.size)
-        assertTrue(withoutIcon.leadingSlotBounds.x < withIcon.leadingSlotBounds.x)
-        assertTrue(withoutIcon.leadingSlotBounds.width > withIcon.leadingSlotBounds.width)
+        expect(withIcon.leftButtons.any { it.kind == LinuxTitleButtonKind.MENU }).toBe(true)
+        expect(withoutIcon.leftButtons.none { it.kind == LinuxTitleButtonKind.MENU }).toBe(true)
+        expect(withoutIcon.rightButtons.size).toEqual(4)
+        expect(withoutIcon.leadingSlotBounds.x < withIcon.leadingSlotBounds.x).toBe(true)
+        expect(withoutIcon.leadingSlotBounds.width > withIcon.leadingSlotBounds.width).toBe(true)
 
         val topLeftX = breezeWithMenu.metrics.horizontalPaddingPx + 4
         val topLeftY = bar.height / 2
-        assertEquals(LinuxTitleButtonKind.MENU, LinuxTitleBarLayoutEngine.hitTestButton(withIcon, topLeftX, topLeftY)?.kind)
-        assertNull(LinuxTitleBarLayoutEngine.hitTestButton(withoutIcon, topLeftX, topLeftY))
+        expect(LinuxTitleBarLayoutEngine.hitTestButton(withIcon, topLeftX, topLeftY)?.kind).toEqual(LinuxTitleButtonKind.MENU)
+        expect(LinuxTitleBarLayoutEngine.hitTestButton(withoutIcon, topLeftX, topLeftY)).toBeNull()
 
         val canvas = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(canvas, breezeWithMenu, withoutIcon, title = "No Icon", isActiveWindow = true, isMaximized = false)
         // Verify Breeze MENU draws 3 lines on withIcon vs none on withoutIcon
         val canvasWithIcon = RecordingTitleBarCanvas()
         LinuxTitleBarRenderer.render(canvasWithIcon, breezeWithMenu, withIcon, title = "With Icon", isActiveWindow = true, isMaximized = false)
-        assertTrue(canvasWithIcon.lines.size >= canvas.lines.size + 3)
+        expect(canvasWithIcon.lines.size >= canvas.lines.size + 3).toBe(true)
 
         // Marco style (`menu:minimize,maximize,close`) also omits MENU button cleanly
         val marco = LinuxWmDetector.detectFromSnapshot(
@@ -841,73 +908,8 @@ class LinuxTitleBarDetectorAndRendererTest {
             )
         )
         val marcoNoIcon = LinuxTitleBarLayoutEngine.computeLayout(marco, bar, showWindowIcon = false)
-        assertTrue(marcoNoIcon.leftButtons.none { it.kind == LinuxTitleButtonKind.MENU })
-        assertEquals(3, marcoNoIcon.rightButtons.size)
-    }
+        expect(marcoNoIcon.leftButtons.none { it.kind == LinuxTitleButtonKind.MENU }).toBe(true)
+        expect(marcoNoIcon.rightButtons.size).toEqual(3)
 
-    private class FakeWindowActions : LinuxTitleBarWindowActions {
-        var closeCount = 0
-        var minimizeCount = 0
-        var maximizeCount = 0
-        var menuCount = 0
-        var keepAboveCount = 0
-        var keepBelowCount = 0
-        var allDesktopsCount = 0
-        var shadeCount = 0
-        var moveCount = 0
-        var dblMaxCount = 0
-
-        override fun onClose() { closeCount++ }
-        override fun onMinimize() { minimizeCount++ }
-        override fun onMaximizeOrRestore() { maximizeCount++ }
-        override fun onShowWindowMenu(screenX: Int, screenY: Int) { menuCount++ }
-        override fun onToggleKeepAbove() { keepAboveCount++ }
-        override fun onToggleKeepBelow() { keepBelowCount++ }
-        override fun onToggleAllDesktops() { allDesktopsCount++ }
-        override fun onToggleShade() { shadeCount++ }
-        override fun onStartSystemMove() { moveCount++ }
-        override fun onDoubleClickMaximize() { dblMaxCount++ }
-    }
-
-    private class RecordingTitleBarCanvas : LinuxTitleBarCanvas {
-        data class CircleCall(val cx: Float, val cy: Float, val radius: Float, val color: RgbaColor)
-        data class LineCall(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val color: RgbaColor)
-        data class TextCall(val text: String, val bounds: Rect, val color: RgbaColor, val centered: Boolean)
-        data class ArgbBlitCall(val firstPixel: Int, val width: Int, val height: Int, val dstRect: Rect)
-
-        var gradientTopRoundedCount = 0
-        val circleFills = ArrayList<CircleCall>()
-        val circleStrokes = ArrayList<CircleCall>()
-        val lines = ArrayList<LineCall>()
-        val drawnTexts = ArrayList<TextCall>()
-        val argbBlits = ArrayList<ArgbBlitCall>()
-
-        override fun save() {}
-        override fun restore() {}
-        override fun clipRect(rect: Rect) {}
-        override fun fillRect(rect: Rect, color: RgbaColor) {}
-        override fun fillTopRoundedRect(rect: Rect, topRadiusPx: Float, color: RgbaColor) {}
-        override fun fillLinearGradientTopRounded(rect: Rect, topRadiusPx: Float, topColor: RgbaColor, bottomColor: RgbaColor) {
-            gradientTopRoundedCount++
-        }
-        override fun fillRoundedRect(rect: Rect, radiusPx: Float, color: RgbaColor) {}
-        override fun strokeRoundedRect(rect: Rect, radiusPx: Float, color: RgbaColor, strokeWidthPx: Float) {}
-        override fun fillCircle(cx: Float, cy: Float, radius: Float, color: RgbaColor) {
-            circleFills.add(CircleCall(cx, cy, radius, color))
-        }
-        override fun strokeCircle(cx: Float, cy: Float, radius: Float, color: RgbaColor, strokeWidthPx: Float) {
-            circleStrokes.add(CircleCall(cx, cy, radius, color))
-        }
-        override fun drawLine(x1: Float, y1: Float, x2: Float, y2: Float, color: RgbaColor, strokeWidthPx: Float) {
-            lines.add(LineCall(x1, y1, x2, y2, color))
-        }
-        override fun drawText(text: String, bounds: Rect, color: RgbaColor, fontSizePx: Float, bold: Boolean, centered: Boolean) {
-            drawnTexts.add(TextCall(text, bounds, color, centered))
-        }
-        override fun measureTextWidth(text: String, fontSizePx: Float, bold: Boolean): Int =
-            text.length * 7
-        override fun drawArgbPixels(pixels: IntArray, srcWidth: Int, srcHeight: Int, dstRect: Rect, opacity: Float) {
-            argbBlits.add(ArgbBlitCall(pixels.firstOrNull() ?: 0, srcWidth, srcHeight, dstRect))
-        }
     }
 }

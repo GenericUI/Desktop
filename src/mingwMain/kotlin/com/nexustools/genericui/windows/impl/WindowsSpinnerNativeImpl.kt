@@ -54,7 +54,7 @@ class WindowsSpinnerNativeImpl(
         Win32StyledWidgetHelper.captureBackdropIntoBuffer(hwnd, 0, 0, width, height, pixels, isDark)
 
         val accent = getEffectiveAccentColor(isDark)
-            ?: BootstrapColorPalette.resolveTintOrNull(getType(), isDark)
+            ?: BootstrapColorPalette.resolveTintOrNull(getComponentBootstrap()?.type, isDark)
             ?: RgbaColor(13, 110, 253)
         val cx = width * 0.5f
         val cy = height * 0.5f

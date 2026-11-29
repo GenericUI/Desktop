@@ -145,6 +145,7 @@ class MacosStyledContainerNativeImpl(
 ) : DesktopStyledContainerNativeImpl<MacosViewHandle>(nativeWidget, classPrefix, tagName) {
 
     private var styledView: MacosStyledContainerView? = null
+    private val overflowSupport = MacosOverflowScrollSupport(this)
 
     internal fun hasWheelListener(): Boolean = onWheelListener != null
     private var lastVisualBoundsW: Int = -1
@@ -200,27 +201,22 @@ class MacosStyledContainerNativeImpl(
             ?: getStyledVisuals()
         val computed = lastComputedStyle
 
-        val effOpacity = getOpacity().coerceIn(0f, 1f)
+        val effOpacity = getOpacityInternal().coerceIn(0f, 1f)
         view.setAlphaValue(effOpacity.toDouble())
 
-        val compStyle = getComponentStyle()
         val classTokens = getClassTokensSet()
-        val clipOverflow = computed?.overflowX == OverflowBehavior.HIDDEN ||
-            computed?.overflowY == OverflowBehavior.HIDDEN ||
-            computed?.overflow.equals("hidden", ignoreCase = true) ||
-            compStyle?.overflowX == OverflowBehavior.HIDDEN ||
-            compStyle?.overflowY == OverflowBehavior.HIDDEN ||
-            compStyle?.overflow == OverflowBehavior.HIDDEN ||
+        val clipOverflow = overflowSupport.clipsOverflow() ||
             "overflow-hidden" in classTokens ||
             "gui-layered-container" in classTokens
         view.isClippingOverflow = clipOverflow
+        overflowSupport.syncViewConfiguration(view)
         val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
         val effForeground = nativeWidget.attributes["cssFilter"] as? CssFilter
 
         view.surfaceSupport.applyStyledVisuals(
             spec = resolved,
             cornerRadii = computed?.borderRadius,
-            boxShadow = computed?.boxShadowList?.shadows?.firstOrNull(),
+            boxShadow = computed?.boxShadow?.shadows?.firstOrNull(),
             isFocused = isFocusedState(),
             clipOverflow = clipOverflow,
             darkTheme = isDark,
@@ -236,6 +232,30 @@ class MacosStyledContainerNativeImpl(
         }
     }
 
+    override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        if (!MacosAppKitDispatch.isMainThread()) {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) overflowSupport.syncOverflowPolicy(styledView, overflowXState, overflowYState)
+            }
+            return
+        }
+        overflowSupport.syncOverflowPolicy(styledView, overflowX, overflowY)
+        applyResolvedStyledVisuals(syncChildren = true)
+        nativeWidget.requestRetainedRelayout()
+    }
+
+    override fun onNativeSetScrollPosition(x: Int, y: Int, smooth: Boolean): Boolean =
+        overflowSupport.setScrollPosition(styledView, x, y)
+
+    override fun onNativeLayoutOverflowMetricsUpdated(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        contentWidth: Int,
+        contentHeight: Int
+    ) {
+        overflowSupport.updateOverflowMetrics(styledView, viewportWidth, viewportHeight, contentWidth, contentHeight)
+    }
+
     private fun hasBoundsDependentVisualEffects(): Boolean {
         val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
         if (effBackdrop != null && !effBackdrop.isNone && effBackdrop.hasActiveEffects) return true
@@ -248,9 +268,11 @@ class MacosStyledContainerNativeImpl(
         if (resolved.backgroundGradient != null || resolved.boxShadowColor != null) return true
         if ((resolved.borderRadiusPx ?: 0f) > 0f || (resolved.borderWidthPx ?: 0f) > 0f) return true
         val computed = lastComputedStyle ?: return false
-        if (computed.backgroundGradient != null || computed.borderRadius != null) return true
-        if ((computed.borderRadiusPx ?: 0f) > 0f || (computed.borderWidthPx ?: 0f) > 0f) return true
-        if (computed.boxShadowList?.shadows?.isNotEmpty() == true) return true
+        if (computed.backgroundImage?.gradient != null || computed.borderRadius != null) return true
+        if ((computed.borderRadius?.topLeft?.resolvePx() ?: 0f) > 0f ||
+            (computed.borderWidth?.top?.resolvePx() ?: 0f) > 0f
+        ) return true
+        if (computed.boxShadow?.shadows?.isNotEmpty() == true) return true
         return false
     }
 
@@ -303,7 +325,7 @@ class MacosStyledContainerNativeImpl(
             val v = MacosAppKitDispatch.resolveOrCreateChildNsView(child)
             if (v != null) childViews.add(v)
         }
-        MacosAppKitDispatch.syncChildViewHierarchy(parentView, childViews, pinnedBack)
+        overflowSupport.syncChildViews(parentView, childViews, pinnedBack)
         lastSyncedChildOrder = orderedChildren
         lastSyncedBackdropCount = backdropPinned.size
         lastSyncedHasInteractiveSurface = parentView.interactiveSurfaceView != null
@@ -354,7 +376,7 @@ class MacosStyledContainerNativeImpl(
                     val childView = MacosAppKitDispatch.resolveOrCreateChildNsView(child) ?: continue
                     MacosAppKitDispatch.applyFrameAndTransform(
                         view = childView,
-                        bounds = child.nativeWidget.bounds,
+                        bounds = overflowSupport.applyChildFrameOffset(child.nativeWidget.bounds),
                         transform = (child.nativeWidget as? MacosViewHandle)?.cssTransform,
                         useAlignmentRectExpansion = child.usesNativeControlAlignmentExpansion(),
                         knownHandle = child.nativeWidget as? MacosViewHandle
@@ -376,10 +398,14 @@ class MacosStyledContainerNativeImpl(
                     lastSyncedBackdropCount != backdropPinned.size ||
                     ordered.size != lastSyncedChildOrder.size ||
                     ordered.indices.any { ordered[it] !== lastSyncedChildOrder[it] } ||
-                    !MacosAppKitDispatch.isChildViewHierarchyInSync(parentView, expectedChildViews, pinnedBack)
+                    !overflowSupport.isChildViewHierarchyInSync(parentView, expectedChildViews, pinnedBack)
                 if (needsOrderSync) {
                     syncSubviewsWithOrder(ordered)
+                } else {
+                    overflowSupport.syncViewConfiguration(parentView)
                 }
+            } else {
+                overflowSupport.syncViewConfiguration(parentView)
             }
         }
     }
@@ -495,11 +521,11 @@ class MacosStyledContainerNativeImpl(
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
         if (property.equals("opacity", ignoreCase = true)) {
-            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
-            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacity()).coerceIn(0f, 1f)
+            val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
+            val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
-            setOpacity(targetAlpha)
+            setOpacityInternal(targetAlpha)
             if (spec.durationMs <= 0f) {
                 onComplete()
             }
@@ -510,6 +536,14 @@ class MacosStyledContainerNativeImpl(
 
     override fun dispose() {
         val view = styledView
+        styledView = null
+        MacosAppKitDispatch.onMainOrDefer {
+            overflowSupport.dispose()
+            view?.interactiveSurfaceView?.disposeResources()
+            view?.removeFromSuperview()
+        }
+        super.dispose()
+    }
         styledView = null
         MacosAppKitDispatch.onMainOrDefer {
             view?.interactiveSurfaceView?.disposeResources()

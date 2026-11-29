@@ -58,12 +58,18 @@ private fun win32HeadlessTrayWndProc(
     when (msg.toInt()) {
         Win32NativeWindowHost.WM_APP_TRAY_ICON.toInt() -> {
             if (hwnd != null) {
-                runCatching { WindowsSystemTrayNativeImpl.handleTrayCallback(hwnd, lParam.toInt() and 0xFFFF) }
+                try {
+                    WindowsSystemTrayNativeImpl.handleTrayCallback(hwnd, lParam.toInt() and 0xFFFF)
+                } catch (_: Throwable) {
+                }
             }
             return 0L
         }
         Win32NativeWindowHost.WM_APP_UI_DISPATCH.toInt() -> {
-            runCatching { WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue() }
+            try {
+                WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
+            } catch (_: Throwable) {
+            }
             return 0L
         }
         WM_TIMER -> {
@@ -239,7 +245,10 @@ object WindowsHeadlessTrayLoop {
                         break
                     }
                     if (msg.hwnd == null && msg.message == Win32NativeWindowHost.WM_APP_UI_DISPATCH) {
-                        runCatching { WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue() }
+                        try {
+                            WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
+                        } catch (_: Throwable) {
+                        }
                     } else {
                         TranslateMessage(msg.ptr)
                         DispatchMessageW(msg.ptr)

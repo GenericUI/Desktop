@@ -258,7 +258,7 @@ object KdeNativeWindowHost {
             KdeDynamicBindings.setWidgetMinSize(qWin, minSz.width, minSz.height)
         }
         KdeDynamicBindings.setWindowTitle(qWin, winImpl.getTitle())
-        KdeDynamicBindings.setWindowOpacity(qWin, winImpl.getOpacity())
+        KdeDynamicBindings.setWindowOpacity(qWin, winImpl.getOpacityInternal())
         syncWindowAspectRatio(winImpl)
         val session = sessions[winImpl.nativeWidget.nativePointer]
         if (session != null && session.shown) {

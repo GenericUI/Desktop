@@ -65,7 +65,7 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
         resolveDrawableResourceBytes(clean)?.let { return it }
         val fallback = File("../src/commonMain/resources/$clean")
         if (fallback.isFile && fallback.exists()) {
-            runCatching { return fallback.readBytes() }
+            try { return fallback.readBytes() } catch (_: Throwable) {}
         }
         return null
     }
@@ -144,7 +144,7 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
             ?: return null
         drawable.svgSource?.takeIf { it.isNotBlank() }?.let { return it.encodeToByteArray() }
         drawable.base64Data?.takeIf { it.isNotBlank() }?.let { b64 ->
-            runCatching { return Base64.getDecoder().decode(b64) }
+            try { return Base64.getDecoder().decode(b64) } catch (_: Throwable) {}
         }
         if (drawable.svgPathDataList.isNotEmpty()) {
             val vbW = drawable.viewBoxWidth.takeIf { it > 0f } ?: 24f
@@ -230,7 +230,7 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
             slice[2] == 'N'.code.toByte() &&
             slice[3] == 'G'.code.toByte()
         ) {
-            val bimg = runCatching { ImageIO.read(ByteArrayInputStream(slice)) }.getOrNull() ?: return null
+            val bimg = try { ImageIO.read(ByteArrayInputStream(slice)) } catch (_: Throwable) { null } ?: return null
             return bufferedImageToBuffer(bimg)
         }
         return decodeIcoDib(slice, entry.width, entry.height)
@@ -371,15 +371,17 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
         return w to h
     }
 
-    private fun parseSvgDocument(bytes: ByteArray) = runCatching {
+    private fun parseSvgDocument(bytes: ByteArray) = try {
         val dbf = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            try { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (_: Throwable) {}
+            try { setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (_: Throwable) {}
+            try { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (_: Throwable) {}
         }
         dbf.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
-    }.getOrNull()?.takeIf { it.documentElement != null }
+    } catch (_: Throwable) {
+        null
+    }?.takeIf { it.documentElement != null }
 
     private fun decodeSvg(bytes: ByteArray, options: ImageDecodeOptions): ImageBuffer? {
         val doc = parseSvgDocument(bytes) ?: return null

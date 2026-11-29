@@ -64,7 +64,7 @@ open class KdePopoverNativeImpl(
             spec = visual,
             radii = computed?.borderRadius,
             focused = false,
-            opacity = getOpacity(),
+            opacity = getOpacityInternal(),
             isPressed = false,
             isHovered = false
         )

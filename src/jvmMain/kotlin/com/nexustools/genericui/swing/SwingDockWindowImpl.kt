@@ -131,10 +131,11 @@ class SwingDockWindowImpl : SwingBaseContainerNativeImpl(
         zOrderLayer = SwingWindowImpl.nextZOrderSequence()
         nativeWidget.putClientProperty("zOrderLayer", zOrderLayer)
         nativeWidget.putClientProperty("broughtToFront", true)
-        runCatching {
+        try {
             if (jDialog?.isVisible == true) {
                 jDialog?.toFront()
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -165,10 +166,11 @@ class SwingDockWindowImpl : SwingBaseContainerNativeImpl(
     private fun disposeNativeDialog() {
         val dialog = jDialog ?: return
         jDialog = null
-        runCatching {
+        try {
             dialog.removeWindowListener(windowClosingListener)
             dialog.isVisible = false
             dialog.dispose()
+        } catch (_: Throwable) {
         }
     }
 }

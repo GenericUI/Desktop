@@ -56,7 +56,7 @@ object GtkBadgeWidget {
             borderColor = attrs["borderColor"] as? RgbaColor,
             borderWidthPx = attrs["borderWidthPx"] as? Float ?: 0f,
             fallbackRadiusPx = radius,
-            opacity = impl.getOpacity(),
+            opacity = impl.getOpacityInternal(),
             darkTheme = dark
         )
         GtkSurfaceRenderHelper.paintSurface(cr, width, height, spec)
@@ -76,7 +76,7 @@ object GtkBadgeWidget {
                 fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD,
                 align = Gtk4DynamicBindings.PANGO_ALIGN_CENTER,
                 singleLine = true,
-                opacity = impl.getOpacity()
+                opacity = impl.getOpacityInternal()
             )
         }
     }

@@ -41,7 +41,7 @@ class SwingNetworkMonitorImpl(
             connectivityListener = listener
             if (listener != null && !isDisposed) {
                 if (lastKnownOnline == null) {
-                    lastKnownOnline = runCatching { onlineProbe() }.getOrDefault(false)
+                    lastKnownOnline = try { onlineProbe() } catch (_: Throwable) { false }
                 }
                 startPollingLocked()
             } else {
@@ -55,7 +55,7 @@ class SwingNetworkMonitorImpl(
      */
     fun pollConnectivityOnce(): Boolean {
         if (isDisposed) return false
-        val current = runCatching { onlineProbe() }.getOrDefault(false)
+        val current = try { onlineProbe() } catch (_: Throwable) { false }
         val listenerToNotify: ((Boolean) -> Unit)?
         synchronized(lock) {
             val previous = lastKnownOnline
@@ -100,9 +100,11 @@ class SwingNetworkMonitorImpl(
     }
 
     companion object {
-        fun probeNetworkInterfaces(): Boolean = runCatching {
+        fun probeNetworkInterfaces(): Boolean = try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             interfaces != null && interfaces.asSequence().any { it.isUp && !it.isLoopback }
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

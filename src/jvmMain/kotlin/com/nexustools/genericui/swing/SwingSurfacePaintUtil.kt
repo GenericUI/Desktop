@@ -9,6 +9,7 @@ import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCornerRadii
 import com.nexustools.genericui.style.css.CssFilter
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.gradient.Gradient.LinearGradient
@@ -192,8 +193,8 @@ internal object SwingSurfacePaintUtil {
         classes: Collection<String>,
         isDark: Boolean
     ): StyledVisualSpec? {
-        val bgType = nativeImpl.getBackgroundType()?.takeIf { it != BootstrapType.NONE }
-            ?: nativeImpl.getType()?.takeIf { it != BootstrapType.NONE }
+        val bgType = nativeImpl.getBootstrapBackgroundTypeInternal()?.takeIf { it != BootstrapType.NONE }
+            ?: nativeImpl.getBootstrapTypeInternal()?.takeIf { it != BootstrapType.NONE }
         if (isBadgeComponent(tagName, classPrefix, classes) && bgType == null) {
             return null
         }
@@ -473,8 +474,8 @@ internal object SwingSurfacePaintUtil {
         block: (Graphics) -> Unit
     ) {
         val impl = comp.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
-        val tf = impl?.resolveEffectiveTransform2D()
-        if (tf == null || (tf.scaleX == 1f && tf.scaleY == 1f && tf.rotateDeg == 0f)) {
+        val tf = impl?.resolveEffectiveTransform()
+        if (tf == null || tf.isIdentity) {
             block(g)
             return
         }
@@ -484,15 +485,23 @@ internal object SwingSurfacePaintUtil {
             return
         }
         try {
+            val m = tf.toAffineMatrix2D(
+                refWidthPx = comp.width.toFloat(),
+                refHeightPx = comp.height.toFloat(),
+                ctx = CssResolveContext()
+            )
             val cx = comp.width / 2.0
             val cy = comp.height / 2.0
             g2.translate(cx, cy)
-            if (tf.rotateDeg != 0f) {
-                g2.rotate(Math.toRadians(tf.rotateDeg.toDouble()))
-            }
-            if (tf.scaleX != 1f || tf.scaleY != 1f) {
-                g2.scale(tf.scaleX.toDouble(), tf.scaleY.toDouble())
-            }
+            val awtTf = java.awt.geom.AffineTransform(
+                m.a.toDouble(),
+                m.b.toDouble(),
+                m.c.toDouble(),
+                m.d.toDouble(),
+                m.tx.toDouble(),
+                m.ty.toDouble()
+            )
+            g2.transform(awtTf)
             g2.translate(-cx, -cy)
             block(g2)
         } finally {

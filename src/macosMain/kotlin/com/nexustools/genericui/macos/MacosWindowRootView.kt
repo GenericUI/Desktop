@@ -136,8 +136,12 @@ class MacosWindowRootView(
                 rawCss = cursorValue.fallback.cssValue,
                 customCursor = cursorValue
             ).second
+            is com.nexustools.genericui.enums.css.CssCursor -> MacosCursorTranslator.resolveCursor(
+                rawCss = cursorValue.cssValue,
+                customCursor = null
+            ).second
             else -> MacosCursorTranslator.resolveCursor(
-                rawCss = cursorValue.toCssString(),
+                rawCss = "auto",
                 customCursor = null
             ).second
         }

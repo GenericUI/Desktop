@@ -30,38 +30,35 @@ import com.nexustools.genericui.style.css.CssCornerRadii
 import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssFontFamily
 import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.CssTransformOp
 import com.nexustools.genericui.style.css.StyledVisualSpec
-import com.nexustools.genericui.style.transition.CssTransform2D
 import com.nexustools.genericui.style.theme.ThemeColorSet
 import com.nexustools.genericui.style.theme.ThemeConfig
 import java.awt.Dimension
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertContentEquals
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingSystemThemeAndControlTintTest {
+@JestSuite
+val swingSystemThemeAndControlTintSuite: JestSuiteNode = jestSuite("SwingSystemThemeAndControlTintTest") {
+    afterEach {
 
-    @AfterTest
-    fun resetThemeConfig() {
         com.nexustools.genericui.component.shell.Application.current?.setThemeConfig(ThemeConfig.DEFAULT)
         GenericUI.defaultThemeConfig = ThemeConfig.DEFAULT
+
     }
 
-    @Test
-    fun buttonRendersNativeWhenBootstrapTypeIsNoneAndTintedOffscreenSpriteWhenTyped() {
+
+    it("buttonRendersNativeWhenBootstrapTypeIsNoneAndTintedOffscreenSpriteWhenTyped") {
+
         com.nexustools.genericui.component.shell.Application.current?.dispose()
         val btn = SwingButtonImpl()
         btn.setText("Save")
-        btn.setType(BootstrapType.NONE)
-        assertEquals(BootstrapType.NONE, btn.nativeWidget.getClientProperty("bootstrapType"))
-        assertTrue(btn.nativeWidget.isContentAreaFilled)
-        assertTrue(btn.nativeWidget.isBorderPainted)
+        btn.applyComponentBootstrap(ComponentBootstrap().apply { type = BootstrapType.NONE })
+        expect(btn.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+        expect(btn.nativeWidget.isContentAreaFilled).toBe(true)
+        expect(btn.nativeWidget.isBorderPainted).toBe(true)
 
         val customPrimary = RgbaColor(210, 45, 95, 255)
         val app = SwingApplicationImpl()
@@ -70,111 +67,119 @@ class SwingSystemThemeAndControlTintTest {
             darkColors = ThemeColorSet(primary = customPrimary)
         )
         app.setThemeConfig(customTheme)
-        assertEquals(customTheme, app.getThemeConfig())
+        expect(app.getThemeConfig()).toEqual(customTheme)
 
-        btn.setType(BootstrapType.PRIMARY)
-        assertEquals(BootstrapType.PRIMARY, btn.nativeWidget.getClientProperty("bootstrapType"))
+        btn.applyComponentBootstrap(ComponentBootstrap().apply { type = BootstrapType.PRIMARY })
+        expect(btn.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.PRIMARY)
 
         val sprite = btn.renderOffscreenButtonSprite(width = 120, height = 36, includeTextOverlay = false)
-        assertEquals(120, sprite.width)
-        assertEquals(36, sprite.height)
+        expect(sprite.width).toEqual(120)
+        expect(sprite.height).toEqual(36)
 
         val centerArgb = sprite.getRGB(60, 18)
         val r = (centerArgb ushr 16) and 0xFF
         val b = centerArgb and 0xFF
-        assertTrue(r > 140 && b > 40, "Offscreen tinted button sprite should reflect custom ThemeConfig primary tint (r=$r, b=$b)")
+        expect(r > 140 && b > 40).toBe(true)
+
     }
 
-    @Test
-    fun standardControlsIgnoreAestheticAndTypographyComponentStyleOverridesWhileStyledHonorsThem() {
+
+    it("standardControlsIgnoreAestheticAndTypographyComponentStyleOverridesWhileStyledHonorsThem") {
+
         val style = ComponentStyle().apply {
-            setBackgroundColor(RgbaColor(255, 0, 0, 255))
-            setTextColor(RgbaColor(0, 255, 0, 255))
-            setBorderColor(RgbaColor(0, 0, 255, 255))
-            setBorderWidth(CssEdgeLengths.all(CssLength.px(4f)))
-            setBorderRadius(CssCornerRadii.px(12f))
-            setFontFamily(CssFontFamily.named("Monospace"))
-            setFontSizePx(24f)
-            setFontWeight(FontWeight.BOLD)
-            setFontStyle(CssFontStyle.ITALIC)
+            backgroundColor = RgbaColor(255, 0, 0, 255)
+            color = RgbaColor(0, 255, 0, 255)
+            borderColor = RgbaColor(0, 0, 255, 255)
+            borderWidth = CssEdgeLengths.all(CssLength.px(4f))
+            borderRadius = CssCornerRadii.px(12f)
+            fontFamily = CssFontFamily.named("Monospace")
+            fontSize = CssLength.px(24f)
+            fontWeight = FontWeight.BOLD
+            fontStyle = CssFontStyle.ITALIC
         }
 
         val stdBtn = SwingButtonImpl()
         stdBtn.applyComponentStyle(style)
-        assertNull(stdBtn.nativeWidget.getClientProperty("backgroundColor"))
-        assertNull(stdBtn.nativeWidget.getClientProperty("borderRadiusPx"))
-        assertNull(stdBtn.nativeWidget.getClientProperty("fontSizePx"))
+        expect(stdBtn.nativeWidget.getClientProperty("backgroundColor")).toBeNull()
+        expect(stdBtn.nativeWidget.getClientProperty("borderRadiusPx")).toBeNull()
+        expect(stdBtn.nativeWidget.getClientProperty("fontSizePx")).toBeNull()
 
         val stdContainer = SwingContainerImpl()
         stdContainer.applyComponentStyle(style)
-        assertNull(stdContainer.nativeWidget.getClientProperty("backgroundColor"))
-        assertNull(stdContainer.nativeWidget.getClientProperty("borderRadiusPx"))
+        expect(stdContainer.nativeWidget.getClientProperty("backgroundColor")).toBeNull()
+        expect(stdContainer.nativeWidget.getClientProperty("borderRadiusPx")).toBeNull()
 
         val styledBtn = SwingStyledButtonImpl()
         styledBtn.applyComponentStyle(style)
-        assertEquals(RgbaColor(255, 0, 0, 255), styledBtn.nativeWidget.getClientProperty("backgroundColor"))
-        assertEquals(12f, styledBtn.nativeWidget.getClientProperty("borderRadiusPx"))
+        expect(styledBtn.nativeWidget.getClientProperty("backgroundColor")).toEqual(RgbaColor(255, 0, 0, 255))
+        expect(styledBtn.nativeWidget.getClientProperty("borderRadiusPx")).toEqual(12f)
 
         val styledContainer = SwingStyledContainerImpl()
         styledContainer.applyComponentStyle(style)
-        assertEquals(RgbaColor(255, 0, 0, 255), styledContainer.nativeWidget.getClientProperty("backgroundColor"))
-        assertEquals(12f, styledContainer.nativeWidget.getClientProperty("borderRadiusPx"))
+        expect(styledContainer.nativeWidget.getClientProperty("backgroundColor")).toEqual(RgbaColor(255, 0, 0, 255))
+        expect(styledContainer.nativeWidget.getClientProperty("borderRadiusPx")).toEqual(12f)
+
     }
 
-    @Test
-    fun textAndMarkdownViewHonorTypographyAndBootstrapStyles() {
+
+    it("textAndMarkdownViewHonorTypographyAndBootstrapStyles") {
+
         val text = SwingTextImpl()
         text.setText("hello world")
         val typoStyle = ComponentStyle().apply {
-            setTextColor(RgbaColor(20, 120, 220, 255))
-            setFontFamily(CssFontFamily.named("Serif"))
-            setFontSizePx(20f)
-            setFontWeight(FontWeight.BOLD)
-            setFontStyle(CssFontStyle.ITALIC)
-            setTextAlign(TextAlignment.CENTER)
-            setTextDecoration(CssTextDecoration.UNDERLINE)
-            setTextTransform(TextTransform.UPPERCASE)
-            setLetterSpacing(CssLength.px(2f))
-            setLineHeight(CssLength.px(24f))
+            color = RgbaColor(20, 120, 220, 255)
+            fontFamily = CssFontFamily.named("Serif")
+            fontSize = CssLength.px(20f)
+            fontWeight = FontWeight.BOLD
+            fontStyle = CssFontStyle.ITALIC
+            textAlign = TextAlignment.CENTER
+            textDecoration = CssTextDecoration.UNDERLINE
+            textTransform = TextTransform.UPPERCASE
+            letterSpacing = CssLength.px(2f)
+            lineHeight = CssLength.px(24f)
         }
         text.applyComponentStyle(typoStyle)
-        assertEquals("HELLO WORLD", text.getText())
-        assertEquals(20, text.nativeWidget.foreground.red)
-        assertEquals(120, text.nativeWidget.foreground.green)
-        assertEquals(220, text.nativeWidget.foreground.blue)
-        assertEquals("20.0", text.nativeWidget.getClientProperty("fontSizePx")?.toString())
+        expect(text.getText()).toEqual("HELLO WORLD")
+        expect(text.nativeWidget.foreground.red).toEqual(20)
+        expect(text.nativeWidget.foreground.green).toEqual(120)
+        expect(text.nativeWidget.foreground.blue).toEqual(220)
+        expect(text.nativeWidget.getClientProperty("fontSizePx")?.toString()).toEqual("20.0")
 
         val md = SwingMarkdownViewImpl()
         md.setMarkdown("markdown title")
         md.applyComponentStyle(typoStyle)
-        md.applyComponentBootstrap(ComponentBootstrap().apply { setTextAlignment(TextAlignment.CENTER) })
-        assertTrue(md.nativeWidget.text.contains("MARKDOWN TITLE"))
-        assertEquals(20, md.nativeWidget.font.size)
+        md.applyComponentBootstrap(ComponentBootstrap().apply { textAlignment = TextAlignment.CENTER })
+        expect(md.nativeWidget.text.contains("MARKDOWN TITLE")).toBe(true)
+        expect(md.nativeWidget.font.size).toEqual(20)
         val renderedHtml = md.nativeWidget.getClientProperty("renderedHtml")?.toString().orEmpty()
-        assertTrue(renderedHtml.contains("font-size: 20px"))
-        assertTrue(renderedHtml.contains("text-align: center"))
+        expect(renderedHtml.contains("font-size: 20px")).toBe(true)
+        expect(renderedHtml.contains("text-align: center")).toBe(true)
+
     }
 
-    @Test
-    fun tableColumnWeightsAndLazyGridMinColumnWidthAreHonored() {
+
+    it("tableColumnWeightsAndLazyGridMinColumnWidthAreHonored") {
+
         val table = SwingTableImpl()
         table.setHeaders(listOf("ID", "Name", "Status"))
         table.setColumnWeights(floatArrayOf(1f, 3f, 2f))
-        assertContentEquals(floatArrayOf(1f, 3f, 2f), table.getColumnWeights())
+        expect(table.getColumnWeights()).toEqual(floatArrayOf(1f, 3f, 2f))
         val col0W = table.table.columnModel.getColumn(0).preferredWidth
         val col1W = table.table.columnModel.getColumn(1).preferredWidth
-        assertTrue(col1W > col0W, "Column 1 with weight 3f should have larger preferred width than column 0 with weight 1f")
+        expect(col1W > col0W).toBe(true)
 
         val grid = SwingLazyGridImpl()
         grid.setColumns(4)
         grid.setMinColumnWidthPx(150)
-        assertEquals(150, grid.getMinColumnWidthPx())
-        assertEquals(2, grid.resolveEffectiveColumns(availableWidthPx = 340))
-        assertEquals(4, grid.resolveEffectiveColumns(availableWidthPx = 800))
+        expect(grid.getMinColumnWidthPx()).toEqual(150)
+        expect(grid.resolveEffectiveColumns(availableWidthPx = 340)).toEqual(2)
+        expect(grid.resolveEffectiveColumns(availableWidthPx = 800)).toEqual(4)
+
     }
 
-    @Test
-    fun strictBootstrapTypePolicyPermitsButtonsAndNonControlsOnlyWhileStyledControlsIgnoreBootstrapType() {
+
+    it("strictBootstrapTypePolicyPermitsButtonsAndNonControlsOnlyWhileStyledControlsIgnoreBootstrapType") {
+
         com.nexustools.genericui.component.shell.Application.current?.dispose()
         val prevFactory = GenericUI.activeFactory
         val factory = SwingNativeFactory()
@@ -191,22 +196,22 @@ class SwingSystemThemeAndControlTintTest {
 
             // Buttons & StyledButton DO reflect BootstrapType
             val button = SwingButtonImpl()
-            button.setType(BootstrapType.PRIMARY)
-            assertEquals(BootstrapType.PRIMARY, button.nativeWidget.getClientProperty("bootstrapType"))
+            button.applyComponentBootstrap(ComponentBootstrap().apply { type = BootstrapType.PRIMARY })
+            expect(button.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.PRIMARY)
 
             val styledBtn = SwingStyledButtonImpl()
-            styledBtn.setType(BootstrapType.PRIMARY)
-            assertEquals(BootstrapType.PRIMARY, styledBtn.nativeWidget.getClientProperty("bootstrapType"))
+            styledBtn.applyComponentBootstrap(ComponentBootstrap().apply { type = BootstrapType.PRIMARY })
+            expect(styledBtn.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.PRIMARY)
 
             val badge = Badge("New", type = BootstrapType.DANGER)
             val alert = Alert("Notice", type = BootstrapType.WARNING)
             val card = Card(title = "Card", type = BootstrapType.PRIMARY)
-            val dropdown = DropdownButton("Menu").apply { type = BootstrapType.PRIMARY }
-            val split = SplitDropdownButton("Split").apply { type = BootstrapType.DANGER }
-            val pb = ProgressBar(progress = 0.5f).apply { type = BootstrapType.DANGER }
-            val styledComp = StyledComponent().apply { type = BootstrapType.DANGER }
-            val composite = object : Composite() {}.apply { type = BootstrapType.DANGER }
-            val slider = StyledSlider().apply { type = BootstrapType.DANGER }
+            val dropdown = DropdownButton("Menu").apply { bootstrap.type = BootstrapType.PRIMARY }
+            val split = SplitDropdownButton("Split").apply { bootstrap.type = BootstrapType.DANGER }
+            val pb = ProgressBar(progress = 0.5f).apply { bootstrap.type = BootstrapType.DANGER }
+            val styledComp = StyledComponent().apply { bootstrap.type = BootstrapType.DANGER }
+            val composite = object : Composite() {}.apply { bootstrap.type = BootstrapType.DANGER }
+            val slider = StyledSlider().apply { bootstrap.type = BootstrapType.DANGER }
 
             val host = VStack().apply {
                 addChild(badge)
@@ -224,58 +229,58 @@ class SwingSystemThemeAndControlTintTest {
 
             // Non-control Bootstrap components (Badge, Alert, Card) DO reflect BootstrapType
             val badgeImpl = badge.ensureNativeImpl() as SwingBaseNativeImpl
-            assertEquals(BootstrapType.DANGER, badgeImpl.nativeWidget.getClientProperty("bootstrapType"))
+            expect(badgeImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.DANGER)
 
             val alertImpl = alert.ensureNativeImpl() as SwingBaseNativeImpl
-            assertEquals(BootstrapType.WARNING, alertImpl.nativeWidget.getClientProperty("bootstrapType"))
+            expect(alertImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.WARNING)
 
             val cardImpl = card.ensureNativeImpl() as SwingContainerImpl
-            assertEquals(BootstrapType.PRIMARY, cardImpl.nativeWidget.getClientProperty("bootstrapType"))
-            assertNotNull(
-                SwingSurfacePaintUtil.resolveEffectiveSurfaceSpec(
+            expect(cardImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.PRIMARY)
+            expect(SwingSurfacePaintUtil.resolveEffectiveSurfaceSpec(
                     nativeImpl = cardImpl,
                     tagName = cardImpl.componentTagName,
                     classPrefix = cardImpl.componentClassPrefix,
                     classes = cardImpl.getClasses(),
                     explicitSpec = null,
                     isDark = false
-                )?.backgroundColor
-            )
+                )?.backgroundColor).toBeNotNull()
 
             // DropdownButton & SplitDropdownButton MUST ignore BootstrapType on Swing
             val dropdownImpl = dropdown.ensureNativeImpl() as SwingDropdownImpl
-            assertEquals(BootstrapType.NONE, dropdownImpl.nativeWidget.getClientProperty("bootstrapType"))
-            assertEquals("true", dropdownImpl.nativeWidget.getClientProperty("useSystemControlAppearance"))
+            expect(dropdownImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+            expect(dropdownImpl.nativeWidget.getClientProperty("useSystemControlAppearance")).toEqual("true")
             val sprite = dropdownImpl.renderOffscreenButtonSprite(width = 120, height = 36, includeTextOverlay = false)
             val centerArgb = sprite.getRGB(60, 18)
             val spriteRgb = RgbaColor((centerArgb ushr 16) and 0xFF, (centerArgb ushr 8) and 0xFF, centerArgb and 0xFF, 255)
-            assertNotEquals(customPrimary, spriteRgb)
+            expect(spriteRgb).not.toEqual(customPrimary)
 
             val splitImpl = split.ensureNativeImpl() as SwingBaseNativeImpl
-            assertEquals(BootstrapType.NONE, splitImpl.nativeWidget.getClientProperty("bootstrapType"))
+            expect(splitImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
 
             // ProgressBar & other non-Button controls + generic StyledComponent/StyledContainer/Composite/StyledSlider MUST ignore BootstrapType
             val pbImpl = pb.ensureNativeImpl() as SwingProgressBarImpl
-            assertEquals(BootstrapType.NONE, pbImpl.nativeWidget.getClientProperty("bootstrapType"))
-            assertEquals("true", pbImpl.nativeWidget.getClientProperty("useSystemControlAppearance"))
+            expect(pbImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+            expect(pbImpl.nativeWidget.getClientProperty("useSystemControlAppearance")).toEqual("true")
 
             val styledContainer = SwingStyledContainerImpl()
-            styledContainer.setType(BootstrapType.DANGER)
-            styledContainer.setBackgroundType(BootstrapType.SUCCESS)
-            assertEquals(BootstrapType.NONE, styledContainer.nativeWidget.getClientProperty("bootstrapType"))
-            assertNull(styledContainer.getStyledVisuals().backgroundColor)
+            styledContainer.applyComponentBootstrap(ComponentBootstrap().apply {
+                type = BootstrapType.DANGER
+                backgroundType = BootstrapType.SUCCESS
+            })
+            expect(styledContainer.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+            expect(styledContainer.getStyledVisuals().backgroundColor).toBeNull()
 
             val styledCompImpl = styledComp.ensureNativeImpl() as SwingStyledComponentImpl
-            assertEquals(BootstrapType.NONE, styledCompImpl.nativeWidget.getClientProperty("bootstrapType"))
-            assertNull(styledCompImpl.resolveCurrentVisuals().backgroundColor)
+            expect(styledCompImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+            expect(styledCompImpl.resolveCurrentVisuals().backgroundColor).toBeNull()
 
             val compositeImpl = composite.ensureNativeImpl() as SwingStyledContainerImpl
-            assertEquals(BootstrapType.NONE, compositeImpl.nativeWidget.getClientProperty("bootstrapType"))
-            assertNull(compositeImpl.getStyledVisuals().backgroundColor)
+            expect(compositeImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+            expect(compositeImpl.getStyledVisuals().backgroundColor).toBeNull()
 
             val sliderImpl = slider.ensureNativeImpl() as SwingStyledContainerImpl
-            assertEquals(BootstrapType.NONE, sliderImpl.nativeWidget.getClientProperty("bootstrapType"))
-            assertNull(sliderImpl.getStyledVisuals().backgroundColor)
+            expect(sliderImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
+            expect(sliderImpl.getStyledVisuals().backgroundColor).toBeNull()
 
             window.dispose()
 
@@ -293,31 +298,29 @@ class SwingSystemThemeAndControlTintTest {
                 SwingStyledComponentImpl()
             )
             val typedBootstrap = ComponentBootstrap().apply {
-                setType(BootstrapType.DANGER)
-                setBackgroundType(BootstrapType.WARNING)
+                type = BootstrapType.DANGER
+                backgroundType = BootstrapType.WARNING
             }
             for (ctrl in nonButtonControls) {
                 ctrl.applyComponentBootstrap(typedBootstrap)
-                assertEquals(
-                    BootstrapType.NONE,
-                    ctrl.nativeWidget.getClientProperty("bootstrapType"),
-                    "${ctrl::class.simpleName} must ignore BootstrapType on Swing"
-                )
+                expect(ctrl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.NONE)
             }
         } finally {
             app.dispose()
             if (prevFactory != null) GenericUI.initialize(prevFactory)
         }
+
     }
 
-    @Test
-    fun swingStyledComponentInteractiveStatesProximalRelativeAbsoluteSignedTransformZIndexAndPointerEventsPassThrough() {
+
+    it("swingStyledComponentInteractiveStatesProximalRelativeAbsoluteSignedTransformZIndexAndPointerEventsPassThrough") {
+
         com.nexustools.genericui.component.shell.Application.current?.dispose()
         val app = SwingApplicationImpl()
         try {
             val comp = StyledComponent()
             val scImpl = SwingNativeFactory().createStyledComponent("styled-component", "genericui:styled-component") as SwingStyledComponentImpl
-            assertNotNull(comp)
+            expect(comp).toBeNotNull(); if (comp == null) throw AssertionError("Expected comp to be non-null")
             scImpl.setStyledVisuals(
                 StyledVisualSpec(
                     backgroundColor = RgbaColor(20, 40, 60, 255),
@@ -329,51 +332,59 @@ class SwingSystemThemeAndControlTintTest {
             scImpl.setFocusVisuals(StyledVisualSpec(focusRingColor = RgbaColor(0, 160, 255, 255), focusRingWidthPx = 2f))
             scImpl.setActiveVisuals(StyledVisualSpec(backgroundColor = RgbaColor(10, 20, 30, 255)))
             scImpl.setDisabledVisuals(StyledVisualSpec(backgroundColor = RgbaColor(120, 120, 120, 255)))
-            assertEquals(RgbaColor(20, 40, 60, 255), scImpl.resolveCurrentVisuals().backgroundColor)
+            expect(scImpl.resolveCurrentVisuals().backgroundColor).toEqual(RgbaColor(20, 40, 60, 255))
 
             scImpl.setHoveredState(true)
-            assertEquals(RgbaColor(30, 70, 110, 255), scImpl.resolveCurrentVisuals().backgroundColor)
+            expect(scImpl.resolveCurrentVisuals().backgroundColor).toEqual(RgbaColor(30, 70, 110, 255))
             scImpl.setActivePressedState(true)
-            assertEquals(RgbaColor(10, 20, 30, 255), scImpl.resolveCurrentVisuals().backgroundColor)
+            expect(scImpl.resolveCurrentVisuals().backgroundColor).toEqual(RgbaColor(10, 20, 30, 255))
             scImpl.setEnabled(false)
-            assertEquals(RgbaColor(120, 120, 120, 255), scImpl.resolveCurrentVisuals().backgroundColor)
+            expect(scImpl.resolveCurrentVisuals().backgroundColor).toEqual(RgbaColor(120, 120, 120, 255))
 
-            scImpl.setCustomCursor(CssCursor.NONE)
-            assertNotNull(scImpl.nativeWidget.cursor)
+            scImpl.setCustomCursorInternal(CssCursor.NONE)
+            expect(scImpl.nativeWidget.cursor).toBeNotNull()
 
             // Proximal position: relative ancestor for nested position: static intermediate container + signed transform + zIndex + pointer-events: none
             val relativeAncestor = SwingContainerImpl()
-            relativeAncestor.setPosition(PositionMode.RELATIVE)
-            relativeAncestor.setPreferredSize(Size(400, 300))
+            relativeAncestor.applyComponentStyle(ComponentStyle().apply {
+                position = CssPosition.RELATIVE
+                width = CssLength.px(400)
+                height = CssLength.px(300)
+            })
             relativeAncestor.nativeWidget.setBounds(0, 0, 400, 300)
 
             val staticMiddle = SwingContainerImpl()
             staticMiddle.applyComponentStyle(ComponentStyle().apply {
-                setMargin(CssEdgeLengths(top = CssLength.px(50f), left = CssLength.px(20f), right = CssLength.px(0f), bottom = CssLength.px(0f)))
-                setWidth(CssLength.px(300f))
-                setHeight(CssLength.px(200f))
+                margin = CssEdgeLengths(top = CssLength.px(50f), left = CssLength.px(20f), right = CssLength.px(0f), bottom = CssLength.px(0f))
+                width = CssLength.px(300f)
+                height = CssLength.px(200f)
             })
 
             val absChild = SwingStyledComponentImpl()
             absChild.applyComponentStyle(ComponentStyle().apply {
-                setPosition(CssPosition.ABSOLUTE)
-                setTop(CssLength.px(20f))
-                setRight(CssLength.px(10f))
-                setZIndex(25)
-                setWidth(CssLength.px(80f))
-                setHeight(CssLength.px(30f))
-                setTransform(CssTransform2D(translateX = -10f, translateY = -5f, scaleX = 1.25f))
+                position = CssPosition.ABSOLUTE
+                top = CssLength.px(20f)
+                right = CssLength.px(10f)
+                zIndex = 25
+                width = CssLength.px(80f)
+                height = CssLength.px(30f)
+                transform = CssTransform(
+                    listOf(
+                        CssTransformOp.Translate(CssLength.px(-10f), CssLength.px(-5f)),
+                        CssTransformOp.Scale(1.25f)
+                    )
+                )
             })
-            absChild.applyComponentBootstrap(ComponentBootstrap().apply { setPointerEvents(BootstrapPointerEvents.NONE) })
+            absChild.applyComponentBootstrap(ComponentBootstrap().apply { pointerEvents = BootstrapPointerEvents.NONE })
 
             val siblingLowerZ = SwingStyledComponentImpl()
             siblingLowerZ.applyComponentStyle(ComponentStyle().apply {
-                setPosition(CssPosition.ABSOLUTE)
-                setTop(CssLength.px(20f))
-                setRight(CssLength.px(10f))
-                setZIndex(5)
-                setWidth(CssLength.px(80f))
-                setHeight(CssLength.px(30f))
+                position = CssPosition.ABSOLUTE
+                top = CssLength.px(20f)
+                right = CssLength.px(10f)
+                zIndex = 5
+                width = CssLength.px(80f)
+                height = CssLength.px(30f)
             })
 
             staticMiddle.addChildNative(siblingLowerZ, -1)
@@ -386,42 +397,43 @@ class SwingSystemThemeAndControlTintTest {
             // In relativeAncestor (400x300): right: 10px -> x = 400 - 10 - 80 = 310; top: 20px -> y = 20;
             // signed translate(-10, -5) -> (300, 15) in relativeAncestor.
             // staticMiddle is at (20, 50) inside relativeAncestor -> absChild local bounds = (280, -35, 80, 30)!
-            assertEquals(280, absChild.nativeWidget.x, "Expected proximal relative x with negative translate")
-            assertEquals(-35, absChild.nativeWidget.y, "Expected proximal relative y above static parent")
-            assertEquals(80, absChild.nativeWidget.width)
-            assertEquals(30, absChild.nativeWidget.height)
+            expect(absChild.nativeWidget.x).toEqual(280)
+            expect(absChild.nativeWidget.y).toEqual(-35)
+            expect(absChild.nativeWidget.width).toEqual(80)
+            expect(absChild.nativeWidget.height).toEqual(30)
 
             // Higher z-index (25 > 5) must be at Swing component index 0 (painted last / hit-tested first)
-            assertEquals(0, staticMiddle.nativeWidget.getComponentZOrder(absChild.nativeWidget))
-            assertEquals(1, staticMiddle.nativeWidget.getComponentZOrder(siblingLowerZ.nativeWidget))
+            expect(staticMiddle.nativeWidget.getComponentZOrder(absChild.nativeWidget)).toEqual(0)
+            expect(staticMiddle.nativeWidget.getComponentZOrder(siblingLowerZ.nativeWidget)).toEqual(1)
 
             // pointer-events: none must make Swing contains() return false so lower z-order catches clicks
-            assertFalse(absChild.nativeWidget.contains(10, 10))
-            assertTrue(siblingLowerZ.nativeWidget.contains(10, 10))
+            expect(absChild.nativeWidget.contains(10, 10)).toBe(false)
+            expect(siblingLowerZ.nativeWidget.contains(10, 10)).toBe(true)
 
             // Direct Window child with position: absolute & transform: translateX(-50%) is laid out accurately (not forced to 0,0,w,h)
             val win = SwingWindowImpl()
             val winAbs = SwingStyledComponentImpl()
             winAbs.applyComponentStyle(ComponentStyle().apply {
-                setPosition(CssPosition.ABSOLUTE)
-                setTop(CssLength.px(20f))
-                setLeft(CssLength.percent(50f))
-                setWidth(CssLength.px(100f))
-                setHeight(CssLength.px(40f))
-                setTransform(CssTransform2D(translateX = -50f, translateXIsPercent = true))
+                position = CssPosition.ABSOLUTE
+                top = CssLength.px(20f)
+                left = CssLength.percent(50f)
+                width = CssLength.px(100f)
+                height = CssLength.px(40f)
+                transform = CssTransform(listOf(CssTransformOp.Translate(CssLength.percent(-50f))))
             })
             win.setWindowSize(Size(800, 600))
             win.addChildNative(winAbs, -1)
             val centerHost = winAbs.nativeWidget.parent!!
             centerHost.setSize(800, 600)
             centerHost.doLayout()
-            assertEquals(350, winAbs.nativeWidget.x)
-            assertEquals(20, winAbs.nativeWidget.y)
-            assertEquals(100, winAbs.nativeWidget.width)
-            assertEquals(40, winAbs.nativeWidget.height)
+            expect(winAbs.nativeWidget.x).toEqual(350)
+            expect(winAbs.nativeWidget.y).toEqual(20)
+            expect(winAbs.nativeWidget.width).toEqual(100)
+            expect(winAbs.nativeWidget.height).toEqual(40)
             win.dispose()
         } finally {
             app.dispose()
         }
+
     }
 }

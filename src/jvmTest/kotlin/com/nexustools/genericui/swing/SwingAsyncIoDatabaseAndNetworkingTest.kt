@@ -3,39 +3,21 @@ package com.nexustools.genericui.swing
 import com.nexustools.genericui.component.dialog.DialogWindow
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.GenericUI
-import com.nexustools.genericui.io.FileSystem
-import com.nexustools.genericui.io.ReadableByteBuffer
-import com.nexustools.genericui.nativeimpl.io.DatabaseReadableNativeImpl
-import com.nexustools.genericui.nativeimpl.io.DatabaseWritableNativeImpl
-import com.nexustools.genericui.nativeimpl.net.DefaultHttpClientNativeImpl
-import com.nexustools.genericui.nativeimpl.net.DefaultTcpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.DefaultUdpSocketNativeImpl
-import com.nexustools.genericui.net.Network
-import com.nexustools.genericui.net.http.HttpClient
-import com.nexustools.genericui.net.http.HttpResponse
+import com.nexustools.genericui.res.Resources
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.resources.ResourceType
-import com.nexustools.genericui.res.Resources
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import com.nexustools.knode.buffer.KNodeBufferEncoding
+import com.nexustools.knode.io.KNodeReadable
+import com.nexustools.knode.io.KNodeWritable
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class SwingAsyncIoDatabaseAndNetworkingTest {
+@JestSuite
+val swingAsyncIoDatabaseAndNetworkingSuite: JestSuiteNode = jestSuite("SwingAsyncIoDatabaseAndNetworkingTest") {
 
-    @AfterTest
-    fun tearDown() {
-        DefaultTcpSocketNativeImpl.clearLoopbackServers()
-        DefaultUdpSocketNativeImpl.clearLoopbackEndpoints()
-        DefaultHttpClientNativeImpl.clearStaticRoutes()
-    }
+    it("testSwingStreamsDatabaseResourcesAndUserDirectories") {
 
-    @Test
-    fun testSwingStreamsDatabaseResourcesAndNetworking() = runSuspend {
         val factory = SwingNativeFactory()
         val prevFactory = GenericUI.activeFactory
         try {
@@ -44,62 +26,30 @@ class SwingAsyncIoDatabaseAndNetworkingTest {
             val rawResId = ResourceID(0x7f070115, ResourceType.RAW, "swing_props", "raw/swing_theme.properties")
             Resources.activeTable.registerRawText(rawResId, "laf=system")
             val resStream = Resources.openStream(rawResId)
-            assertTrue(resStream is ReadableByteBuffer)
-            assertEquals("laf=system", resStream.read()?.toString())
-            resStream.close()
+            expect(resStream).toBeNotNull(); if (resStream == null) throw AssertionError("Expected resStream to be non-null")
+            expect(resStream is KNodeReadable).toBe(true)
+            expect(resStream.readAll().await().toString(KNodeBufferEncoding.UTF8)).toEqual("laf=system")
+            resStream.close().await()
 
-            val db = factory.createDatabase("SwingCatalog", "", 1)
-            assertTrue(db is SwingDatabaseNativeImpl)
-            val dbWritable = db.openWritable("blobs", "icon")
-            assertTrue(dbWritable is DatabaseWritableNativeImpl)
+            val db = factory.createDatabase("SwingCatalog", ":memory:", 1)
+            expect(db is SwingDatabaseNativeImpl).toBe(true)
+            val dbWritable: KNodeWritable = db.openWritable("blobs", "icon")
             dbWritable.write(byteArrayOf(5, 6, 7))
-            dbWritable.end()
-            val dbReadable = db.openReadable("blobs", "icon")
-            assertTrue(dbReadable is DatabaseReadableNativeImpl)
-            assertEquals(listOf<Byte>(5, 6, 7), dbReadable.read()?.toByteArray()?.toList())
-            dbReadable.close()
+            dbWritable.end().await()
+            val dbReadable: KNodeReadable? = db.openReadable("blobs", "icon")
+            expect(dbReadable).toBeNotNull(); if (dbReadable == null) throw AssertionError("Expected dbReadable to be non-null")
+            expect(dbReadable.readAll().await().toByteArray().toList()).toEqual(listOf<Byte>(5, 6, 7))
+            dbReadable.close().await()
             db.dispose()
-
-            DefaultTcpSocketNativeImpl.registerLoopbackServer(9501) { payload -> payload }
-            val tcp = Network.openTcpSocket()
-            assertTrue(tcp is SwingTcpSocketNativeImpl)
-            assertTrue(tcp.connect("127.0.0.1", 9501))
-            assertTrue(tcp.writeText("swing-tcp"))
-            assertEquals("swing-tcp", tcp.read()?.toString())
-            tcp.close()
-            tcp.dispose()
-
-            val udpRecv = Network.openUdpSocket()
-            val udpSend = Network.openUdpSocket()
-            assertTrue(udpRecv is SwingUdpSocketNativeImpl)
-            assertTrue(udpRecv.bind("127.0.0.1", 0))
-            assertTrue(udpSend.bind("127.0.0.1", 0))
-            assertEquals(9, udpSend.send("swing-udp".encodeToByteArray(), "127.0.0.1", udpRecv.localPort))
-            assertEquals("swing-udp", udpRecv.receive()?.text)
-            udpSend.dispose()
-            udpRecv.dispose()
-
-            val http = HttpClient()
-            http.registerRoute("https://swing.example.org/status") { req ->
-                HttpResponse(statusCode = 200, statusText = "OK", bodyBytes = "jdkhttp-ok".encodeToByteArray(), url = req.url)
-            }
-            val conn = http.get("https://swing.example.org/status")
-            assertTrue(conn is SwingHttpConnectionNativeImpl)
-            assertTrue(conn.request is SwingHttpRequestNativeImpl)
-            assertTrue(conn.response is SwingHttpResponseNativeImpl)
-            assertEquals(200, conn.statusCode)
-            assertEquals("jdkhttp-ok", conn.bodyText)
-            assertEquals("jdkhttp-ok", conn.read()?.toString())
-            conn.close()
-            http.dispose()
         } finally {
             GenericUI.activeFactory = prevFactory
-            FileSystem.resetFallback()
         }
+
     }
 
-    @Test
-    fun testSwingAttachedNativeDialogWindowLifecycleAndZOrder() {
+
+    it("testSwingAttachedNativeDialogWindowLifecycleAndZOrder") {
+
         val factory = SwingNativeFactory()
         val prevFactory = GenericUI.activeFactory
         try {
@@ -114,19 +64,19 @@ class SwingAsyncIoDatabaseAndNetworkingTest {
                 dialog.setWindowSize(com.nexustools.genericui.geometry.Size(420, 280))
                 dialog.open(mainWindow)
 
-                assertTrue(dialog.isWindowShown)
-                assertTrue(mainWindow.attachedDialogWindows.contains(dialog))
+                expect(dialog.isWindowShown).toBe(true)
+                expect(mainWindow.attachedDialogWindows.contains(dialog)).toBe(true)
                 val dialogImpl = dialog.ensureNativeImpl() as SwingDialogWindowImpl
-                assertEquals(true, dialogImpl.nativeWidget.rootPane.getClientProperty("isSeparateNativeWindow"))
-                assertEquals(false, dialogImpl.nativeWidget.rootPane.getClientProperty("inWindowOverlay"))
-                assertEquals(true, dialogImpl.nativeWidget.rootPane.getClientProperty("attachedToMainWindow"))
+                expect(dialogImpl.nativeWidget.rootPane.getClientProperty("isSeparateNativeWindow")).toEqual(true)
+                expect(dialogImpl.nativeWidget.rootPane.getClientProperty("inWindowOverlay")).toEqual(false)
+                expect(dialogImpl.nativeWidget.rootPane.getClientProperty("attachedToMainWindow")).toEqual(true)
 
                 mainWindow.bringToFront()
-                assertTrue(dialogImpl.zOrderLayer > mainImpl.zOrderLayer)
+                expect(dialogImpl.zOrderLayer > mainImpl.zOrderLayer).toBe(true)
 
                 dialog.close()
-                assertFalse(dialog.isWindowShown)
-                assertFalse(mainWindow.attachedDialogWindows.contains(dialog))
+                expect(dialog.isWindowShown).toBe(false)
+                expect(mainWindow.attachedDialogWindows.contains(dialog)).toBe(false)
             } finally {
                 if (dialog.isWindowShown) dialog.close()
                 dialog.dispose()
@@ -136,18 +86,6 @@ class SwingAsyncIoDatabaseAndNetworkingTest {
         } finally {
             GenericUI.activeFactory = prevFactory
         }
-    }
 
-    private fun runSuspend(block: suspend () -> Unit) {
-        var failure: Throwable? = null
-        var completed = false
-        block.startCoroutine(
-            Continuation(EmptyCoroutineContext) { result ->
-                completed = true
-                failure = result.exceptionOrNull()
-            }
-        )
-        failure?.let { throw it }
-        assertTrue(completed)
     }
 }

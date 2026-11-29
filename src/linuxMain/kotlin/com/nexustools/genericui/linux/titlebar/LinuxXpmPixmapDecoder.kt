@@ -91,7 +91,11 @@ object LinuxXpmPixmapDecoder {
     fun decodeOrNull(
         xpmText: String,
         symbolicColors: Map<String, RgbaColor> = emptyMap()
-    ): LinuxXfwm4SpriteSet? = runCatching { decode(xpmText, symbolicColors) }.getOrNull()
+    ): LinuxXfwm4SpriteSet? = try {
+        decode(xpmText, symbolicColors)
+    } catch (_: Throwable) {
+        null
+    }
 
     private fun extractQuotedStrings(xpmText: String): List<String> {
         val result = ArrayList<String>()

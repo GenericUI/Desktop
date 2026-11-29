@@ -65,7 +65,7 @@ open class GtkStyledComponentNativeImpl(
             height = height,
             visuals = visuals,
             cornerRadii = computed?.borderRadius,
-            opacity = visuals.opacity ?: getOpacity(),
+            opacity = visuals.opacity ?: getOpacityInternal(),
             focused = isFocusedState(),
             darkTheme = dark
         )

@@ -1,20 +1,19 @@
 package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.apple.AppleDatabaseNativeImpl
-import com.nexustools.genericui.apple.AppleHttpClientNativeImpl
 import com.nexustools.genericui.apple.AppleImageIoCodecNativeImpl
 import com.nexustools.genericui.apple.AppleNetworkMonitorNativeImpl
 import com.nexustools.genericui.apple.AppleNotificationManagerNativeImpl
 import com.nexustools.genericui.apple.ApplePreferenceStoreNativeImpl
-import com.nexustools.genericui.apple.AppleTcpSocketNativeImpl
-import com.nexustools.genericui.apple.AppleUdpSocketNativeImpl
 import com.nexustools.genericui.apple.AppleUiThreadDispatcherNativeImpl
 import com.nexustools.genericui.apple.AppleUiTimerNativeImpl
 import com.nexustools.genericui.apple.AppleUserDirectoryNativeImpl
-import com.nexustools.genericui.apple.AppleWebSocketNativeImpl
 import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.geometry.Rect
+import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.knode.desktop.macos.MacosDesktopRuntime
+import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
@@ -73,7 +72,6 @@ import com.nexustools.genericui.nativeimpl.form.RangeSliderNativeImpl
 import com.nexustools.genericui.nativeimpl.form.SelectNativeImpl
 import com.nexustools.genericui.nativeimpl.form.StyledTextInputNativeImpl
 import com.nexustools.genericui.nativeimpl.form.TextInputNativeImpl
-import com.nexustools.genericui.nativeimpl.io.FileSystemNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.layout.ScrollViewNativeImpl
@@ -84,10 +82,6 @@ import com.nexustools.genericui.nativeimpl.lazy.LazyListNativeImpl
 import com.nexustools.genericui.nativeimpl.lazy.TreeViewNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.BottomNavigationBarNativeImpl
 import com.nexustools.genericui.nativeimpl.navigation.NavbarNativeImpl
-import com.nexustools.genericui.nativeimpl.net.HttpClientNativeImpl
-import com.nexustools.genericui.nativeimpl.net.TcpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.UdpSocketNativeImpl
-import com.nexustools.genericui.nativeimpl.net.WebSocketNativeImpl
 import com.nexustools.genericui.nativeimpl.overlay.PopoverNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ApplicationNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
@@ -131,10 +125,6 @@ class MacosNativeFactory : NativeFactory {
     override fun getPrimaryMonitorBounds(): Rect? = MacosNativeWindowHost.getPrimaryMonitorBounds()
 
     override fun isWindowRectOnScreen(rect: Rect): Boolean = MacosNativeWindowHost.isWindowRectOnScreen(rect)
-
-    override fun supportsTcp(): Boolean = true
-
-    override fun supportsUdp(): Boolean = true
 
     val imageCodec: AppleImageIoCodecNativeImpl = AppleImageIoCodecNativeImpl()
 
@@ -344,9 +334,6 @@ class MacosNativeFactory : NativeFactory {
             useXdgStyleConfigDirectory = false
         )
 
-    override fun createFileSystem(): FileSystemNativeImpl =
-        MacosFileSystemNativeImpl()
-
     override fun createDatabase(databaseName: String, filePath: String?, version: Int): DatabaseNativeImpl =
         AppleDatabaseNativeImpl(
             databaseName = databaseName,
@@ -357,15 +344,8 @@ class MacosNativeFactory : NativeFactory {
     override fun createResourceResolver(): com.nexustools.genericui.resources.ResourceResolverNativeImpl =
         MacosResourceResolverImpl()
 
-    override fun createTcpSocket(): TcpSocketNativeImpl =
-        AppleTcpSocketNativeImpl()
-
-    override fun createUdpSocket(): UdpSocketNativeImpl =
-        AppleUdpSocketNativeImpl()
-
-    override fun createHttpClient(): HttpClientNativeImpl =
-        AppleHttpClientNativeImpl()
-
-    override fun createWebSocket(): WebSocketNativeImpl =
-        AppleWebSocketNativeImpl()
+    override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
+        MacosDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+    }
 }

@@ -61,150 +61,144 @@ import kotlinx.cinterop.invoke
 import kotlinx.cinterop.plus
 import kotlinx.cinterop.reinterpret
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class LinuxUndecoratedTitleBarBlurAndDialogTest {
+private class OffscreenCairoSurface(
+    val width: Int,
+    val height: Int
+) {
+    val surface: COpaquePointer
+    val cr: COpaquePointer
 
-    private class OffscreenCairoSurface(
-        val width: Int,
-        val height: Int
-    ) {
-        val surface: COpaquePointer
-        val cr: COpaquePointer
+    init {
+        val cairoLib = LinuxDynamicLibraryLoader.openFirst("libcairo.so.2", "libcairo.so")
+            ?: error("libcairo.so.2 is required for GTK4 offscreen tests")
+        val createSurf = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_image_surface_create")
+            ?.reinterpret<CFunction<(Int, Int, Int) -> COpaquePointer?>>()
+            ?: error("Missing cairo_image_surface_create")
+        val createCtx = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_create")
+            ?.reinterpret<CFunction<(COpaquePointer?) -> COpaquePointer?>>()
+            ?: error("Missing cairo_create")
+        surface = createSurf(0, width, height) ?: error("Failed to create offscreen cairo image surface")
+        cr = createCtx(surface) ?: error("Failed to create offscreen cairo context")
+    }
 
-        init {
-            val cairoLib = LinuxDynamicLibraryLoader.openFirst("libcairo.so.2", "libcairo.so")
-                ?: error("libcairo.so.2 is required for GTK4 offscreen tests")
-            val createSurf = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_image_surface_create")
-                ?.reinterpret<CFunction<(Int, Int, Int) -> COpaquePointer?>>()
-                ?: error("Missing cairo_image_surface_create")
-            val createCtx = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_create")
-                ?.reinterpret<CFunction<(COpaquePointer?) -> COpaquePointer?>>()
-                ?: error("Missing cairo_create")
-            surface = createSurf(0, width, height) ?: error("Failed to create offscreen cairo image surface")
-            cr = createCtx(surface) ?: error("Failed to create offscreen cairo context")
-        }
-
-        fun readPixelsArgb(): IntArray {
-            val cairoLib = LinuxDynamicLibraryLoader.openFirst("libcairo.so.2", "libcairo.so")!!
-            val flushFn = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_surface_flush")!!
-                .reinterpret<CFunction<(COpaquePointer?) -> Unit>>()
-            val dataFn = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_image_surface_get_data")!!
-                .reinterpret<CFunction<(COpaquePointer?) -> CPointer<ByteVar>?>>()
-            val strideFn = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_image_surface_get_stride")!!
-                .reinterpret<CFunction<(COpaquePointer?) -> Int>>()
-            flushFn(surface)
-            val dataPtr = dataFn(surface) ?: return IntArray(0)
-            val stride = strideFn(surface)
-            val out = IntArray(width * height)
-            for (y in 0 until height) {
-                val rowPtr = (dataPtr + y * stride)!!.reinterpret<IntVar>()
-                val rowOffset = y * width
-                for (x in 0 until width) {
-                    out[rowOffset + x] = rowPtr[x]
-                }
+    fun readPixelsArgb(): IntArray {
+        val cairoLib = LinuxDynamicLibraryLoader.openFirst("libcairo.so.2", "libcairo.so")!!
+        val flushFn = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_surface_flush")!!
+            .reinterpret<CFunction<(COpaquePointer?) -> Unit>>()
+        val dataFn = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_image_surface_get_data")!!
+            .reinterpret<CFunction<(COpaquePointer?) -> CPointer<ByteVar>?>>()
+        val strideFn = LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_image_surface_get_stride")!!
+            .reinterpret<CFunction<(COpaquePointer?) -> Int>>()
+        flushFn(surface)
+        val dataPtr = dataFn(surface) ?: return IntArray(0)
+        val stride = strideFn(surface)
+        val out = IntArray(width * height)
+        for (y in 0 until height) {
+            val rowPtr = (dataPtr + y * stride)!!.reinterpret<IntVar>()
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                out[rowOffset + x] = rowPtr[x]
             }
-            return out
         }
-
-        fun close() {
-            val cairoLib = LinuxDynamicLibraryLoader.openFirst("libcairo.so.2", "libcairo.so") ?: return
-            LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_destroy")
-                ?.reinterpret<CFunction<(COpaquePointer?) -> Unit>>()
-                ?.invoke(cr)
-            LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_surface_destroy")
-                ?.reinterpret<CFunction<(COpaquePointer?) -> Unit>>()
-                ?.invoke(surface)
-        }
+        return out
     }
 
-    @AfterTest
-    fun tearDown() {
-        LinuxTitleBarProfileManager.setTestProfileOverride(null)
+    fun close() {
+        val cairoLib = LinuxDynamicLibraryLoader.openFirst("libcairo.so.2", "libcairo.so") ?: return
+        LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_destroy")
+            ?.reinterpret<CFunction<(COpaquePointer?) -> Unit>>()
+            ?.invoke(cr)
+        LinuxDynamicLibraryLoader.symbol(cairoLib, "cairo_surface_destroy")
+            ?.reinterpret<CFunction<(COpaquePointer?) -> Unit>>()
+            ?.invoke(surface)
     }
-
-    private fun libadwaitaLightProfile(): LinuxTitleBarProfile =
-        LinuxWmDetector.detectFromSnapshot(
-            LinuxWmEnvironmentSnapshot(
-                xdgCurrentDesktop = "GNOME",
-                ewmhWmName = "GNOME Shell",
-                gnomeColorScheme = "prefer-light",
-                gnomeGtkTheme = "Adwaita",
-                gnomeWmButtonLayout = ":minimize,maximize,close"
-            )
+}
+private fun libadwaitaLightProfile(): LinuxTitleBarProfile =
+    LinuxWmDetector.detectFromSnapshot(
+        LinuxWmEnvironmentSnapshot(
+            xdgCurrentDesktop = "GNOME",
+            ewmhWmName = "GNOME Shell",
+            gnomeColorScheme = "prefer-light",
+            gnomeGtkTheme = "Adwaita",
+            gnomeWmButtonLayout = ":minimize,maximize,close"
         )
+    )
+private fun widgetOf(component: AbstractComponent): DesktopNativeWidget =
+    component.ensureNativeImpl()!!.nativeWidget as DesktopNativeWidget
+private fun buildOverlayTitleBarComponent(
+    themeModeAttr: String? = null,
+    titleColor: RgbaColor? = null,
+    backdropBlurPx: Float? = null,
+    onClose: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null,
+    onMaximize: (() -> Unit)? = null
+): Triple<Container, Text, Map<String, Button>> {
+    val bar = Container("genericui:overlay-window-title-bar", "gui-overlay-window-title-bar").apply {
+        id = "overlay-window-title-bar"
+        setAttribute(DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE, DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR)
+        setAttribute("data-titlebar-active", "true")
+        setAttribute("data-height-px", "36")
+        setAttribute("data-controls-placement", TitleBarControlsPlacement.PLATFORM_DEFAULT.name)
+        setAttribute("windowTitle", "Player Stage")
+        if (themeModeAttr != null) {
+            setAttribute("data-titlebar-theme", themeModeAttr)
+        }
+    }
+    val titleText = Text("Player Stage").apply {
+        id = "overlay-window-title-text"
+        addClass("gui-overlay-window-title-text")
+        if (titleColor != null) {
+            textColor = titleColor
+        }
+    }
+    val minBtn = Button("—", BootstrapType.SECONDARY).apply {
+        id = "overlay-window-minimize-btn"
+        addClass("gui-overlay-titlebar-btn gui-overlay-titlebar-minimize")
+        setAttribute("data-window-control", "minimize")
+        onClick = { onMinimize?.invoke() }
+    }
+    val maxBtn = Button("□", BootstrapType.SECONDARY).apply {
+        id = "overlay-window-maximize-btn"
+        addClass("gui-overlay-titlebar-btn gui-overlay-titlebar-maximize")
+        setAttribute("data-window-control", "maximize")
+        onClick = { onMaximize?.invoke() }
+    }
+    val closeBtn = Button("✕", BootstrapType.DANGER).apply {
+        id = "overlay-window-close-btn"
+        addClass("gui-overlay-titlebar-btn gui-overlay-titlebar-close")
+        setAttribute("data-window-control", "close")
+        onClick = { onClose?.invoke() }
+    }
+    val controls = HStack(gapPx = 4).apply {
+        id = "overlay-window-controls"
+        addChild(minBtn)
+        addChild(maxBtn)
+        addChild(closeBtn)
+    }
+    bar.addChild(titleText)
+    bar.addChild(controls)
 
-    private fun widgetOf(component: AbstractComponent): DesktopNativeWidget =
-        component.ensureNativeImpl()!!.nativeWidget as DesktopNativeWidget
+    if (backdropBlurPx != null) {
+        bar.setAttribute("data-backdrop-blur-px", backdropBlurPx.toString())
+    }
+    return Triple(bar, titleText, mapOf("close" to closeBtn, "minimize" to minBtn, "maximize" to maxBtn))
+}
 
-    private fun buildOverlayTitleBarComponent(
-        themeModeAttr: String? = null,
-        titleColor: RgbaColor? = null,
-        backdropBlurPx: Float? = null,
-        onClose: (() -> Unit)? = null,
-        onMinimize: (() -> Unit)? = null,
-        onMaximize: (() -> Unit)? = null
-    ): Triple<Container, Text, Map<String, Button>> {
-        val bar = Container("genericui:overlay-window-title-bar", "gui-overlay-window-title-bar").apply {
-            id = "overlay-window-title-bar"
-            setAttribute(DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE, DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR)
-            setAttribute("data-titlebar-active", "true")
-            setAttribute("data-height-px", "36")
-            setAttribute("data-controls-placement", TitleBarControlsPlacement.PLATFORM_DEFAULT.name)
-            setAttribute("windowTitle", "Player Stage")
-            if (themeModeAttr != null) {
-                setAttribute("data-titlebar-theme", themeModeAttr)
-            }
-        }
-        val titleText = Text("Player Stage").apply {
-            id = "overlay-window-title-text"
-            addClass("gui-overlay-window-title-text")
-            if (titleColor != null) {
-                textColor = titleColor
-            }
-        }
-        val minBtn = Button("—", BootstrapType.SECONDARY).apply {
-            id = "overlay-window-minimize-btn"
-            addClass("gui-overlay-titlebar-btn gui-overlay-titlebar-minimize")
-            setAttribute("data-window-control", "minimize")
-            onClick = { onMinimize?.invoke() }
-        }
-        val maxBtn = Button("□", BootstrapType.SECONDARY).apply {
-            id = "overlay-window-maximize-btn"
-            addClass("gui-overlay-titlebar-btn gui-overlay-titlebar-maximize")
-            setAttribute("data-window-control", "maximize")
-            onClick = { onMaximize?.invoke() }
-        }
-        val closeBtn = Button("✕", BootstrapType.DANGER).apply {
-            id = "overlay-window-close-btn"
-            addClass("gui-overlay-titlebar-btn gui-overlay-titlebar-close")
-            setAttribute("data-window-control", "close")
-            onClick = { onClose?.invoke() }
-        }
-        val controls = HStack(gapPx = 4).apply {
-            id = "overlay-window-controls"
-            addChild(minBtn)
-            addChild(maxBtn)
-            addChild(closeBtn)
-        }
-        bar.addChild(titleText)
-        bar.addChild(controls)
+@JestSuite
+val linuxUndecoratedTitleBarBlurAndDialogSuite: JestSuiteNode = jestSuite("LinuxUndecoratedTitleBarBlurAndDialogTest") {
+    afterEach {
 
-        if (backdropBlurPx != null) {
-            bar.setAttribute("data-backdrop-blur-px", backdropBlurPx.toString())
-        }
-        return Triple(bar, titleText, mapOf("close" to closeBtn, "minimize" to minBtn, "maximize" to maxBtn))
+        LinuxTitleBarProfileManager.setTestProfileOverride(null)
+
     }
 
-    @Test
-    fun overlayHostBoxDiscoverySkipsHostWrapperAndResolvesActiveOverlayOnGtkAndKde() {
+
+    it("overlayHostBoxDiscoverySkipsHostWrapperAndResolvesActiveOverlayOnGtkAndKde") {
+
         fun buildHierarchy(createWidget: (String) -> DesktopNativeWidget): Triple<DesktopNativeWidget, DesktopNativeWidget, DesktopNativeWidget> {
             val root = createWidget("RootBox")
             val stage = createWidget("VideoStage").apply {
@@ -242,31 +236,27 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
         val kdeDiscovered = kdeHost.children.firstOrNull { child ->
             child.visible && child.attributes["data-overlay-root"] == "true"
         }
-        assertTrue(kdeDiscovered === kdeActive, "KDE must skip data-overlay-host-root and descend to active AbstractOverlay")
-        assertTrue(
-            LinuxOverlayTitleBarResolver.findStageClickWidget(kdeStage) === kdeActive,
-            "KDE stage click target must resolve to active overlay inside OverlayHostBox"
-        )
+        expect(kdeDiscovered === kdeActive).toBe(true)
+        expect(LinuxOverlayTitleBarResolver.findStageClickWidget(kdeStage) === kdeActive).toBe(true)
 
         val (gtkStage, gtkHost, gtkActive) = buildHierarchy { GtkWidgetHandle(it) }
         val gtkDiscovered = gtkHost.children.firstOrNull { child ->
             child.visible && child.attributes["data-overlay-root"] == "true"
         }
-        assertTrue(gtkDiscovered === gtkActive, "GTK must skip data-overlay-host-root and descend to active AbstractOverlay")
-        assertTrue(
-            LinuxOverlayTitleBarResolver.findStageClickWidget(gtkStage) === gtkActive,
-            "GTK stage click target must resolve to active overlay inside OverlayHostBox"
-        )
+        expect(gtkDiscovered === gtkActive).toBe(true)
+        expect(LinuxOverlayTitleBarResolver.findStageClickWidget(gtkStage) === gtkActive).toBe(true)
+
     }
 
-    @Test
-    fun kdeOverlayTitleBarHonorsThemeModeCustomTitleColorBackdropBlurAndZeroUndecoratedCorners() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("kdeOverlayTitleBarHonorsThemeModeCustomTitleColorBackdropBlurAndZeroUndecoratedCorners") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val lightAdwaita = libadwaitaLightProfile()
-        assertFalse(lightAdwaita.palette.isDark)
-        assertTrue(lightAdwaita.metrics.topCornerRadiusPx >= 10f)
+        expect(lightAdwaita.palette.isDark).toBe(false)
+        expect(lightAdwaita.metrics.topCornerRadiusPx >= 10f).toBe(true)
 
         try {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = false
@@ -293,10 +283,10 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 isUndecoratedWindow = true,
                 isMaximized = false
             )
-            assertTrue(darkAppearance.isDark, "data-titlebar-theme='dark' must override OS Light mode")
-            assertTrue(darkAppearance.profile.palette.isDark)
-            assertEquals(0f, darkAppearance.topCornerRadiusPx, "Undecorated 0px-radius rectangular window must not round top corners")
-            assertNotNull(darkAppearance.backdropFilter, "OverlayWindowTitleBar must apply frosted backdrop blur by default")
+            expect(darkAppearance.isDark).toBe(true)
+            expect(darkAppearance.profile.palette.isDark).toBe(true)
+            expect(darkAppearance.topCornerRadiusPx).toEqual(0f)
+            expect(darkAppearance.backdropFilter).toBeNotNull()
 
             // 2) Custom titleLabel.textColor is honored verbatim
             val customCyan = RgbaColor(0, 220, 255)
@@ -309,21 +299,21 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 isUndecoratedWindow = true,
                 isMaximized = false
             )
-            assertEquals(customCyan, customAppearance.profile.palette.activeTitleText)
+            expect(customAppearance.profile.palette.activeTitleText).toEqual(customCyan)
 
             // 3) data-titlebar-theme="auto" tracks contextIsDark
             barWidget.attributes["data-titlebar-theme"] = "auto"
-            assertTrue(LinuxOverlayTitleBarResolver.resolveThemeIsDark(barWidget, currentProfileIsDark = false, contextIsDark = true))
-            assertFalse(LinuxOverlayTitleBarResolver.resolveThemeIsDark(barWidget, currentProfileIsDark = true, contextIsDark = false))
+            expect(LinuxOverlayTitleBarResolver.resolveThemeIsDark(barWidget, currentProfileIsDark = false, contextIsDark = true)).toBe(true)
+            expect(LinuxOverlayTitleBarResolver.resolveThemeIsDark(barWidget, currentProfileIsDark = true, contextIsDark = false)).toBe(false)
 
             // 4) Top-left (0, 0) and top-right (w - 1, 0) pixels are painted rectangularly (no corner cutouts)
             barWidget.attributes["data-titlebar-theme"] = "dark"
             val w = 480
             val h = 48
             val rectShot = KdeNativeWindowHost.captureWindowScreenshot(winImpl, w, 320)
-            assertNotNull(rectShot)
-            assertEquals(255, rectShot.bytes[3].toInt() and 0xFF, "Top-left (0,0) corner must be filled cleanly")
-            assertEquals(255, rectShot.bytes[(w - 1) * 4 + 3].toInt() and 0xFF, "Top-right (w-1,0) corner must be filled cleanly")
+            expect(rectShot).toBeNotNull(); if (rectShot == null) throw AssertionError("Expected rectShot to be non-null")
+            expect(rectShot.bytes[3].toInt() and 0xFF).toEqual(255)
+            expect(rectShot.bytes[(w - 1) * 4 + 3].toInt() and 0xFF).toEqual(255)
 
             // 5) Sharp red/blue stripes blurred by LinuxBackdropFilterController confirm blur blends pixels
             fun renderOverStripes(enableBlur: Boolean): IntArray {
@@ -355,7 +345,7 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                     if (blurredPx[y * w + x] != unblurredPx[y * w + x]) diffPixels++
                 }
             }
-            assertTrue(diffPixels > 100, "OverlayWindowTitleBar backdrop blur must diffuse striped stage pixels underneath")
+            expect(diffPixels > 100).toBe(true)
 
             // 6) Verify StyledButton backdropBlurPx blurs backdrop cleanly in retained QWidget render
             val glassBtn = StyledButton("Glass Action", BootstrapType.NONE).apply {
@@ -382,18 +372,20 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
             val sampleArgb = btnPx[12 * 200 + 20]
             val sr = (sampleArgb ushr 16) and 0xFF
             val sg = (sampleArgb ushr 8) and 0xFF
-            assertTrue(sr in 30..220 && sg in 30..220, "StyledButton attribute backdropBlurPx must blur sharp stripe colors together (r=$sr, g=$sg)")
+            expect(sr in 30..220 && sg in 30..220).toBe(true)
 
             window.close()
         } finally {
             GenericUI.activeFactory = prevFactory
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun gtkOverlayTitleBarHonorsThemeModeCustomTitleColorBackdropBlurAndZeroCorners() {
-        assertTrue(Gtk4DynamicBindings.ensureLibrariesLoaded())
+
+    it("gtkOverlayTitleBarHonorsThemeModeCustomTitleColorBackdropBlurAndZeroCorners") {
+
+        expect(Gtk4DynamicBindings.ensureLibrariesLoaded()).toBe(true)
         val prevInteractive = GtkApplicationNativeImpl.interactiveGtkGuiEnabled
         val prevFactory = GenericUI.activeFactory
         val lightAdwaita = libadwaitaLightProfile()
@@ -417,15 +409,15 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
             }
             window.show(factory)
             val winImpl = GtkWindowNativeImpl.activeWindows.lastOrNull()
-            assertNotNull(winImpl)
+            expect(winImpl).toBeNotNull(); if (winImpl == null) throw AssertionError("Expected winImpl to be non-null")
             val barWidget = widgetOf(bar) as GtkWidgetHandle
             barWidget.attributes["backdropBlurPx"] = 12f
             barWidget.attributes["backgroundColor"] = RgbaColor(20, 22, 28, 168)
 
             val rectShot = GtkNativeWindowHost.captureWindowScreenshot(winImpl, 480, 320)
-            assertNotNull(rectShot)
-            assertEquals(255, rectShot.bytes[3].toInt() and 0xFF, "GTK undecorated titlebar top-left pixel must be square 0px-radius")
-            assertEquals(255, rectShot.bytes[(480 - 1) * 4 + 3].toInt() and 0xFF, "GTK undecorated titlebar top-right pixel must be square 0px-radius")
+            expect(rectShot).toBeNotNull(); if (rectShot == null) throw AssertionError("Expected rectShot to be non-null")
+            expect(rectShot.bytes[3].toInt() and 0xFF).toEqual(255)
+            expect(rectShot.bytes[(480 - 1) * 4 + 3].toInt() and 0xFF).toEqual(255)
 
             val surf = OffscreenCairoSurface(480, 64)
             try {
@@ -446,9 +438,9 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 val px = surf.readPixelsArgb()
                 val topLeftAlpha = (px[0] ushr 24) and 0xFF
                 val topRightAlpha = (px[479] ushr 24) and 0xFF
-                assertEquals(255, topLeftAlpha, "GTK undecorated titlebar top-left pixel must be square 0px-radius")
-                assertEquals(255, topRightAlpha, "GTK undecorated titlebar top-right pixel must be square 0px-radius")
-                assertNotEquals(0, px[18 * 480 + 240])
+                expect(topLeftAlpha).toEqual(255)
+                expect(topRightAlpha).toEqual(255)
+                expect(px[18 * 480 + 240]).not.toEqual(0)
             } finally {
                 GtkWindowTitleBarController.clearWindowState(winImpl.nativeWidget.nativePointer)
                 surf.close()
@@ -458,11 +450,13 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
             GenericUI.activeFactory = prevFactory
             GtkApplicationNativeImpl.interactiveGtkGuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun undecoratedCaptionButtonsExcludeDragAndAll8ResizeEdgesMapToExpectedCursors() {
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+
+    it("undecoratedCaptionButtonsExcludeDragAndAll8ResizeEdgesMapToExpectedCursors") {
+
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         try {
@@ -487,7 +481,7 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
             window.show(factory)
             val winImpl = window.nativeImpl as KdeWindowNativeImpl
             val shot = KdeNativeWindowHost.captureWindowScreenshot(winImpl, 480, 320)
-            assertNotNull(shot)
+            expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
             val barWidget = widgetOf(bar)
             val closeWidget = widgetOf(btns.getValue("close"))
             val minWidget = widgetOf(btns.getValue("minimize"))
@@ -499,23 +493,17 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 Triple(minWidget, "minimize") { minClicks },
                 Triple(maxWidget, "maximize") { maxClicks }
             ).forEach { (wgt, kind, counter) ->
-                assertTrue(wgt.bounds.width > 0 && wgt.bounds.height > 0, "Missing laid-out bounds for $kind control button")
-                assertTrue(LinuxOverlayTitleBarResolver.isWindowControlWidget(wgt))
-                assertNotEquals(
-                    DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR,
-                    wgt.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE]
-                )
+                expect(wgt.bounds.width > 0 && wgt.bounds.height > 0).toBe(true)
+                expect(LinuxOverlayTitleBarResolver.isWindowControlWidget(wgt)).toBe(true)
+                expect(wgt.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE]).not.toEqual(DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR)
                 val before = counter()
                 (wgt.attributes["nativeImpl"] as? com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>)?.dispatchClick()
                 GenericUiThreading.flushAllQueues()
-                assertEquals(before + 1, counter(), "$kind click must fire button action")
+                expect(counter()).toEqual(before + 1)
             }
 
-            assertEquals(
-                DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR,
-                barWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE]
-            )
-            assertFalse(LinuxOverlayTitleBarResolver.isWindowControlWidget(barWidget))
+            expect(barWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE]).toEqual(DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR)
+            expect(LinuxOverlayTitleBarResolver.isWindowControlWidget(barWidget)).toBe(false)
 
             // 2) Verify all 8 resize edges & corners + cursors on BOTH GTK4 and KDE
             val w = 480
@@ -540,35 +528,29 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
             )
             for (p in probes) {
                 val gtkEdge = GtkNativeWindowHost.detectUndecoratedResizeEdgeRect(w, h, p.x, p.y, null)
-                assertEquals(p.expectedGtkEdge, gtkEdge, "GTK edge mismatch at (${p.x}, ${p.y})")
-                assertEquals(p.expectedGtkCursor, GtkNativeWindowHost.resizeEdgeCursorCss(gtkEdge))
+                expect(gtkEdge).toEqual(p.expectedGtkEdge)
+                expect(GtkNativeWindowHost.resizeEdgeCursorCss(gtkEdge)).toEqual(p.expectedGtkCursor)
 
                 val kdeMask = KdeNativeWindowHost.detectUndecoratedResizeEdgeMaskRect(w, h, p.x, p.y, false)
-                assertEquals(p.expectedKdeMask, kdeMask, "KDE edge mismatch at (${p.x}, ${p.y})")
-                assertEquals(p.expectedKdeCursor, KdeNativeWindowHost.resizeEdgeCursorShape(kdeMask))
+                expect(kdeMask).toEqual(p.expectedKdeMask)
+                expect(KdeNativeWindowHost.resizeEdgeCursorShape(kdeMask)).toEqual(p.expectedKdeCursor)
             }
 
             // Clicking inside a caption button at y = 4 (< 6px resize border, >= 2px perimeter) must hit button instead of resizing
-            assertEquals(
-                0,
-                KdeNativeWindowHost.detectUndecoratedResizeEdgeMaskRect(w, h, closeWidget.bounds.x + 8f, 4f, true),
-                "Caption button interior within 2..6px must not trigger KDE top-edge resize"
-            )
-            assertEquals(
-                -1,
-                GtkNativeWindowHost.detectUndecoratedResizeEdgeRect(w, h, closeWidget.bounds.x + 8f, 4f, closeWidget),
-                "Caption button interior within 2..6px must not trigger GTK top-edge resize"
-            )
+            expect(KdeNativeWindowHost.detectUndecoratedResizeEdgeMaskRect(w, h, closeWidget.bounds.x + 8f, 4f, true)).toEqual(0)
+            expect(GtkNativeWindowHost.detectUndecoratedResizeEdgeRect(w, h, closeWidget.bounds.x + 8f, 4f, closeWidget)).toEqual(-1)
 
             window.close()
         } finally {
             GenericUI.activeFactory = prevFactory
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
         }
+
     }
 
-    @Test
-    fun dialogWindowSelectDropdownPopupAnchoringAndScrollViewScrollingOnKdeAndGtk() {
+
+    it("dialogWindowSelectDropdownPopupAnchoringAndScrollViewScrollingOnKdeAndGtk") {
+
         fun buildDialogContent(): Triple<Select, DropdownButton, ScrollView> {
             val select = Select(
                 options = listOf(
@@ -579,7 +561,7 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 selectedValue = "opt1"
             )
             val dropdown = DropdownButton("Actions").apply {
-                setType(BootstrapType.SECONDARY)
+                type = BootstrapType.SECONDARY
                 setItems(listOf("act1" to "First Action", "act2" to "Second Action"))
             }
             val scrollView = ScrollView().apply {
@@ -591,7 +573,7 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
         }
 
         // --- Part 1: KDE QDialog ---
-        assertTrue(KdeDynamicBindings.ensureLoaded())
+        expect(KdeDynamicBindings.ensureLoaded()).toBe(true)
         val prevKdeInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
         try {
@@ -624,8 +606,8 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
 
             val selBounds = selectWidget.bounds
             val ddBounds = dropdownWidget.bounds
-            assertTrue(selBounds.width > 0 && selBounds.height > 0)
-            assertTrue(ddBounds.y > selBounds.bottom)
+            expect(selBounds.width > 0 && selBounds.height > 0).toBe(true)
+            expect(ddBounds.y > selBounds.bottom).toBe(true)
 
             // Verify anchored popup geometry below Select & Dropdown inside DialogWindow bounds
             val selPopupBounds = LinuxStyledSurfaceHelper.computeAnchoredPopupRect(
@@ -634,12 +616,12 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 popupHeightPx = 96,
                 viewport = Rect(0, 0, 420, 320)
             )
-            assertTrue(abs(selPopupBounds.x - selBounds.x) <= 2)
-            assertTrue(selPopupBounds.y in selBounds.bottom..(selBounds.bottom + 4))
+            expect(abs(selPopupBounds.x - selBounds.x) <= 2).toBe(true)
+            expect(selPopupBounds.y in selBounds.bottom..(selBounds.bottom + 4)).toBe(true)
 
             selectImpl.notifyUserSelectionChanged("opt2")
             GenericUiThreading.flushAllQueues()
-            assertEquals("opt2", selectedOptionValue)
+            expect(selectedOptionValue).toEqual("opt2")
 
             val ddPopupBounds = LinuxStyledSurfaceHelper.computeAnchoredPopupRect(
                 anchorBounds = ddBounds,
@@ -647,17 +629,17 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 popupHeightPx = 72,
                 viewport = Rect(0, 0, 420, 320)
             )
-            assertTrue(abs(ddPopupBounds.x - ddBounds.x) <= 2)
-            assertTrue(ddPopupBounds.y in ddBounds.bottom..(ddBounds.bottom + 4))
+            expect(abs(ddPopupBounds.x - ddBounds.x) <= 2).toBe(true)
+            expect(ddPopupBounds.y in ddBounds.bottom..(ddBounds.bottom + 4)).toBe(true)
 
             dropdownImpl.dispatchItemSelected("act2")
             GenericUiThreading.flushAllQueues()
-            assertEquals("act2", pickedDropdownItem)
+            expect(pickedDropdownItem).toEqual("act2")
 
             // QScrollArea scrolling inside DialogWindow
-            assertEquals(0, scrollImpl.currentScrollY())
+            expect(scrollImpl.currentScrollY()).toEqual(0)
             scrollImpl.scrollTo(0, 64)
-            assertEquals(64, scrollImpl.currentScrollY())
+            expect(scrollImpl.currentScrollY()).toEqual(64)
 
             // Verify near-bottom flip behavior cleanly keeps popup inside dialog viewport
             val flipped = LinuxStyledSurfaceHelper.computeAnchoredPopupRect(
@@ -666,7 +648,7 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 popupHeightPx = 100,
                 viewport = Rect(0, 0, 420, 320)
             )
-            assertTrue(flipped.bottom <= 320 - 2 && flipped.y < 320 - 38, "Near-bottom popup must flip cleanly above anchor")
+            expect(flipped.bottom <= 320 - 2 && flipped.y < 320 - 38).toBe(true)
 
             dialog.close()
         } finally {
@@ -709,8 +691,8 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 try {
                     val selBounds = selectWidget.bounds
                     val ddBounds = dropdownWidget.bounds
-                    assertTrue(selBounds.width > 0 && selBounds.height > 0)
-                    assertTrue(ddBounds.y > selBounds.bottom)
+                    expect(selBounds.width > 0 && selBounds.height > 0).toBe(true)
+                    expect(ddBounds.y > selBounds.bottom).toBe(true)
 
                     val selPopupBounds = LinuxStyledSurfaceHelper.computeAnchoredPopupRect(
                         anchorBounds = selBounds,
@@ -718,12 +700,12 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                         popupHeightPx = 96,
                         viewport = Rect(0, 0, 420, 320)
                     )
-                    assertTrue(abs(selPopupBounds.x - selBounds.x) <= 2)
-                    assertTrue(selPopupBounds.y in selBounds.bottom..(selBounds.bottom + 4))
+                    expect(abs(selPopupBounds.x - selBounds.x) <= 2).toBe(true)
+                    expect(selPopupBounds.y in selBounds.bottom..(selBounds.bottom + 4)).toBe(true)
 
                     selectImpl.notifyUserSelectionChanged("opt2")
                     GenericUiThreading.flushAllQueues()
-                    assertEquals("opt2", selectedValue)
+                    expect(selectedValue).toEqual("opt2")
 
                     val ddPopupBounds = LinuxStyledSurfaceHelper.computeAnchoredPopupRect(
                         anchorBounds = ddBounds,
@@ -731,16 +713,16 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                         popupHeightPx = 72,
                         viewport = Rect(0, 0, 420, 320)
                     )
-                    assertTrue(abs(ddPopupBounds.x - ddBounds.x) <= 2)
-                    assertTrue(ddPopupBounds.y in ddBounds.bottom..(ddBounds.bottom + 4))
+                    expect(abs(ddPopupBounds.x - ddBounds.x) <= 2).toBe(true)
+                    expect(ddPopupBounds.y in ddBounds.bottom..(ddBounds.bottom + 4)).toBe(true)
 
                     dropdownImpl.dispatchItemSelected("act2")
                     GenericUiThreading.flushAllQueues()
-                    assertEquals("act2", pickedDropdown)
+                    expect(pickedDropdown).toEqual("act2")
 
-                    assertEquals(0, scrollImpl.currentScrollY())
+                    expect(scrollImpl.currentScrollY()).toEqual(0)
                     scrollImpl.scrollTo(0, 80)
-                    assertEquals(80, scrollImpl.currentScrollY())
+                    expect(scrollImpl.currentScrollY()).toEqual(80)
                 } finally {
                     dialog.close()
                 }
@@ -749,16 +731,18 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 GtkApplicationNativeImpl.interactiveGtkGuiEnabled = prevGtkInteractive
             }
         }
+
     }
 
-    @Test
-    fun linuxOverlayTitleBarWithDisabledVibrancyRendersSemiTransparentWithoutBlur() {
+
+    it("linuxOverlayTitleBarWithDisabledVibrancyRendersSemiTransparentWithoutBlur") {
+
         val profile = libadwaitaLightProfile()
-        assertTrue(profile.isReplicable)
+        expect(profile.isReplicable).toBe(true)
         LinuxTitleBarProfileManager.setTestProfileOverride(profile)
 
         val caps = LinuxTitleBarProfileManager.resolveTitleCapabilities()
-        assertFalse(caps.prefersBlurredTranslucentOverlayTitleBar)
+        expect(caps.prefersBlurredTranslucentOverlayTitleBar).toBe(false)
 
         val prevKdeInteractive = KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         val prevFactory = GenericUI.activeFactory
@@ -767,7 +751,7 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                 KdeApplicationNativeImpl.interactiveKdeGuiEnabled = false
                 val kdeFactory = KdeNativeFactory()
                 GenericUI.initialize(kdeFactory)
-                assertFalse(kdeFactory.defaultTitleCapabilities.prefersBlurredTranslucentOverlayTitleBar)
+                expect(kdeFactory.defaultTitleCapabilities.prefersBlurredTranslucentOverlayTitleBar).toBe(false)
 
                 val (bar, titleText, _) = buildOverlayTitleBarComponent(themeModeAttr = "dark")
                 bar.setAttribute("data-blurred-vibrancy", "false")
@@ -788,9 +772,9 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                         isUndecoratedWindow = true,
                         isMaximized = false
                     )
-                    assertNull(appearanceDefaultBg.backdropFilter, "data-blurred-vibrancy='false' must not apply blur")
-                    assertTrue(appearanceDefaultBg.opacity < 1f, "Default non-blurred Linux overlay titlebar must stay semi-transparent")
-                    assertEquals(0f, appearanceDefaultBg.topCornerRadiusPx)
+                    expect(appearanceDefaultBg.backdropFilter).toBeNull()
+                    expect(appearanceDefaultBg.opacity < 1f).toBe(true)
+                    expect(appearanceDefaultBg.topCornerRadiusPx).toEqual(0f)
 
                     barWidget.attributes["backgroundColor"] = RgbaColor(24, 24, 28, 219)
                     val appearanceSemiTransparentBg = LinuxOverlayTitleBarResolver.resolveAppearance(
@@ -801,8 +785,8 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
                         isUndecoratedWindow = true,
                         isMaximized = false
                     )
-                    assertNull(appearanceSemiTransparentBg.backdropFilter, "Semi-transparent overlay titlebar with data-blurred-vibrancy='false' must not blur")
-                    assertTrue(appearanceSemiTransparentBg.profile.palette.activeBgTop.a < 255)
+                    expect(appearanceSemiTransparentBg.backdropFilter).toBeNull()
+                    expect(appearanceSemiTransparentBg.profile.palette.activeBgTop.a < 255).toBe(true)
                 } finally {
                     window.close()
                 }
@@ -812,5 +796,6 @@ class LinuxUndecoratedTitleBarBlurAndDialogTest {
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevKdeInteractive
             LinuxTitleBarProfileManager.setTestProfileOverride(null)
         }
+
     }
 }

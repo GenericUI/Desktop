@@ -123,9 +123,8 @@ class SwingLazyListImpl : SwingBaseContainerNativeImpl(JScrollPane(), "list-grou
     }
 
     private fun resolveGapPx(): Int {
-        val styleGap = rawLayoutComponentStyle?.toCssPropertyMap()?.get("gap")?.first
-            ?: rawLayoutComputedStyle?.gap?.toCssString()
-        val parsed = com.nexustools.genericui.style.css.CssLength.parse(styleGap)?.resolvePx()?.toInt()
+        val gapLen = rawLayoutComponentStyle?.gap ?: rawLayoutComputedStyle?.gap
+        val parsed = gapLen?.resolvePx()?.toInt()
         return parsed ?: (attributesMap["gapPx"]?.toIntOrNull()) ?: itemGapPx
     }
 

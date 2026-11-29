@@ -166,41 +166,6 @@ open class GtkButtonNativeImpl(
         syncLabelAndCssClassesToLiveWidget()
     }
 
-    override fun setSize(size: BootstrapSize?) {
-        super.setSize(size)
-        onButtonModeChanged()
-    }
-
-    override fun setType(type: BootstrapType?) {
-        super.setType(type)
-        onButtonModeChanged()
-    }
-
-    override fun setBackgroundType(type: BootstrapType?) {
-        super.setBackgroundType(type)
-        onButtonModeChanged()
-    }
-
-    override fun setTextColorType(type: BootstrapType?) {
-        super.setTextColorType(type)
-        onButtonModeChanged()
-    }
-
-    override fun setOutline(outline: Boolean) {
-        super.setOutline(outline)
-        onButtonModeChanged()
-    }
-
-    override fun setAttribute(name: String, value: String?) {
-        super.setAttribute(name, value)
-        onButtonModeChanged()
-    }
-
-    override fun setBackgroundGradient(gradient: Gradient?) {
-        super.setBackgroundGradient(gradient)
-        onButtonModeChanged()
-    }
-
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
         super.applyComponentBootstrap(bootstrap)
         onButtonModeChanged()

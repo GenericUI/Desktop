@@ -15,147 +15,155 @@ import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import com.nexustools.knode.jest.dsl.JestSuite
+import com.nexustools.knode.jest.dsl.JestSuiteNode
+import com.nexustools.knode.jest.dsl.jestSuite
 
-class LinuxWindowAspectRatioAndX11HintsTest {
+@JestSuite
+val linuxWindowAspectRatioAndX11HintsSuite: JestSuiteNode = jestSuite("LinuxWindowAspectRatioAndX11HintsTest") {
 
-    @Test
-    fun x11HintsBridgeSetsAndClearsPAspectAndPopulatesNetWmStateClientMessage() = memScoped {
-        val (num, den) = LinuxX11WindowHintsBridge.aspectFraction(16.0 / 9.0)
-        assertEquals(17778, num)
-        assertEquals(10000, den)
+    it("x11HintsBridgeSetsAndClearsPAspectAndPopulatesNetWmStateClientMessage") {
+        memScoped {
+                val (num, den) = LinuxX11WindowHintsBridge.aspectFraction(16.0 / 9.0)
+                expect(num).toEqual(17778)
+                expect(den).toEqual(10000)
 
-        val hintsBuf = allocArray<LongVar>(18)
-        for (i in 0 until 18) {
-            hintsBuf[i] = 0L
-        }
-        val hintsInts = hintsBuf.reinterpret<IntVar>()
-
-        LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(hintsBuf, 16.0 / 9.0)
-        assertTrue((hintsBuf[0] and LinuxX11WindowHintsBridge.P_ASPECT) != 0L)
-        assertEquals(17778, hintsInts[12])
-        assertEquals(10000, hintsInts[13])
-        assertEquals(17778, hintsInts[14])
-        assertEquals(10000, hintsInts[15])
-
-        LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(hintsBuf, null)
-        assertEquals(0L, hintsBuf[0] and LinuxX11WindowHintsBridge.P_ASPECT)
-        assertEquals(0, hintsInts[12])
-        assertEquals(0, hintsInts[13])
-        assertEquals(0, hintsInts[14])
-        assertEquals(0, hintsInts[15])
-
-        // If libX11.so.6 is present in this Linux host environment, also verify real XAllocSizeHints/XFree round-trip
-        if (LinuxX11WindowHintsBridge.ensureLoaded()) {
-            val nativeHints = LinuxX11WindowHintsBridge.allocSizeHints()
-            if (nativeHints != null) {
-                try {
-                    LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(nativeHints, 16.0 / 9.0)
-                    assertTrue((nativeHints.reinterpret<LongVar>()[0] and LinuxX11WindowHintsBridge.P_ASPECT) != 0L)
-                    LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(nativeHints, null)
-                    assertEquals(0L, nativeHints.reinterpret<LongVar>()[0] and LinuxX11WindowHintsBridge.P_ASPECT)
-                } finally {
-                    LinuxX11WindowHintsBridge.freeX11Object(nativeHints)
+                val hintsBuf = allocArray<LongVar>(18)
+                for (i in 0 until 18) {
+                    hintsBuf[i] = 0L
                 }
+                val hintsInts = hintsBuf.reinterpret<IntVar>()
+
+                LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(hintsBuf, 16.0 / 9.0)
+                expect((hintsBuf[0] and LinuxX11WindowHintsBridge.P_ASPECT) != 0L).toBe(true)
+                expect(hintsInts[12]).toEqual(17778)
+                expect(hintsInts[13]).toEqual(10000)
+                expect(hintsInts[14]).toEqual(17778)
+                expect(hintsInts[15]).toEqual(10000)
+
+                LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(hintsBuf, null)
+                expect(hintsBuf[0] and LinuxX11WindowHintsBridge.P_ASPECT).toEqual(0L)
+                expect(hintsInts[12]).toEqual(0)
+                expect(hintsInts[13]).toEqual(0)
+                expect(hintsInts[14]).toEqual(0)
+                expect(hintsInts[15]).toEqual(0)
+
+                // If libX11.so.6 is present in this Linux host environment, also verify real XAllocSizeHints/XFree round-trip
+                if (LinuxX11WindowHintsBridge.ensureLoaded()) {
+                    val nativeHints = LinuxX11WindowHintsBridge.allocSizeHints()
+                    if (nativeHints != null) {
+                        try {
+                            LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(nativeHints, 16.0 / 9.0)
+                            expect((nativeHints.reinterpret<LongVar>()[0] and LinuxX11WindowHintsBridge.P_ASPECT) != 0L).toBe(true)
+                            LinuxX11WindowHintsBridge.applySizeHintsAspectRatioBuffer(nativeHints, null)
+                            expect(nativeHints.reinterpret<LongVar>()[0] and LinuxX11WindowHintsBridge.P_ASPECT).toEqual(0L)
+                        } finally {
+                            LinuxX11WindowHintsBridge.freeX11Object(nativeHints)
+                        }
+                    }
+                }
+
+                val eventBuf = allocArray<LongVar>(24)
+                val eventInts = eventBuf.reinterpret<IntVar>()
+                LinuxX11WindowHintsBridge.populateNetWmStateEventBuffer(
+                    eventBuf = eventBuf,
+                    display = null,
+                    windowXid = 0x123456uL,
+                    netWmStateAtom = 300uL,
+                    stateAtom = 400uL,
+                    add = true
+                )
+                expect(eventInts[0]).toEqual(LinuxX11WindowHintsBridge.CLIENT_MESSAGE)
+                expect(eventInts[4]).toEqual(1)
+                expect(eventInts[12]).toEqual(32)
+                expect(eventBuf[4]).toEqual(0x123456L)
+                expect(eventBuf[5]).toEqual(300L)
+                expect(eventBuf[7]).toEqual(LinuxX11WindowHintsBridge.NET_WM_STATE_ADD)
+                expect(eventBuf[8]).toEqual(400L)
+                expect(eventBuf[10]).toEqual(1L)
+
+                LinuxX11WindowHintsBridge.populateNetWmStateEventBuffer(
+                    eventBuf = eventBuf,
+                    display = null,
+                    windowXid = 0x123456uL,
+                    netWmStateAtom = 300uL,
+                    stateAtom = 400uL,
+                    add = false
+                )
+                expect(eventBuf[7]).toEqual(LinuxX11WindowHintsBridge.NET_WM_STATE_REMOVE)
             }
-        }
-
-        val eventBuf = allocArray<LongVar>(24)
-        val eventInts = eventBuf.reinterpret<IntVar>()
-        LinuxX11WindowHintsBridge.populateNetWmStateEventBuffer(
-            eventBuf = eventBuf,
-            display = null,
-            windowXid = 0x123456uL,
-            netWmStateAtom = 300uL,
-            stateAtom = 400uL,
-            add = true
-        )
-        assertEquals(LinuxX11WindowHintsBridge.CLIENT_MESSAGE, eventInts[0])
-        assertEquals(1, eventInts[4])
-        assertEquals(32, eventInts[12])
-        assertEquals(0x123456L, eventBuf[4])
-        assertEquals(300L, eventBuf[5])
-        assertEquals(LinuxX11WindowHintsBridge.NET_WM_STATE_ADD, eventBuf[7])
-        assertEquals(400L, eventBuf[8])
-        assertEquals(1L, eventBuf[10])
-
-        LinuxX11WindowHintsBridge.populateNetWmStateEventBuffer(
-            eventBuf = eventBuf,
-            display = null,
-            windowXid = 0x123456uL,
-            netWmStateAtom = 300uL,
-            stateAtom = 400uL,
-            add = false
-        )
-        assertEquals(LinuxX11WindowHintsBridge.NET_WM_STATE_REMOVE, eventBuf[7])
     }
 
-    @Test
-    fun gtkWindowAlwaysOnTopAndAspectRatioClampInNormalVsUnconstrainedStates() {
+
+    it("gtkWindowAlwaysOnTopAndAspectRatioClampInNormalVsUnconstrainedStates") {
+
         val impl = GtkWindowNativeImpl()
         val sixteenByNine = 16.0 / 9.0
 
-        assertFalse(impl.isAlwaysOnTop())
+        expect(impl.isAlwaysOnTop()).toBe(false)
         impl.setAlwaysOnTop(true)
-        assertTrue(impl.isAlwaysOnTop())
-        assertEquals(true, impl.nativeWidget.attributes["alwaysOnTop"])
+        expect(impl.isAlwaysOnTop()).toBe(true)
+        expect(impl.nativeWidget.attributes["alwaysOnTop"]).toEqual(true)
         impl.setAlwaysOnTop(false)
-        assertFalse(impl.isAlwaysOnTop())
-        assertEquals(false, impl.nativeWidget.attributes["alwaysOnTop"])
+        expect(impl.isAlwaysOnTop()).toBe(false)
+        expect(impl.nativeWidget.attributes["alwaysOnTop"]).toEqual(false)
 
-        assertNull(impl.getAspectRatio())
+        expect(impl.getAspectRatio()).toBeNull()
         impl.setAspectRatio(sixteenByNine)
-        assertEquals(sixteenByNine, impl.getAspectRatio())
+        expect(impl.getAspectRatio()).toEqual(sixteenByNine)
 
         impl.setWindowSize(Size(1600, 1000))
-        assertEquals(Size(1600, 900), impl.getWindowSize())
+        expect(impl.getWindowSize()).toEqual(Size(1600, 900))
 
         // Simulate interactive GTK Configure resize in NORMAL state
         impl.syncHostClientSize(widthPx = 1600, heightPx = 1100, fullscreenNow = false, maximizedNow = false)
-        assertEquals(WindowState.NORMAL, impl.getWindowState())
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(impl.getWindowSize(), sixteenByNine, tolerancePx = 2))
+        expect(impl.getWindowState()).toEqual(WindowState.NORMAL)
+        expect(WindowAspectRatioHelper.matchesAspectRatio(impl.getWindowSize(), sixteenByNine, tolerancePx = 2)).toBe(true)
 
         // Maximized fills work area unconstrained
         impl.syncHostClientSize(widthPx = 1920, heightPx = 1200, fullscreenNow = false, maximizedNow = true)
-        assertEquals(WindowState.MAXIMIZED, impl.getWindowState())
-        assertEquals(Size(1920, 1200), impl.getWindowSize())
+        expect(impl.getWindowState()).toEqual(WindowState.MAXIMIZED)
+        expect(impl.getWindowSize()).toEqual(Size(1920, 1200))
 
         // Fullscreen fills display unconstrained
         impl.syncHostClientSize(widthPx = 2560, heightPx = 1600, fullscreenNow = true, maximizedNow = false)
-        assertEquals(WindowState.FULLSCREEN, impl.getWindowState())
-        assertTrue(impl.isFullscreen())
-        assertEquals(Size(2560, 1600), impl.getWindowSize())
+        expect(impl.getWindowState()).toEqual(WindowState.FULLSCREEN)
+        expect(impl.isFullscreen()).toBe(true)
+        expect(impl.getWindowSize()).toEqual(Size(2560, 1600))
 
         // Restore to NORMAL re-enforces aspect ratio
         impl.syncHostClientSize(widthPx = 1280, heightPx = 850, fullscreenNow = false, maximizedNow = false)
-        assertEquals(WindowState.NORMAL, impl.getWindowState())
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(impl.getWindowSize(), sixteenByNine, tolerancePx = 2))
+        expect(impl.getWindowState()).toEqual(WindowState.NORMAL)
+        expect(WindowAspectRatioHelper.matchesAspectRatio(impl.getWindowSize(), sixteenByNine, tolerancePx = 2)).toBe(true)
 
         impl.setAspectRatio(null)
-        assertFailsWith<IllegalArgumentException> { impl.setAspectRatio(0.0) }
+        var caughtFailure1: Throwable? = null
+        try {
+            impl.setAspectRatio(0.0)
+        } catch (t: Throwable) {
+            caughtFailure1 = t
+        }
+        expect(caughtFailure1 is IllegalArgumentException).toBe(true)
+
     }
 
-    @Test
-    fun kdeWindowAlwaysOnTopFlagAndAspectRatioClampInNormalVsUnconstrainedStates() {
+
+    it("kdeWindowAlwaysOnTopFlagAndAspectRatioClampInNormalVsUnconstrainedStates") {
+
         val impl = KdeWindowNativeImpl()
         val sixteenByNine = 16.0 / 9.0
 
-        assertFalse(impl.isAlwaysOnTop())
-        assertEquals(0, impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT)
+        expect(impl.isAlwaysOnTop()).toBe(false)
+        expect(impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT).toEqual(0)
 
         impl.setAlwaysOnTop(true)
-        assertTrue(impl.isAlwaysOnTop())
-        assertTrue((impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT) != 0)
-        assertEquals(impl.nativeWidget.kdeWindowFlags, impl.nativeWidget.attributes["kdeWindowFlags"])
+        expect(impl.isAlwaysOnTop()).toBe(true)
+        expect((impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT) != 0).toBe(true)
+        expect(impl.nativeWidget.attributes["kdeWindowFlags"]).toEqual(impl.nativeWidget.kdeWindowFlags)
 
         impl.setAlwaysOnTop(false)
-        assertFalse(impl.isAlwaysOnTop())
-        assertEquals(0, impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT)
+        expect(impl.isAlwaysOnTop()).toBe(false)
+        expect(impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT).toEqual(0)
 
         // Tool-modal owned window with alwaysOnTopOfOwner retains WINDOW_STAYS_ON_TOP_HINT
         val owner = KdeWindowNativeImpl()
@@ -165,76 +173,85 @@ class LinuxWindowAspectRatioAndX11HintsTest {
             minimizable = false,
             alwaysOnTopOfOwner = true
         )
-        assertTrue((impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT) != 0)
+        expect((impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT) != 0).toBe(true)
         impl.setAlwaysOnTop(false)
-        assertTrue((impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT) != 0)
+        expect((impl.nativeWidget.kdeWindowFlags and KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT) != 0).toBe(true)
 
         val main = KdeWindowNativeImpl()
         main.setAspectRatio(sixteenByNine)
         main.setWindowSize(Size(1600, 1000))
-        assertEquals(Size(1600, 900), main.getWindowSize())
+        expect(main.getWindowSize()).toEqual(Size(1600, 900))
 
         main.syncHostClientSize(widthPx = 1600, heightPx = 1100, fullscreenNow = false, maximizedNow = false)
-        assertEquals(WindowState.NORMAL, main.getWindowState())
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(main.getWindowSize(), sixteenByNine, tolerancePx = 2))
+        expect(main.getWindowState()).toEqual(WindowState.NORMAL)
+        expect(WindowAspectRatioHelper.matchesAspectRatio(main.getWindowSize(), sixteenByNine, tolerancePx = 2)).toBe(true)
 
         main.syncHostClientSize(widthPx = 1920, heightPx = 1200, fullscreenNow = false, maximizedNow = true)
-        assertEquals(WindowState.MAXIMIZED, main.getWindowState())
-        assertEquals(Size(1920, 1200), main.getWindowSize())
+        expect(main.getWindowState()).toEqual(WindowState.MAXIMIZED)
+        expect(main.getWindowSize()).toEqual(Size(1920, 1200))
 
         main.syncHostClientSize(widthPx = 2560, heightPx = 1600, fullscreenNow = true, maximizedNow = false)
-        assertEquals(WindowState.FULLSCREEN, main.getWindowState())
-        assertTrue(main.isFullscreen())
-        assertEquals(Size(2560, 1600), main.getWindowSize())
+        expect(main.getWindowState()).toEqual(WindowState.FULLSCREEN)
+        expect(main.isFullscreen()).toBe(true)
+        expect(main.getWindowSize()).toEqual(Size(2560, 1600))
 
         main.syncHostClientSize(widthPx = 1280, heightPx = 850, fullscreenNow = false, maximizedNow = false)
-        assertEquals(WindowState.NORMAL, main.getWindowState())
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(main.getWindowSize(), sixteenByNine, tolerancePx = 2))
+        expect(main.getWindowState()).toEqual(WindowState.NORMAL)
+        expect(WindowAspectRatioHelper.matchesAspectRatio(main.getWindowSize(), sixteenByNine, tolerancePx = 2)).toBe(true)
 
         main.setAspectRatio(null)
-        assertFailsWith<IllegalArgumentException> { main.setAspectRatio(-16.0 / 9.0) }
+        var caughtFailure2: Throwable? = null
+        try {
+            main.setAspectRatio(-16.0 / 9.0)
+        } catch (t: Throwable) {
+            caughtFailure2 = t
+        }
+        expect(caughtFailure2 is IllegalArgumentException).toBe(true)
+
     }
 
-    @Test
-    fun x11HintsPMinSizeAndUndecoratedGtkKdeMinWindowSizeEnforcement() = memScoped {
-        val hintsBuf = allocArray<LongVar>(18)
-        for (i in 0 until 18) hintsBuf[i] = 0L
-        val hintsInts = hintsBuf.reinterpret<IntVar>()
 
-        LinuxX11WindowHintsBridge.applySizeHintsMinSizeBuffer(hintsBuf, 360, 220)
-        assertTrue((hintsBuf[0] and LinuxX11WindowHintsBridge.P_MIN_SIZE) != 0L)
-        assertEquals(360, hintsInts[6])
-        assertEquals(220, hintsInts[7])
+    it("x11HintsPMinSizeAndUndecoratedGtkKdeMinWindowSizeEnforcement") {
+        memScoped {
+                val hintsBuf = allocArray<LongVar>(18)
+                for (i in 0 until 18) hintsBuf[i] = 0L
+                val hintsInts = hintsBuf.reinterpret<IntVar>()
 
-        LinuxX11WindowHintsBridge.applySizeHintsMinSizeBuffer(hintsBuf, null, null)
-        assertEquals(0L, hintsBuf[0] and LinuxX11WindowHintsBridge.P_MIN_SIZE)
-        assertEquals(0, hintsInts[6])
-        assertEquals(0, hintsInts[7])
+                LinuxX11WindowHintsBridge.applySizeHintsMinSizeBuffer(hintsBuf, 360, 220)
+                expect((hintsBuf[0] and LinuxX11WindowHintsBridge.P_MIN_SIZE) != 0L).toBe(true)
+                expect(hintsInts[6]).toEqual(360)
+                expect(hintsInts[7]).toEqual(220)
 
-        // Verify GTK4 and KDE undecorated windows enforce minWindowSize on host resize events
-        // both with and without an aspectRatio lock.
-        val gtkWin = GtkWindowNativeImpl()
-        gtkWin.setUndecorated(true)
-        gtkWin.setMinWindowSize(Size(360, 220))
-        gtkWin.syncHostClientSize(widthPx = 200, heightPx = 140, fullscreenNow = false, maximizedNow = false)
-        assertEquals(Size(360, 220), gtkWin.getWindowSize())
+                LinuxX11WindowHintsBridge.applySizeHintsMinSizeBuffer(hintsBuf, null, null)
+                expect(hintsBuf[0] and LinuxX11WindowHintsBridge.P_MIN_SIZE).toEqual(0L)
+                expect(hintsInts[6]).toEqual(0)
+                expect(hintsInts[7]).toEqual(0)
 
-        gtkWin.setAspectRatio(16.0 / 9.0)
-        gtkWin.syncHostClientSize(widthPx = 240, heightPx = 150, fullscreenNow = false, maximizedNow = false)
-        assertTrue(gtkWin.getWindowSize().width >= 360)
-        assertTrue(gtkWin.getWindowSize().height >= 220)
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(gtkWin.getWindowSize(), 16.0 / 9.0, tolerancePx = 2))
+                // Verify GTK4 and KDE undecorated windows enforce minWindowSize on host resize events
+                // both with and without an aspectRatio lock.
+                val gtkWin = GtkWindowNativeImpl()
+                gtkWin.setUndecorated(true)
+                gtkWin.setMinWindowSize(Size(360, 220))
+                gtkWin.syncHostClientSize(widthPx = 200, heightPx = 140, fullscreenNow = false, maximizedNow = false)
+                expect(gtkWin.getWindowSize()).toEqual(Size(360, 220))
 
-        val kdeWin = KdeWindowNativeImpl()
-        kdeWin.setUndecorated(true)
-        kdeWin.setMinWindowSize(Size(360, 220))
-        kdeWin.syncHostClientSize(widthPx = 200, heightPx = 140, fullscreenNow = false, maximizedNow = false)
-        assertEquals(Size(360, 220), kdeWin.getWindowSize())
+                gtkWin.setAspectRatio(16.0 / 9.0)
+                gtkWin.syncHostClientSize(widthPx = 240, heightPx = 150, fullscreenNow = false, maximizedNow = false)
+                expect(gtkWin.getWindowSize().width >= 360).toBe(true)
+                expect(gtkWin.getWindowSize().height >= 220).toBe(true)
+                expect(WindowAspectRatioHelper.matchesAspectRatio(gtkWin.getWindowSize(), 16.0 / 9.0, tolerancePx = 2)).toBe(true)
 
-        kdeWin.setAspectRatio(16.0 / 9.0)
-        kdeWin.syncHostClientSize(widthPx = 240, heightPx = 150, fullscreenNow = false, maximizedNow = false)
-        assertTrue(kdeWin.getWindowSize().width >= 360)
-        assertTrue(kdeWin.getWindowSize().height >= 220)
-        assertTrue(WindowAspectRatioHelper.matchesAspectRatio(kdeWin.getWindowSize(), 16.0 / 9.0, tolerancePx = 2))
+                val kdeWin = KdeWindowNativeImpl()
+                kdeWin.setUndecorated(true)
+                kdeWin.setMinWindowSize(Size(360, 220))
+                kdeWin.syncHostClientSize(widthPx = 200, heightPx = 140, fullscreenNow = false, maximizedNow = false)
+                expect(kdeWin.getWindowSize()).toEqual(Size(360, 220))
+
+                kdeWin.setAspectRatio(16.0 / 9.0)
+                kdeWin.syncHostClientSize(widthPx = 240, heightPx = 150, fullscreenNow = false, maximizedNow = false)
+                expect(kdeWin.getWindowSize().width >= 360).toBe(true)
+                expect(kdeWin.getWindowSize().height >= 220).toBe(true)
+                expect(WindowAspectRatioHelper.matchesAspectRatio(kdeWin.getWindowSize(), 16.0 / 9.0, tolerancePx = 2)).toBe(true)
+            }
     }
 }

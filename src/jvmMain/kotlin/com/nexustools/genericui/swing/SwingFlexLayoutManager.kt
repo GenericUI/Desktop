@@ -3,9 +3,24 @@ package com.nexustools.genericui.swing
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.enums.bootstrap.AlignItems
+import com.nexustools.genericui.enums.bootstrap.AlignSelf
+import com.nexustools.genericui.enums.bootstrap.DisplayMode
+import com.nexustools.genericui.enums.bootstrap.FlexDirection
+import com.nexustools.genericui.enums.bootstrap.FlexWrap
+import com.nexustools.genericui.enums.bootstrap.JustifyContent
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
+import com.nexustools.genericui.enums.bootstrap.PositionMode
 import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.css.CssPosition
 import com.nexustools.genericui.enums.css.CssUnit
+import com.nexustools.genericui.enums.css.CssVisibility
+import com.nexustools.genericui.style.css.ComponentStyle
+import com.nexustools.genericui.style.css.ComputedStyle
+import com.nexustools.genericui.style.css.CssLength
+import com.nexustools.genericui.style.css.CssProperty
+import com.nexustools.genericui.style.css.CssResolveContext
+import com.nexustools.genericui.style.css.CssTransformOp
 import com.nexustools.genericui.style.layout.BrowserLayoutEngine
 import com.nexustools.genericui.style.layout.ComputedLayoutBox
 import com.nexustools.genericui.style.layout.IntrinsicSizeMeasurer
@@ -64,8 +79,9 @@ internal class SwingFlexLayoutManager(
     override fun minimumLayoutSize(parent: Container): Dimension {
         val style = buildSnapshotFor(parent, viewportW = 800, viewportH = 600, isLayoutRoot = true)
         val insets = resolveEffectiveInsets(parent, style)
-        val minW = style.minWidth?.resolvePx(viewportWidthPx = 800f, viewportHeightPx = 600f)?.roundToInt() ?: 0
-        val minH = style.minHeight?.resolvePx(viewportWidthPx = 800f, viewportHeightPx = 600f)?.roundToInt() ?: 0
+        val ctx = CssResolveContext(viewportWidthPx = 800f, viewportHeightPx = 600f)
+        val minW = style.minWidth?.resolvePx(ctx)?.roundToInt() ?: 0
+        val minH = style.minHeight?.resolvePx(ctx)?.roundToInt() ?: 0
         return Dimension(max(minW, insets.left + insets.right), max(minH, insets.top + insets.bottom))
     }
 
@@ -214,17 +230,55 @@ internal class SwingFlexLayoutManager(
         val safeW = w.coerceAtLeast(1)
         val safeH = h.coerceAtLeast(1)
 
+        val hostContainer = (parent as? JComponent)
+            ?.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseContainerNativeImpl
         val engine = createEngine(parent, measureMode = false)
-        val result = engine.computeLayout(parent, Rect(0, 0, safeW, safeH))
+        var result = engine.computeLayout(parent, Rect(0, 0, safeW, safeH))
         val children = logicalChildrenOf(parent)
-        val childBoxes = result.children
+        var rootSnapshot = buildSnapshotFor(parent, safeW, safeH, isLayoutRoot = true)
 
-        // Map computed boxes onto Swing child components
-        val rootSnapshot = buildSnapshotFor(parent, safeW, safeH, isLayoutRoot = true)
+        fun computeContentExtents(box: ComputedLayoutBox, pad: EdgeInsets): Pair<Int, Int> {
+            var maxRight = box.paddingBox.x
+            var maxBottom = box.paddingBox.y
+            for (cb in box.children) {
+                if (!cb.isVisibleInLayout) continue
+                maxRight = max(maxRight, cb.borderBox.right + cb.margin.right)
+                maxBottom = max(maxBottom, cb.borderBox.bottom + cb.margin.bottom)
+            }
+            val extW = (maxRight - box.paddingBox.x + pad.right).coerceAtLeast(0)
+            val extH = (maxBottom - box.paddingBox.y + pad.bottom).coerceAtLeast(0)
+            return extW to extH
+        }
+
+        var layoutAvailW = safeW
+        var layoutAvailH = safeH
+        var (contentExtentW, contentExtentH) = computeContentExtents(result, rootSnapshot.padding)
+        if (hostContainer != null) {
+            val (vGutter, hGutter) = hostContainer.overflowScrollSupport.computeScrollbarGutter(
+                availWidth = result.paddingBox.width,
+                availHeight = result.paddingBox.height,
+                contentWidth = contentExtentW,
+                contentHeight = contentExtentH
+            )
+            if ((vGutter > 0 || hGutter > 0) && safeW - vGutter > 0 && safeH - hGutter > 0) {
+                layoutAvailW = (safeW - vGutter).coerceAtLeast(1)
+                layoutAvailH = (safeH - hGutter).coerceAtLeast(1)
+                result = engine.computeLayout(parent, Rect(0, 0, layoutAvailW, layoutAvailH))
+                rootSnapshot = buildSnapshotFor(parent, layoutAvailW, layoutAvailH, isLayoutRoot = true)
+                val updatedExt = computeContentExtents(result, rootSnapshot.padding)
+                contentExtentW = updatedExt.first
+                contentExtentH = updatedExt.second
+            }
+        }
+
+        val childBoxes = result.children
         val zEntries = ArrayList<Triple<Component, Int, Int>>(children.size)
+        val logicalRects = LinkedHashMap<Component, Rect>(children.size)
+        val changedContainers = ArrayList<Container>(children.size)
+
         for (i in children.indices) {
             val child = children[i]
-            val snap = buildSnapshotFor(child, safeW, safeH, isLayoutRoot = false)
+            val snap = buildSnapshotFor(child, layoutAvailW, layoutAvailH, isLayoutRoot = false)
             val rawBox = childBoxes.getOrNull(i)
             var targetRect = rawBox?.borderBox
             var effectiveZ = rawBox?.effectiveZIndex ?: snap.zIndex
@@ -252,21 +306,47 @@ internal class SwingFlexLayoutManager(
                 val targetY = targetRect.y
                 val targetW = targetRect.width.coerceAtLeast(0)
                 val targetH = targetRect.height.coerceAtLeast(0)
-                val boundsChanged =
-                    child.x != targetX || child.y != targetY || child.width != targetW || child.height != targetH
-                if (boundsChanged) {
-                    child.setBounds(targetX, targetY, targetW, targetH)
-                }
-                if (child is Container && (boundsChanged || !child.isValid)) {
-                    child.invalidate()
-                    child.doLayout()
-                }
-                (child as? JComponent)?.let { jc ->
-                    (jc.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl)
-                        ?.updateLogicalBoundsFromAwt(targetX, targetY, targetW, targetH)
+                logicalRects[child] = Rect(targetX, targetY, targetW, targetH)
+                if (hostContainer == null) {
+                    val boundsChanged =
+                        child.x != targetX || child.y != targetY || child.width != targetW || child.height != targetH
+                    if (boundsChanged) {
+                        child.setBounds(targetX, targetY, targetW, targetH)
+                    }
+                    if (child is Container && (boundsChanged || !child.isValid)) {
+                        changedContainers.add(child)
+                    }
+                    (child as? JComponent)?.let { jc ->
+                        (jc.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl)
+                            ?.updateLogicalBoundsFromAwt(targetX, targetY, targetW, targetH)
+                    }
+                } else {
+                    val scrollX = hostContainer.overflowScrollSupport.scrollX
+                    val scrollY = hostContainer.overflowScrollSupport.scrollY
+                    val boundsChanged =
+                        child.x != (targetX - scrollX) || child.y != (targetY - scrollY) ||
+                            child.width != targetW || child.height != targetH
+                    if (child is Container && (boundsChanged || !child.isValid)) {
+                        changedContainers.add(child)
+                    }
                 }
             }
             zEntries.add(Triple(child, effectiveZ, i))
+        }
+
+        if (hostContainer != null) {
+            hostContainer.overflowScrollSupport.updateLayoutResult(
+                hostWidth = safeW,
+                hostHeight = safeH,
+                paddingBox = result.paddingBox,
+                contentExtentWidth = contentExtentW,
+                contentExtentHeight = contentExtentH,
+                logicalBounds = logicalRects
+            )
+        }
+        for (c in changedContainers) {
+            c.invalidate()
+            c.doLayout()
         }
 
         applySwingZOrderIfNeeded(parent, zEntries)
@@ -278,12 +358,14 @@ internal class SwingFlexLayoutManager(
     private fun resolveRawCssPosition(comp: Component): CssPosition {
         val impl = (comp as? JComponent)?.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
             ?: return CssPosition.STATIC
-        val pos = impl.buildLayoutStyleInput().styleProps["position"]?.trim()?.lowercase()
-        return when (pos) {
-            "relative" -> CssPosition.RELATIVE
-            "absolute" -> CssPosition.ABSOLUTE
-            "fixed" -> CssPosition.FIXED
-            "sticky" -> CssPosition.STICKY
+        val input = impl.buildLayoutStyleInput()
+        input.componentStyle?.position?.let { return it }
+        input.computedStyle?.position?.let { return it }
+        return when (input.styleSnapshot.position) {
+            PositionMode.RELATIVE -> CssPosition.RELATIVE
+            PositionMode.ABSOLUTE -> CssPosition.ABSOLUTE
+            PositionMode.FIXED -> CssPosition.FIXED
+            PositionMode.STICKY -> CssPosition.STICKY
             else -> CssPosition.STATIC
         }
     }
@@ -332,7 +414,7 @@ internal class SwingFlexLayoutManager(
     private fun applySwingZOrderIfNeeded(parent: Container, entries: List<Triple<Component, Int, Int>>) {
         if (entries.size <= 1) return
         // In Swing Container, index 0 is painted LAST (on TOP) and hit-tested FIRST.
-        // Higher zIndex comes first; for equal zIndex, later logical sibling comes first (on top).
+        // Scrollbar chrome always sits ahead of content children; higher zIndex comes first among content.
         val desiredOrder = entries.sortedWith(
             Comparator { a, b ->
                 val zCmp = b.second.compareTo(a.second)
@@ -340,11 +422,12 @@ internal class SwingFlexLayoutManager(
             }
         ).map { it.first }
 
+        val chromeOffset = parent.components.count { SwingOverflowScrollSupport.isScrollbarChrome(it) }
         val currentCount = parent.componentCount
-        var alreadySorted = desiredOrder.size == currentCount
+        var alreadySorted = (desiredOrder.size + chromeOffset) == currentCount
         if (alreadySorted) {
             for (idx in desiredOrder.indices) {
-                if (parent.getComponent(idx) !== desiredOrder[idx]) {
+                if (parent.getComponent(chromeOffset + idx) !== desiredOrder[idx]) {
                     alreadySorted = false
                     break
                 }
@@ -357,8 +440,9 @@ internal class SwingFlexLayoutManager(
         try {
             for (idx in desiredOrder.indices) {
                 val comp = desiredOrder[idx]
-                if (comp.parent === parent && idx < parent.componentCount && parent.getComponent(idx) !== comp) {
-                    parent.setComponentZOrder(comp, idx)
+                val targetIndex = chromeOffset + idx
+                if (comp.parent === parent && targetIndex < parent.componentCount && parent.getComponent(targetIndex) !== comp) {
+                    parent.setComponentZOrder(comp, targetIndex)
                 }
             }
         } finally {
@@ -430,7 +514,11 @@ internal class SwingFlexLayoutManager(
         }
         if (impl == null) {
             val pref = if (!isLayoutRoot && comp !in activeMeasuringNodes) {
-                runCatching { comp.preferredSize }.getOrNull()
+                try {
+                    comp.preferredSize
+                } catch (_: Throwable) {
+                    null
+                }
             } else null
             val w = if (!isLayoutRoot) (pref?.width?.takeIf { it > 0 } ?: comp.width.takeIf { it > 0 } ?: 0) else 0
             val h = if (!isLayoutRoot) (pref?.height?.takeIf { it > 0 } ?: comp.height.takeIf { it > 0 } ?: 0) else 0
@@ -472,45 +560,64 @@ internal class SwingFlexLayoutManager(
         }
 
         val input = impl.buildLayoutStyleInput()
-        val styleProps = LinkedHashMap(input.styleProps)
+        val styleProps = linkedMapOf<String, String>()
         val classes = LinkedHashSet(input.classes)
         val attrs = input.attributes
+        val compStyle = input.componentStyle
+        val computed = input.computedStyle
+
+        fun hasTypedProp(prop: CssProperty, getterHas: Boolean): Boolean =
+            (compStyle?.hasProperty(prop) == true) ||
+                (computed?.hasProperty(prop) == true) ||
+                getterHas
+
+        val hasWidthSpec = hasTypedProp(CssProperty.WIDTH, (compStyle?.width ?: computed?.width) != null)
+        val hasHeightSpec = hasTypedProp(CssProperty.HEIGHT, (compStyle?.height ?: computed?.height) != null)
+        val hasDisplaySpec = hasTypedProp(CssProperty.DISPLAY, (compStyle?.display ?: computed?.display) != null) ||
+            input.styleSnapshot.display != null
+        val hasFlexDirSpec = hasTypedProp(CssProperty.FLEX_DIRECTION, (compStyle?.flexDirection ?: computed?.flexDirection) != null) ||
+            input.styleSnapshot.flexDirection != null
+        val hasGapSpec = hasTypedProp(CssProperty.GAP, (compStyle?.gap ?: computed?.gap) != null)
+        val hasRowGapSpec = hasTypedProp(CssProperty.ROW_GAP, (compStyle?.rowGap ?: computed?.rowGap) != null)
+        val hasColGapSpec = hasTypedProp(CssProperty.COLUMN_GAP, (compStyle?.columnGap ?: computed?.columnGap) != null)
+        val hasPosSpec = hasTypedProp(CssProperty.POSITION, (compStyle?.position ?: computed?.position) != null) ||
+            input.styleSnapshot.position != null
 
         // Apply layout-manager container defaults if parent uses defaults (ScrollView, Dialog body, Stack)
         if (isLayoutRoot) {
-            if (defaultDisplay != null && "display" !in styleProps && classes.none { it.startsWith("d-") }) {
+            if (defaultDisplay != null && !hasDisplaySpec && classes.none { it.startsWith("d-") }) {
                 styleProps["display"] = defaultDisplay.name.lowercase().replace('_', '-')
             }
-            if (defaultFlexDirection != null && "flex-direction" !in styleProps &&
+            if (defaultFlexDirection != null && !hasFlexDirSpec &&
                 classes.none { it.startsWith("flex-row") || it.startsWith("flex-column") }
             ) {
                 styleProps["flex-direction"] = defaultFlexDirection.name.lowercase().replace('_', '-')
             }
-            if (defaultGapPx > 0 && "gap" !in styleProps && "row-gap" !in styleProps && "column-gap" !in styleProps) {
+            if (defaultGapPx > 0 && !hasGapSpec && !hasRowGapSpec && !hasColGapSpec) {
                 styleProps["gap"] = "${defaultGapPx}px"
             }
         }
 
         val explicitHeightPx = input.explicitHeightPx
-            ?: styleProps["height"]?.trim()?.takeIf { it.endsWith("px", ignoreCase = true) }?.dropLast(2)?.trim()?.toFloatOrNull()?.toInt()
+            ?: (compStyle?.height ?: computed?.height)?.takeIf { it.unit != CssUnit.PERCENT && !it.isAuto }?.resolvePx()?.roundToInt()
 
         // Card / Alert default internal spacing when not overridden
         if (SwingSurfacePaintUtil.isCardComponent(input.tagName, input.classPrefix, classes)) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
+            if (!hasDisplaySpec && classes.none { it.startsWith("d-") }) {
                 styleProps["display"] = "flex"
                 styleProps.putIfAbsent("flex-direction", "column")
             }
-            if ("gap" !in styleProps && "row-gap" !in styleProps) {
+            if (!hasGapSpec && !hasRowGapSpec) {
                 styleProps["row-gap"] = if (explicitHeightPx != null && explicitHeightPx < 130) "4px" else "8px"
             }
         } else if (SwingSurfacePaintUtil.isAlertComponent(input.tagName, input.classPrefix, classes)) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
+            if (!hasDisplaySpec && classes.none { it.startsWith("d-") }) {
                 styleProps["display"] = "flex"
                 styleProps.putIfAbsent("flex-direction", "row")
                 styleProps.putIfAbsent("align-items", "center")
             }
         } else if (SwingSurfacePaintUtil.isMdiWindowComponent(input.tagName, input.classPrefix, classes)) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
+            if (!hasDisplaySpec && classes.none { it.startsWith("d-") }) {
                 styleProps["display"] = "flex"
                 styleProps.putIfAbsent("flex-direction", "column")
             }
@@ -525,20 +632,20 @@ internal class SwingFlexLayoutManager(
         val isDockWorkspace = impl is SwingDockWorkspaceImpl ||
             SwingSurfacePaintUtil.hasClassToken(input.classPrefix, classes, "dock-workspace")
         if (isFragmentContainer || isFragment) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
+            if (!hasDisplaySpec && classes.none { it.startsWith("d-") }) {
                 styleProps["display"] = "flex"
                 styleProps.putIfAbsent("flex-direction", "column")
             }
             if (!isLayoutRoot) {
-                styleProps.putIfAbsent("width", "100%")
+                if (!hasWidthSpec) styleProps.putIfAbsent("width", "100%")
                 styleProps.putIfAbsent("flex-grow", "1")
                 styleProps.putIfAbsent("min-height", "0px")
-                if (!measureMode) {
+                if (!measureMode && !hasHeightSpec) {
                     styleProps.putIfAbsent("height", "100%")
                 }
             }
         } else if (!isLayoutRoot && isDockWorkspace) {
-            styleProps.putIfAbsent("width", "100%")
+            if (!hasWidthSpec) styleProps.putIfAbsent("width", "100%")
             styleProps.putIfAbsent("flex-grow", "1")
             styleProps.putIfAbsent("min-height", "240px")
         }
@@ -551,10 +658,10 @@ internal class SwingFlexLayoutManager(
             styleProps.putIfAbsent("flex-basis", "0px")
         }
         attrs["spacerWidthPx"]?.toIntOrNull()?.takeIf { it > 0 }?.let {
-            styleProps.putIfAbsent("width", "${it}px")
+            if (!hasWidthSpec) styleProps.putIfAbsent("width", "${it}px")
         }
         attrs["spacerHeightPx"]?.toIntOrNull()?.takeIf { it > 0 }?.let {
-            styleProps.putIfAbsent("height", "${it}px")
+            if (!hasHeightSpec) styleProps.putIfAbsent("height", "${it}px")
         }
         attrs["data-stack-weight"]?.toFloatOrNull()?.takeIf { it > 0f }?.let { weight ->
             styleProps.putIfAbsent("flex-grow", weight.toString())
@@ -570,10 +677,10 @@ internal class SwingFlexLayoutManager(
         // Single-axis explicit size preservation: only apply explicit width/height > 0, never collapse auto axis to 0
         val expW = input.explicitWidthPx?.takeIf { it > 0 }
         val expH = input.explicitHeightPx?.takeIf { it > 0 }
-        if (expW != null && "width" !in styleProps && !hasWidthUtilityClass(classes)) {
+        if (expW != null && !hasWidthSpec && !hasWidthUtilityClass(classes)) {
             styleProps["width"] = "${expW}px"
         }
-        if (expH != null && "height" !in styleProps && !hasHeightUtilityClass(classes)) {
+        if (expH != null && !hasHeightSpec && !hasHeightUtilityClass(classes)) {
             styleProps["height"] = "${expH}px"
         }
 
@@ -598,8 +705,10 @@ internal class SwingFlexLayoutManager(
             if (rootLayered) {
                 val hasLayerClass = "gui-layer-fill" in classes || "gui-layer-float" in classes
                 val hasLayerSizing = !attrs["layerSizingMode"].isNullOrBlank() || !attrs["layerRole"].isNullOrBlank()
-                val explicitPos = styleProps["position"]?.lowercase()
-                if (!hasLayerClass && !hasLayerSizing && explicitPos != "absolute" && explicitPos != "fixed") {
+                val explicitPos = (compStyle?.position ?: computed?.position)
+                if (!hasLayerClass && !hasLayerSizing && !hasPosSpec &&
+                    explicitPos != CssPosition.ABSOLUTE && explicitPos != CssPosition.FIXED
+                ) {
                     classes.add("gui-layer-fill")
                 }
             }
@@ -621,7 +730,6 @@ internal class SwingFlexLayoutManager(
             styleProps.remove("margin-left")
             margin = EdgeInsets.ZERO
             if (!measureMode) {
-                // In concrete layoutContainer, root fills allocated viewportW x viewportH exactly
                 styleProps["width"] = "${viewportW}px"
                 styleProps["height"] = "${viewportH}px"
                 for (prop in ROOT_CONSTRAINT_PROPS) {
@@ -640,11 +748,11 @@ internal class SwingFlexLayoutManager(
 
         // Combine default padding / card/alert default padding when none explicitly configured
         var padding = input.padding
-        if (padding == EdgeInsets.ZERO && defaultPadding != EdgeInsets.ZERO && "padding" !in styleProps) {
+        val hasAnyTypedPadding = (compStyle?.padding ?: computed?.padding ?: compStyle?.paddingTop ?: computed?.paddingTop) != null
+        if (padding == EdgeInsets.ZERO && defaultPadding != EdgeInsets.ZERO && !hasAnyTypedPadding) {
             padding = defaultPadding
         }
-        if (padding == EdgeInsets.ZERO && "padding" !in styleProps &&
-            "padding-top" !in styleProps && "padding-left" !in styleProps &&
+        if (padding == EdgeInsets.ZERO && !hasAnyTypedPadding &&
             classes.none { it.startsWith("p-") || it.startsWith("px-") || it.startsWith("py-") || it.startsWith("pt-") || it.startsWith("pl-") }
         ) {
             padding = when {
@@ -664,18 +772,19 @@ internal class SwingFlexLayoutManager(
         val swingInsets = (comp as? JComponent)?.let {
             if (it.getClientProperty(MANAGED_LAYOUT_INSETS_KEY) == true) Insets(0, 0, 0, 0) else it.insets
         }
+        val hasTypedBorder = (compStyle?.borderWidth ?: computed?.borderWidth ?: compStyle?.borderTopWidth ?: computed?.borderTopWidth) != null
         if (isLayoutRoot && swingInsets != null && (swingInsets.top > 0 || swingInsets.left > 0 || swingInsets.right > 0 || swingInsets.bottom > 0)) {
-            if ("border-width" !in styleProps && input.cssBorderWidthPx <= 0) {
+            if (!hasTypedBorder && input.cssBorderWidthPx <= 0) {
                 styleProps["border-top-width"] = "${swingInsets.top}px"
                 styleProps["border-right-width"] = "${swingInsets.right}px"
                 styleProps["border-bottom-width"] = "${swingInsets.bottom}px"
                 styleProps["border-left-width"] = "${swingInsets.left}px"
             }
-        } else if (input.cssBorderWidthPx > 0 && "border-width" !in styleProps && "border" !in styleProps) {
+        } else if (input.cssBorderWidthPx > 0 && !hasTypedBorder) {
             styleProps["border-width"] = "${input.cssBorderWidthPx}px"
         }
 
-        return LayoutStyleSnapshot.fromAttributesAndStyles(
+        val baseSnap = LayoutStyleSnapshot.fromAttributesAndStyles(
             tagName = input.tagName,
             classes = classes,
             attributes = attrs,
@@ -686,6 +795,231 @@ internal class SwingFlexLayoutManager(
             visible = comp.isVisible && input.visible,
             viewportWidthPx = viewportW,
             viewportHeightPx = viewportH
+        )
+        return overlayTypedStylesOntoSnapshot(
+            base = baseSnap,
+            input = input,
+            viewportW = viewportW,
+            viewportH = viewportH,
+            isLayoutRoot = isLayoutRoot,
+            measureMode = measureMode,
+            defaultPadding = padding
+        )
+    }
+
+    private fun overlayTypedStylesOntoSnapshot(
+        base: LayoutStyleSnapshot,
+        input: SwingLayoutStyleInput,
+        viewportW: Int,
+        viewportH: Int,
+        isLayoutRoot: Boolean,
+        measureMode: Boolean,
+        defaultPadding: EdgeInsets
+    ): LayoutStyleSnapshot {
+        val comp = input.componentStyle
+        val sheet = input.computedStyle
+        val snap = input.styleSnapshot
+        val ctx = CssResolveContext(
+            viewportWidthPx = viewportW.toFloat(),
+            viewportHeightPx = viewportH.toFloat()
+        )
+        fun pickLen(
+            prop: CssProperty,
+            compVal: CssLength?,
+            sheetVal: CssLength?,
+            fallback: CssLength?
+        ): CssLength? {
+            val impSheet = sheet?.isImportant(prop) == true
+            val impComp = comp?.isImportant(prop) == true
+            val chosen = if (impSheet && !impComp && sheetVal != null) sheetVal else (compVal ?: sheetVal ?: fallback)
+            return if (measureMode && !isLayoutRoot && viewportH <= 1 && chosen?.unit == CssUnit.PERCENT &&
+                (prop == CssProperty.HEIGHT || prop == CssProperty.MIN_HEIGHT || prop == CssProperty.MAX_HEIGHT)
+            ) {
+                null
+            } else if (isLayoutRoot && measureMode && chosen?.unit == CssUnit.PERCENT &&
+                (prop == CssProperty.MIN_WIDTH || prop == CssProperty.MAX_WIDTH || prop == CssProperty.MIN_HEIGHT || prop == CssProperty.MAX_HEIGHT)
+            ) {
+                null
+            } else {
+                chosen
+            }
+        }
+
+        val effDisplay = comp?.display ?: sheet?.display ?: when (snap.display) {
+            DisplayMode.FLEX -> CssDisplay.FLEX
+            DisplayMode.INLINE_FLEX -> CssDisplay.INLINE_FLEX
+            DisplayMode.BLOCK -> CssDisplay.BLOCK
+            DisplayMode.INLINE -> CssDisplay.INLINE
+            DisplayMode.INLINE_BLOCK -> CssDisplay.INLINE_BLOCK
+            DisplayMode.GRID -> CssDisplay.GRID
+            DisplayMode.NONE -> CssDisplay.NONE
+            null -> base.display
+        }
+        val effVis = comp?.visibility ?: sheet?.visibility ?: base.visibility
+        val effPos = if (isLayoutRoot) {
+            CssPosition.STATIC
+        } else {
+            comp?.position ?: sheet?.position ?: when (snap.position) {
+                PositionMode.STATIC -> CssPosition.STATIC
+                PositionMode.RELATIVE -> CssPosition.RELATIVE
+                PositionMode.ABSOLUTE -> CssPosition.ABSOLUTE
+                PositionMode.FIXED -> CssPosition.FIXED
+                PositionMode.STICKY -> CssPosition.STICKY
+                null -> base.position
+            }
+        }
+        val effBoxSizing = comp?.boxSizing ?: sheet?.boxSizing ?: base.boxSizing
+
+        val effW = if (isLayoutRoot && !measureMode) {
+            CssLength.px(viewportW.toFloat())
+        } else {
+            pickLen(CssProperty.WIDTH, comp?.width, sheet?.width, base.width)
+        }
+        val effH = if (isLayoutRoot && !measureMode) {
+            CssLength.px(viewportH.toFloat())
+        } else {
+            pickLen(CssProperty.HEIGHT, comp?.height, sheet?.height, base.height)
+        }
+        val effMinW = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MIN_WIDTH, comp?.minWidth, sheet?.minWidth, base.minWidth)
+        val effMinH = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MIN_HEIGHT, comp?.minHeight, sheet?.minHeight, base.minHeight)
+        val effMaxW = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MAX_WIDTH, comp?.maxWidth, sheet?.maxWidth, base.maxWidth)
+        val effMaxH = if (isLayoutRoot && !measureMode) null else pickLen(CssProperty.MAX_HEIGHT, comp?.maxHeight, sheet?.maxHeight, base.maxHeight)
+
+        val effTop = if (isLayoutRoot) null else pickLen(CssProperty.TOP, comp?.top, sheet?.top, base.top)
+        val effRight = if (isLayoutRoot) null else pickLen(CssProperty.RIGHT, comp?.right, sheet?.right, base.right)
+        val effBottom = if (isLayoutRoot) null else pickLen(CssProperty.BOTTOM, comp?.bottom, sheet?.bottom, base.bottom)
+        val effLeft = if (isLayoutRoot) null else pickLen(CssProperty.LEFT, comp?.left, sheet?.left, base.left)
+
+        val effPad = run {
+            val compEdges = comp?.padding?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val sheetEdges = sheet?.padding?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val t = comp?.paddingTop?.resolvePx(ctx.copy(referenceBasisPx = viewportH.toFloat()))?.roundToInt()
+                ?: compEdges?.top
+                ?: sheet?.paddingTop?.resolvePx(ctx.copy(referenceBasisPx = viewportH.toFloat()))?.roundToInt()
+                ?: sheetEdges?.top
+                ?: defaultPadding.top
+            val r = comp?.paddingRight?.resolvePx(ctx.copy(referenceBasisPx = viewportW.toFloat()))?.roundToInt()
+                ?: compEdges?.right
+                ?: sheet?.paddingRight?.resolvePx(ctx.copy(referenceBasisPx = viewportW.toFloat()))?.roundToInt()
+                ?: sheetEdges?.right
+                ?: defaultPadding.right
+            val b = comp?.paddingBottom?.resolvePx(ctx.copy(referenceBasisPx = viewportH.toFloat()))?.roundToInt()
+                ?: compEdges?.bottom
+                ?: sheet?.paddingBottom?.resolvePx(ctx.copy(referenceBasisPx = viewportH.toFloat()))?.roundToInt()
+                ?: sheetEdges?.bottom
+                ?: defaultPadding.bottom
+            val l = comp?.paddingLeft?.resolvePx(ctx.copy(referenceBasisPx = viewportW.toFloat()))?.roundToInt()
+                ?: compEdges?.left
+                ?: sheet?.paddingLeft?.resolvePx(ctx.copy(referenceBasisPx = viewportW.toFloat()))?.roundToInt()
+                ?: sheetEdges?.left
+                ?: defaultPadding.left
+            EdgeInsets(t, r, b, l)
+        }
+        val effBorder = run {
+            val compEdges = comp?.borderWidth?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val sheetEdges = sheet?.borderWidth?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val t = comp?.borderTopWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.top
+                ?: sheet?.borderTopWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.top
+                ?: base.border.top
+            val r = comp?.borderRightWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.right
+                ?: sheet?.borderRightWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.right
+                ?: base.border.right
+            val b = comp?.borderBottomWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.bottom
+                ?: sheet?.borderBottomWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.bottom
+                ?: base.border.bottom
+            val l = comp?.borderLeftWidth?.resolvePx(ctx)?.roundToInt()
+                ?: compEdges?.left
+                ?: sheet?.borderLeftWidth?.resolvePx(ctx)?.roundToInt()
+                ?: sheetEdges?.left
+                ?: base.border.left
+            EdgeInsets(t, r, b, l)
+        }
+
+        val effMarTop = if (isLayoutRoot) null else (comp?.marginTop ?: comp?.margin?.top ?: sheet?.marginTop ?: sheet?.margin?.top ?: base.marginTop)
+        val effMarRight = if (isLayoutRoot) null else (comp?.marginRight ?: comp?.margin?.right ?: sheet?.marginRight ?: sheet?.margin?.right ?: base.marginRight)
+        val effMarBottom = if (isLayoutRoot) null else (comp?.marginBottom ?: comp?.margin?.bottom ?: sheet?.marginBottom ?: sheet?.margin?.bottom ?: base.marginBottom)
+        val effMarLeft = if (isLayoutRoot) null else (comp?.marginLeft ?: comp?.margin?.left ?: sheet?.marginLeft ?: sheet?.margin?.left ?: base.marginLeft)
+
+        val effRowGap = comp?.rowGap?.resolvePx(ctx)?.roundToInt()
+            ?: comp?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.rowGap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: base.rowGapPx
+        val effColGap = comp?.columnGap?.resolvePx(ctx)?.roundToInt()
+            ?: comp?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.columnGap?.resolvePx(ctx)?.roundToInt()
+            ?: sheet?.gap?.resolvePx(ctx)?.roundToInt()
+            ?: base.columnGapPx
+
+        val rawOx = comp?.overflowX ?: comp?.overflow ?: sheet?.overflowX ?: sheet?.overflow ?: snap.overflow ?: base.overflowX
+        val rawOy = comp?.overflowY ?: comp?.overflow ?: sheet?.overflowY ?: sheet?.overflow ?: snap.overflow ?: base.overflowY
+        val (effOx, effOy) = ComputedStyle.EMPTY.copy(overflow = null, overflowX = rawOx, overflowY = rawOy)
+            .resolveEffectiveOverflowAxes(base.overflowX)
+
+        val tf = if (isLayoutRoot) null else (comp?.transform ?: sheet?.transform)
+        var txPct = base.translateXPercent
+        var tyPct = base.translateYPercent
+        var txPx = base.translateXPx
+        var tyPx = base.translateYPx
+        if (tf != null && !tf.isIdentity) {
+            txPct = 0f; tyPct = 0f; txPx = 0f; tyPx = 0f
+            for (op in tf.operations) {
+                if (op is CssTransformOp.Translate) {
+                    if (op.x.unit == CssUnit.PERCENT) txPct += op.x.value else txPx += op.x.resolvePx(ctx) ?: 0f
+                    if (op.y.unit == CssUnit.PERCENT) tyPct += op.y.value else tyPx += op.y.resolvePx(ctx) ?: 0f
+                }
+            }
+        }
+
+        val effFlexGrow = if (measureMode && !isLayoutRoot && measureIndefiniteColumnHeight) 0f else (comp?.flexGrow ?: sheet?.flexGrow ?: base.flexGrow)
+        val effFlexShrink = if (measureMode && !isLayoutRoot && measureIndefiniteColumnHeight) 0f else (comp?.flexShrink ?: sheet?.flexShrink ?: base.flexShrink)
+
+        return base.copy(
+            display = effDisplay,
+            visibility = effVis,
+            position = effPos,
+            top = effTop,
+            right = effRight,
+            bottom = effBottom,
+            left = effLeft,
+            boxSizing = effBoxSizing,
+            width = effW,
+            height = effH,
+            minWidth = effMinW,
+            minHeight = effMinH,
+            maxWidth = effMaxW,
+            maxHeight = effMaxH,
+            aspectRatio = comp?.aspectRatio?.numericRatio ?: sheet?.aspectRatio?.numericRatio ?: base.aspectRatio,
+            marginTop = effMarTop,
+            marginRight = effMarRight,
+            marginBottom = effMarBottom,
+            marginLeft = effMarLeft,
+            padding = effPad,
+            border = effBorder,
+            flexDirection = comp?.flexDirection ?: sheet?.flexDirection ?: snap.flexDirection ?: base.flexDirection,
+            flexWrap = comp?.flexWrap ?: sheet?.flexWrap ?: snap.flexWrap ?: base.flexWrap,
+            justifyContent = comp?.justifyContent ?: sheet?.justifyContent ?: snap.justifyContent ?: base.justifyContent,
+            alignItems = comp?.alignItems ?: sheet?.alignItems ?: snap.alignItems ?: base.alignItems,
+            alignSelf = comp?.alignSelf ?: sheet?.alignSelf ?: snap.alignSelf ?: base.alignSelf,
+            alignContent = comp?.alignContent ?: sheet?.alignContent ?: base.alignContent,
+            flexGrow = effFlexGrow,
+            flexShrink = effFlexShrink,
+            flexBasis = comp?.flexBasis ?: sheet?.flexBasis ?: base.flexBasis,
+            rowGapPx = effRowGap,
+            columnGapPx = effColGap,
+            overflowX = effOx,
+            overflowY = effOy,
+            zIndex = comp?.zIndex ?: sheet?.zIndex ?: base.zIndex,
+            translateXPercent = txPct,
+            translateYPercent = tyPct,
+            translateXPx = txPx,
+            translateYPx = tyPx
         )
     }
 
@@ -831,6 +1165,7 @@ internal object SwingIntrinsicSizeMeasurer : IntrinsicSizeMeasurer<Component> {
         val expH = impl?.getExplicitHeightPx()?.takeIf { it > 0 }
 
         val measured: Size = when {
+            impl is SwingScrollViewImpl -> impl.measurePreferredScrollSize(expW ?: availW, expH ?: availH)
             node is Container && node.layout is SwingFlexLayoutManager -> {
                 val lm = node.layout as SwingFlexLayoutManager
                 val targetW = expW ?: availW
@@ -845,7 +1180,6 @@ internal object SwingIntrinsicSizeMeasurer : IntrinsicSizeMeasurer<Component> {
             impl is SwingTextImpl -> impl.measureWrappedSize(expW ?: availW)
             impl is SwingMarkdownViewImpl -> impl.measureWrappedSize(expW ?: availW)
             impl is SwingTableImpl -> impl.measurePreferredTableSize(expW ?: availW, expH ?: availH)
-            impl is SwingScrollViewImpl -> impl.measurePreferredScrollSize(expW ?: availW, expH ?: availH)
             impl is SwingImageImpl -> impl.measureNaturalOrScaledSize(expW ?: availW, expH)
             node is JScrollPane -> {
                 val view = node.viewport?.view

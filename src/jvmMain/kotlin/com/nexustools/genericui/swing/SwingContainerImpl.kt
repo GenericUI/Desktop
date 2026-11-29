@@ -1,17 +1,15 @@
 package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.core.NativeImpl
-import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.nativeimpl.layout.ContainerNativeImpl
-import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import java.awt.Component
 import java.awt.Graphics
-import java.awt.Graphics2D
 import javax.swing.JComponent
 import javax.swing.JPanel
 
 /**
- * Java Swing `JPanel` implementation of [ContainerNativeImpl] backed by [SwingFlexLayoutManager].
+ * Java Swing `JPanel` implementation of [ContainerNativeImpl] backed by [SwingFlexLayoutManager]
+ * and [SwingOverflowScrollSupport].
  *
  * Non-styled [SwingContainerImpl] instances keep intermediate panels non-opaque (`isOpaque = false`)
  * so parent imagery/video and `backdrop-filter` blur composite cleanly, while explicitly styled
@@ -51,11 +49,15 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
 
     private fun initializeContainer() {
         nativeWidget.putClientProperty("tagName", explicitTagName)
-        nativeWidget.layout = SwingFlexLayoutManager(hostNativeImpl = this)
+        if (nativeWidget.layout !is SwingFlexLayoutManager) {
+            nativeWidget.layout = SwingFlexLayoutManager(hostNativeImpl = this)
+        }
         nativeWidget.putClientProperty(SwingFlexLayoutManager.MANAGED_LAYOUT_INSETS_KEY, true)
         if (this !is SwingStyledContainerImpl) {
             nativeWidget.isOpaque = false
         }
+        // Touch overflowScrollSupport so wheel listener & initial overflow policy are active.
+        overflowScrollSupport.syncOverflowPolicy(defaultOverflowBehavior(), defaultOverflowBehavior())
         syncSwingAppearance()
     }
 
@@ -75,24 +77,11 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
 
     override fun addChildNative(childImpl: NativeImpl<*>, index: Int) {
         super.addChildNative(childImpl, index)
-        // Propagate inherited contrast/surface appearance (e.g. Alert text color or LiveScss subtrees)
         (childImpl as? SwingBaseNativeImpl)?.let { swingChild ->
             swingChild.refreshThemeAppearance()
             swingChild.refreshDescendantThemeAppearance()
         }
     }
-
-    override fun setBackgroundGradient(gradient: Gradient?) {
-        if (this is SwingStyledContainerImpl) {
-            super<SwingBaseContainerNativeImpl>.setBackgroundGradient(gradient)
-        } else {
-            super<SwingBaseContainerNativeImpl>.setBackgroundGradient(null)
-            nativeWidget.putClientProperty("backgroundGradient", null)
-        }
-    }
-
-    override fun getBackgroundGradient(): Gradient? =
-        if (this is SwingStyledContainerImpl) super<SwingBaseContainerNativeImpl>.getBackgroundGradient() else null
 
     internal open class SwingLayoutPanel : JPanel() {
         private val panelLogicalChildren = ArrayList<Component>()
@@ -102,18 +91,20 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
             isOpaque = false
         }
 
-        internal fun getPanelLogicalChildren(): List<Component> =
-            if (componentCount == 0) {
+        internal fun getPanelLogicalChildren(): List<Component> {
+            val contentCount = components.count { !SwingOverflowScrollSupport.isScrollbarChrome(it) }
+            return if (contentCount == 0) {
                 panelLogicalChildren.clear()
                 emptyList()
             } else if (panelLogicalChildren.isNotEmpty()) {
-                panelLogicalChildren.filter { it.parent === this }
+                panelLogicalChildren.filter { it.parent === this && !SwingOverflowScrollSupport.isScrollbarChrome(it) }
             } else {
-                components.toList()
+                components.filterNot { SwingOverflowScrollSupport.isScrollbarChrome(it) }
             }
+        }
 
         override fun addImpl(comp: Component, constraints: Any?, index: Int) {
-            if (!isReorderingZOrder) {
+            if (!isReorderingZOrder && !SwingOverflowScrollSupport.isScrollbarChrome(comp)) {
                 panelLogicalChildren.remove(comp)
                 val targetIdx = if (index < 0 || index >= panelLogicalChildren.size) {
                     panelLogicalChildren.size
@@ -127,7 +118,10 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
 
         override fun remove(index: Int) {
             if (!isReorderingZOrder && index in 0 until componentCount) {
-                panelLogicalChildren.remove(getComponent(index))
+                val comp = getComponent(index)
+                if (!SwingOverflowScrollSupport.isScrollbarChrome(comp)) {
+                    panelLogicalChildren.remove(comp)
+                }
             }
             super.remove(index)
         }
@@ -141,6 +135,14 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
 
         override fun isOptimizedDrawingEnabled(): Boolean {
             val impl = getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl ?: return true
+            val containerImpl = impl as? SwingBaseContainerNativeImpl
+            if (containerImpl != null && (
+                    containerImpl.overflowScrollSupport.isVerticalBarVisible() ||
+                        containerImpl.overflowScrollSupport.isHorizontalBarVisible()
+                    )
+            ) {
+                return false
+            }
             val tag = SwingSurfacePaintUtil.normalizeTag(impl.componentTagName)
             if (tag == "layeredcontainer" || tag == "layered-container" ||
                 tag == "mdidesktop" || tag == "mdi-desktop" ||
@@ -154,7 +156,12 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
 
         override fun contains(x: Int, y: Int): Boolean {
             val impl = getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl ?: return super.contains(x, y)
-            return impl.hitTestContains(this, x, y, super.contains(x, y))
+            val baseContains = if (impl is SwingBaseContainerNativeImpl) {
+                impl.overflowScrollSupport.hitTestContains(x, y, super.contains(x, y))
+            } else {
+                super.contains(x, y)
+            }
+            return impl.hitTestContains(this, x, y, baseContains)
         }
 
         override fun paintComponent(g: Graphics) {
@@ -197,12 +204,27 @@ open class SwingContainerImpl : SwingBaseContainerNativeImpl, ContainerNativeImp
             SwingSurfacePaintUtil.withComponentTransform(this, g) { tg ->
                 val componentOpacity = ((getClientProperty("opacity") as? Float) ?: 1f).coerceIn(0f, 1f)
                 if (componentOpacity <= SwingSurfacePaintUtil.OPACITY_SKIP_THRESHOLD) return@withComponentTransform
-                if (componentOpacity >= 0.999f || componentCount == 0) {
-                    super.paintChildren(tg)
-                    return@withComponentTransform
-                }
-                SwingSurfacePaintUtil.paintChildrenWithOpacity(this, tg, componentOpacity) { childG ->
-                    super.paintChildren(childG)
+                val containerImpl = getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseContainerNativeImpl
+                if (containerImpl != null) {
+                    if (componentOpacity >= 0.999f || componentCount == 0) {
+                        containerImpl.overflowScrollSupport.paintChildrenWithOverflow(tg, componentOpacity) { cg, child ->
+                            child.paint(cg)
+                        }
+                        return@withComponentTransform
+                    }
+                    SwingSurfacePaintUtil.paintChildrenWithOpacity(this, tg, componentOpacity) { childG ->
+                        containerImpl.overflowScrollSupport.paintChildrenWithOverflow(childG, 1f) { cg, child ->
+                            child.paint(cg)
+                        }
+                    }
+                } else {
+                    if (componentOpacity >= 0.999f || componentCount == 0) {
+                        super.paintChildren(tg)
+                        return@withComponentTransform
+                    }
+                    SwingSurfacePaintUtil.paintChildrenWithOpacity(this, tg, componentOpacity) { childG ->
+                        super.paintChildren(childG)
+                    }
                 }
             }
         }

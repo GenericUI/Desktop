@@ -278,7 +278,7 @@ object GtkWidgetLifecycleBridge {
         val ptr = handle.realGtkWidgetPtr ?: return
         Gtk4DynamicBindings.gtkWidgetSetVisible(ptr, handle.visible)
         Gtk4DynamicBindings.gtkWidgetSetSensitive(ptr, handle.enabled)
-        Gtk4DynamicBindings.gtkWidgetSetOpacity(ptr, impl.getOpacity().toDouble())
+        Gtk4DynamicBindings.gtkWidgetSetOpacity(ptr, impl.getOpacityInternal().toDouble())
         Gtk4DynamicBindings.gtkWidgetSetTooltipText(ptr, impl.getTooltipText())
         Gtk4DynamicBindings.gtkWidgetSetCanTarget(ptr, !handle.pointerEventsNone && handle.visible)
         handle.backgroundSurfacePtr?.let { bgPtr ->
@@ -578,14 +578,24 @@ object GtkWidgetLifecycleBridge {
         val transform = handle.cssTransform
         if (transform != null && !transform.isIdentity) {
             val (dx, dy) = transform.resolveTranslationPx(w, h)
+            val m = transform.toAffineMatrix2D(w.toFloat(), h.toFloat())
             val cx = w * 0.5
             val cy = h * 0.5
             Gtk4DynamicBindings.cairoTranslate(cr, dx.toDouble() + cx, dy.toDouble() + cy)
-            if (transform.rotateDeg != 0f) {
-                cairoRotateApprox(cr, transform.rotateDeg * PI / 180.0)
+            for (op in transform.operations) {
+                when (op) {
+                    is com.nexustools.genericui.style.css.CssTransformOp.Rotate -> {
+                        val rad = op.angle.resolveRadians() ?: 0f
+                        if (rad != 0f) cairoRotateApprox(cr, rad.toDouble())
+                    }
+                    is com.nexustools.genericui.style.css.CssTransformOp.Scale -> {
+                        if (op.x != 1f || op.y != 1f) Gtk4DynamicBindings.cairoScale(cr, op.x.toDouble(), op.y.toDouble())
+                    }
+                    else -> Unit
+                }
             }
-            if (transform.scaleX != 1f || transform.scaleY != 1f) {
-                Gtk4DynamicBindings.cairoScale(cr, transform.scaleX.toDouble(), transform.scaleY.toDouble())
+            if (transform.operations.any { it is com.nexustools.genericui.style.css.CssTransformOp.Matrix }) {
+                Gtk4DynamicBindings.cairoScale(cr, m.a.toDouble(), m.d.toDouble())
             }
             Gtk4DynamicBindings.cairoTranslate(cr, -cx, -cy)
         }
@@ -731,7 +741,7 @@ object GtkWidgetLifecycleBridge {
         null -> null
         is CssCustomCursor -> mapCssCursorToGtkNameOrNull(cursor.fallback.cssValue) ?: "default"
         is CssCursor -> mapCssCursorToGtkNameOrNull(cursor.cssValue)
-        else -> mapCssCursorToGtkNameOrNull(cursor.toCssString())
+        else -> null
     }
 
     private fun applyCursorToWidget(
@@ -753,7 +763,6 @@ object GtkWidgetLifecycleBridge {
             return
         }
         val cssName = (explicit as? CssCursor)?.cssValue
-            ?: explicit?.toCssString()
             ?: (impl.nativeWidget.attributes["cursor"] as? String)
         val mapped = mapCssCursorToGtkNameOrNull(cssName)
         if (mapped != null) {
