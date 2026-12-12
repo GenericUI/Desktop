@@ -65,16 +65,18 @@ class WindowsSplitPaneNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            Win32StyledWidgetHelper.renderStyledSpecToHdc(
-                hwnd = hwnd,
-                hdc = hdc,
-                width = w,
-                height = h,
-                spec = StyledVisualSpec(
-                    backgroundColor = surface.backgroundColor ?: if (dark) RgbaColor(28, 30, 35) else RgbaColor(246, 247, 249)
-                ),
-                isDark = dark
-            )
+            if (surface.hasCustomBackground || surface.hasBorder || surface.hasBackdropFilter) {
+                Win32StyledWidgetHelper.renderStyledSpecToHdc(
+                    hwnd = hwnd,
+                    hdc = hdc,
+                    width = w,
+                    height = h,
+                    spec = surface,
+                    isDark = dark
+                )
+            } else {
+                Win32StyledWidgetHelper.fillSolidParentBackdrop(hwnd, hdc, w, h, dark)
+            }
             val divRect = computeDividerRect(w, h)
             val divBrush = CreateSolidBrush(if (dark) 0x0046423Cu else 0x00D8D4D0u)
             if (divBrush != null) {
@@ -89,10 +91,18 @@ class WindowsSplitPaneNativeImpl(
                 DeleteObject(divBrush)
             }
         }
+        nativeWidget.surfaceBackdropResolver = { dark ->
+            Win32StyledWidgetHelper.resolveEffectiveVisualSpec(
+                nativeWidget,
+                this,
+                "GenericUISemanticSurfaceW",
+                dark
+            ).backgroundColor
+        }
         nativeWidget.customMessageCallback = { hwnd, msg, _, lParam ->
             handleSplitterMessage(hwnd, msg.toInt(), lParam)
         }
-        Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
+        Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = true)
     }
 
     private fun isVerticalSplit(): Boolean {
@@ -255,7 +265,7 @@ class WindowsSplitPaneNativeImpl(
     }
 
     override fun onNativeStyleSynced() {
-        Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
+        Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = true)
         nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 

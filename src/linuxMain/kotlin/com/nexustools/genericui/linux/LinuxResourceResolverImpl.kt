@@ -42,7 +42,7 @@ private typealias LinuxResLookupFn = CFunction<(CPointer<ByteVar>?, CPointer<Int
  * inside `lib<group>.so` or the running ELF binary, falling back to filesystem paths and
  * [Resources.activeTable] in unlinked unit tests.
  */
-class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
+open class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
     private val lock = LinuxReentrantLock()
     private val lookupCache = HashMap<String, CPointer<LinuxResLookupFn>?>()
     private var disposedState = false
@@ -70,15 +70,12 @@ class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
         findDiskPath(resId)?.let { path ->
             LinuxPosixPaths.readAllBytes(path)?.let { return it }
         }
-        return Resources.activeTable.getBytes(resId)
-            ?: Resources.activeTable.getRawText(resId)?.encodeToByteArray()
-            ?: Resources.activeTable.getDrawable(resId)?.svgSource?.encodeToByteArray()
+        return Resources.activeTable.getStringOrNull(resId)?.encodeToByteArray()
     }
 
     override fun resolveString(resId: ResourceID): String? {
         if (isDisposed) return null
         Resources.activeTable.getStringOrNull(resId)?.let { return it }
-        Resources.activeTable.getRawText(resId)?.let { return it }
         val key = resId.nativeResourceKey.trim()
         if (key.isNotEmpty()) {
             loadEmbeddedBytes(resId, key)?.let { return it.decodeToString() }
@@ -124,6 +121,13 @@ class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
             lookupCache.clear()
         }
     }
+
+    protected fun hasEmbeddedResource(resId: ResourceID): Boolean {
+        val key = resId.nativeResourceKey.trim()
+        return key.isNotEmpty() && hasEmbeddedSymbolEntry(resId, key)
+    }
+
+    protected fun findResourceDiskPath(resId: ResourceID): String? = findDiskPath(resId)
 
     private fun resolveLookupSymbol(resId: ResourceID): CPointer<LinuxResLookupFn>? {
         val symName = resId.nativeGroupLookupSymbol

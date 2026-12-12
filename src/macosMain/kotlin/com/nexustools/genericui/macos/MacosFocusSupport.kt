@@ -3,8 +3,8 @@
 package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.macos.impl.MacosTextNativeImpl
+import com.nexustools.genericui.window.WindowChromeRole
 import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.useContents
@@ -248,10 +248,14 @@ internal fun isWithinOverlayTitleBarNonControlArea(view: NSView): Boolean {
             if (handle.attributes["data-window-control"] != null) {
                 return false
             }
-            val role = (handle.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)
+            val chromeRole = (handle.attributes["data-window-chrome-role"] as? String)
                 ?.trim()
                 ?.lowercase()
-            if (role == DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR) {
+            val isDragRegion = handle.attributes["data-window-drag-region"]
+                ?.toString()
+                ?.equals("true", ignoreCase = true) == true ||
+                chromeRole == WindowChromeRole.DRAG_REGION.attributeValue
+            if (chromeRole == WindowChromeRole.TITLE_BAR.attributeValue || isDragRegion) {
                 val activeAttr = (handle.attributes["data-titlebar-active"] as? String)
                     ?.trim()
                     ?.lowercase()
@@ -259,7 +263,10 @@ internal fun isWithinOverlayTitleBarNonControlArea(view: NSView): Boolean {
                 if (!handle.visible || cur.isHidden() || cur.alphaValue <= 0.004) return false
                 return true
             }
-            if (role != null && role.startsWith("window-")) {
+            if (chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
+                chromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
+                chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+            ) {
                 return false
             }
             val impl = handle.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>

@@ -1,5 +1,6 @@
 package com.nexustools.genericui.swing
 
+import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.AbstractContainerNativeImpl
 import com.nexustools.genericui.core.NativeImpl
@@ -15,6 +16,9 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.GraphicsEnvironment
 import java.awt.Window
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.WeakHashMap
 import java.util.concurrent.locks.ReentrantLock
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -55,6 +59,7 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
 
     override fun setThemeColor(colorHex: String?) {
         themeColorHex = colorHex
+        refreshRegisteredWindows()
     }
 
     override fun getThemeColor(): String? = themeColorHex
@@ -84,12 +89,27 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
     fun getWindows(): List<IWindow> = windows.toList()
 
     private fun refreshRegisteredWindows() {
-        for (win in windows.toList()) {
-            val rootComp = ((win as? com.nexustools.genericui.core.AbstractComponent)?.nativeImpl?.nativeWidget as? Component)
-            if (rootComp != null) {
-                try { SwingUtilities.updateComponentTreeUI(rootComp) } catch (_: Throwable) {}
-                repaintComponentHierarchy(rootComp)
+        val visited = Collections.newSetFromMap(IdentityHashMap<Component, Boolean>())
+        fun refreshIfUnseen(comp: Component?) {
+            if (comp != null && visited.add(comp)) {
+                refreshWindowComponentTree(comp)
             }
+        }
+        for (win in windows.toList()) {
+            val native = (win as? com.nexustools.genericui.core.AbstractComponent)?.nativeImpl
+            refreshIfUnseen(native?.nativeWidget as? Component)
+            refreshIfUnseen((native as? SwingWindowImpl)?.getMenuBarComponent())
+        }
+        val mainWin = Application.current?.mainWindow
+        if (mainWin != null) {
+            refreshIfUnseen(mainWin.nativeImpl?.nativeWidget as? Component)
+            refreshIfUnseen((mainWin.nativeImpl as? SwingWindowImpl)?.getMenuBarComponent())
+        }
+        for (winImpl in snapshotTrackedWindows()) {
+            if (winImpl.isDisposed) continue
+            refreshIfUnseen(winImpl.jFrame ?: winImpl.nativeWidget)
+            refreshIfUnseen(winImpl.nativeWidget)
+            refreshIfUnseen(winImpl.getMenuBarComponent())
         }
     }
 
@@ -139,6 +159,32 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
 
         private val headlessLoopLock = ReentrantLock()
         private val headlessLoopCondition = headlessLoopLock.newCondition()
+        private val trackedWindowImpls = WeakHashMap<SwingWindowImpl, Boolean>()
+
+        internal fun trackWindowImpl(win: SwingWindowImpl) {
+            synchronized(trackedWindowImpls) {
+                trackedWindowImpls[win] = java.lang.Boolean.TRUE
+            }
+        }
+
+        internal fun untrackWindowImpl(win: SwingWindowImpl) {
+            synchronized(trackedWindowImpls) {
+                trackedWindowImpls.remove(win)
+            }
+        }
+
+        internal fun snapshotTrackedWindows(): List<SwingWindowImpl> = synchronized(trackedWindowImpls) {
+            trackedWindowImpls.keys.toList()
+        }
+
+        fun refreshWindowComponentTree(root: Component?) {
+            if (root == null) return
+            try {
+                SwingUtilities.updateComponentTreeUI(root)
+            } catch (_: Throwable) {
+            }
+            repaintComponentHierarchy(root)
+        }
 
         internal fun wakeHeadlessWaiters() {
             headlessLoopLock.withLock {
@@ -449,9 +495,24 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             UIManager.put("Label.foreground", Color(textPrimary.r, textPrimary.g, textPrimary.b))
             UIManager.put("TabbedPane.contentOpaque", java.lang.Boolean.FALSE)
             try {
+                val visited = Collections.newSetFromMap(IdentityHashMap<Component, Boolean>())
                 for (win in Window.getWindows()) {
-                    SwingUtilities.updateComponentTreeUI(win)
-                    repaintComponentHierarchy(win)
+                    if (visited.add(win)) {
+                        refreshWindowComponentTree(win)
+                    }
+                }
+                for (winImpl in snapshotTrackedWindows()) {
+                    if (winImpl.isDisposed) continue
+                    if (winImpl.jFrame == null) {
+                        val root = winImpl.nativeWidget
+                        if (visited.add(root)) {
+                            refreshWindowComponentTree(root)
+                        }
+                    }
+                    val menuBarComp = winImpl.getMenuBarComponent()
+                    if (menuBarComp != null && visited.add(menuBarComp)) {
+                        refreshWindowComponentTree(menuBarComp)
+                    }
                 }
             } catch (_: Throwable) {
             }
@@ -460,7 +521,12 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
         private fun repaintComponentHierarchy(component: Component) {
             if (component is javax.swing.JComponent) {
                 component.putClientProperty("activeThemeConfig", BootstrapColorPalette.activeThemeConfig)
-                (component.getClientProperty("genericUiNativeImpl") as? SwingBaseNativeImpl)?.refreshThemeAppearance()
+                val impl = component.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
+                if (impl != null) {
+                    impl.refreshThemeAppearance()
+                } else if (component is SwingContainerImpl.SwingLayoutPanel) {
+                    component.isOpaque = false
+                }
             }
             component.repaint()
             if (component is Container) {

@@ -5,23 +5,26 @@ package com.nexustools.genericui.kde
 import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
-import com.nexustools.genericui.desktop.system.DesktopPermissionManagerNativeImpl
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageLoader
-import com.nexustools.genericui.linux.LinuxDbusNotificationManagerNativeImpl
+import com.nexustools.genericui.linux.LinuxClipboardService
 import com.nexustools.genericui.linux.LinuxGdkPixbufImageCodecNativeImpl
 import com.nexustools.genericui.linux.LinuxGioNetworkMonitorNativeImpl
+import com.nexustools.genericui.linux.LinuxPermissionManagerNativeImpl
 import com.nexustools.genericui.linux.LinuxResourceResolverImpl
+import com.nexustools.genericui.linux.LinuxScreenWakeLockNativeImpl
 import com.nexustools.genericui.linux.LinuxSqliteDatabaseNativeImpl
 import com.nexustools.genericui.linux.LinuxX11WindowHintsBridge
 import com.nexustools.genericui.linux.LinuxXdgCacheDirectoryImpl
 import com.nexustools.genericui.linux.LinuxXdgConfigDirectoryImpl
 import com.nexustools.genericui.linux.LinuxXdgPreferenceStoreImpl
+import com.nexustools.genericui.system.ClipboardService
 import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.genericui.system.surface.SystemSurfaceHandleDescriptor
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
 import com.nexustools.knode.desktop.linux.LinuxDesktopRuntime
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
@@ -67,10 +70,12 @@ import com.nexustools.genericui.nativeimpl.surface.StyledComponentNativeImpl
 import com.nexustools.genericui.nativeimpl.system.AnimationNativeImpl
 import com.nexustools.genericui.nativeimpl.system.DatabaseNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
-import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
+import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
+import com.nexustools.genericui.nativeimpl.system.SecureCredentialStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
+import com.nexustools.genericui.system.credential.LinuxSecretSecureCredentialStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UiTimerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
@@ -100,6 +105,12 @@ class KdeNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsScreenWakeLock: Boolean = true
+
+    override val supportsClipboardService: Boolean = true
+
+    override val supportsSecureCredentialStore: Boolean = true
+
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         LinuxDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
         SystemKNodeBootstrap.ensureDefaultModulesRegistered()
@@ -109,26 +120,27 @@ class KdeNativeFactory : NativeFactory {
 
     val imageCodec: LinuxGdkPixbufImageCodecNativeImpl = LinuxGdkPixbufImageCodecNativeImpl()
 
-    private fun createCanvas2DWidgetAndApiName(): Pair<KdeWidgetHandle, String> =
-        KdeInteractiveSurfaceWidget.createCanvas2DWidgetHandle() to "Qt6 QPainter (ARGB32_Premultiplied)"
+    private fun createInteractiveSurfaceDescriptor(role: String): SystemSurfaceHandleDescriptor {
+        val handle = KdeInteractiveSurfaceWidget.createCanvas2DWidgetHandle().apply {
+            attributes["interactiveSurfaceRole"] = role
+        }
+        return SystemSurfaceHandleDescriptor(
+            handle = handle,
+            apiName = "Qt6 QPainter (ARGB32_Premultiplied)"
+        )
+    }
 
     init {
         DesktopImageCodecHooks.install(backendName)
         ImageLoader.activeNativeCodec = imageCodec
-        DesktopCanvasWidgetHooks.createCanvas2DWidgetAndApiName = {
-            createCanvas2DWidgetAndApiName()
-        }
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { _ ->
-            KdeInteractiveSurfaceWidget.createCanvas2DWidgetHandle()
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            createInteractiveSurfaceDescriptor(role)
         }
     }
 
     override fun createApplication(): ApplicationNativeImpl<*> {
-        DesktopCanvasWidgetHooks.createCanvas2DWidgetAndApiName = {
-            createCanvas2DWidgetAndApiName()
-        }
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { _ ->
-            KdeInteractiveSurfaceWidget.createCanvas2DWidgetHandle()
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            createInteractiveSurfaceDescriptor(role)
         }
         return KdeApplicationNativeImpl()
     }
@@ -266,12 +278,16 @@ class KdeNativeFactory : NativeFactory {
     override fun createAnimationScheduler(): AnimationNativeImpl = KdeAnimationNativeImpl()
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        DesktopPermissionManagerNativeImpl("XDG Desktop Portal PermissionStore")
+        LinuxPermissionManagerNativeImpl()
 
     override fun createSystemTray(): SystemTrayNativeImpl = KdeSystemTrayNativeImpl()
 
-    override fun createNotificationManager(): NotificationManagerNativeImpl =
-        LinuxDbusNotificationManagerNativeImpl(appName = GenericUI.applicationName)
+    override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = LinuxScreenWakeLockNativeImpl()
+
+    override fun createClipboardService(): ClipboardService = LinuxClipboardService()
+
+    override fun createSecureCredentialStore(serviceName: String): SecureCredentialStoreNativeImpl =
+        LinuxSecretSecureCredentialStoreNativeImpl(serviceName)
 
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = LinuxGioNetworkMonitorNativeImpl()
 
@@ -294,5 +310,5 @@ class KdeNativeFactory : NativeFactory {
         version = version
     )
 
-    override fun createResourceResolver(): ResourceResolverNativeImpl = LinuxResourceResolverImpl()
+    override fun createResourceResolver(): ResourceResolverNativeImpl = KdeResourceResolverImpl()
 }

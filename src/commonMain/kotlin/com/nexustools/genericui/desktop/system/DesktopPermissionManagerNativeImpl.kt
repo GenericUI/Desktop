@@ -1,8 +1,9 @@
 package com.nexustools.genericui.desktop.system
 
 import com.nexustools.genericui.enums.system.PermissionStatus
-import com.nexustools.genericui.enums.system.PermissionType
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
+import com.nexustools.genericui.permission.PermissionId
 
 /**
  * Shared desktop base implementation of [PermissionManagerNativeImpl].
@@ -17,9 +18,9 @@ open class DesktopPermissionManagerNativeImpl(
     override var isDisposed: Boolean = false
         protected set
 
-    protected val permissionStates: MutableMap<PermissionType, PermissionStatus> = mutableMapOf()
+    protected val permissionStates: MutableMap<PermissionId, PermissionStatus> = mutableMapOf()
 
-    fun setPermissionOverride(permission: PermissionType, status: PermissionStatus?) {
+    fun setPermissionOverride(permission: PermissionId, status: PermissionStatus?) {
         if (status == null) {
             permissionStates.remove(permission)
         } else {
@@ -27,19 +28,23 @@ open class DesktopPermissionManagerNativeImpl(
         }
     }
 
-    override fun checkPermission(permission: PermissionType): PermissionStatus {
+    override fun checkPermission(permission: PermissionId): PermissionStatus {
         check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
         return permissionStates[permission]
-            ?: throw UnsupportedOperationException(
-                "$backendToolkit permission checking for $permission requires a platform OS implementation."
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "permissions",
+                backendName = backendToolkit,
+                message = "$backendToolkit permission checking for ${permission.id} requires a platform OS implementation."
             )
     }
 
-    override fun requestPermission(permission: PermissionType, onResult: (PermissionStatus) -> Unit) {
+    override fun requestPermission(permission: PermissionId, onResult: (PermissionStatus) -> Unit) {
         check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
         val configured = permissionStates[permission]
-            ?: throw UnsupportedOperationException(
-                "$backendToolkit permission request for $permission requires a platform OS implementation."
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "permissions",
+                backendName = backendToolkit,
+                message = "$backendToolkit permission request for ${permission.id} requires a platform OS implementation."
             )
         onResult(configured)
     }

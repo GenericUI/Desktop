@@ -14,7 +14,6 @@ import com.nexustools.genericui.windows.Win32LayeredStageHostHwnd
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32OverflowScrollController
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
-import platform.windows.InvalidateRect
 import platform.windows.WM_MOUSEWHEEL
 import platform.windows.WS_CHILD
 import platform.windows.WS_CLIPCHILDREN
@@ -157,7 +156,6 @@ class WindowsContainerNativeImpl(
     override fun onNativeStyleSynced() {
         syncContainerWindowClassIfNeeded()
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = true)
-        nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 
     override fun dispose() {

@@ -1,13 +1,14 @@
 package com.nexustools.genericui.desktop.core
 
 import com.nexustools.genericui.enums.ui.ObjectFit
+import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.system.surface.SystemInteractiveSurfaceSpec
 import com.nexustools.genericui.system.surface.SystemSurfacePresentationRect
 
 /**
  * Generic pixel/hardware surface descriptor attached to a [DesktopNativeWidget] by surface-providing
- * extensions (`:extensions:media`, `:extensions:canvas2d`, `:extensions:canvas3d`) so desktop backends
- * can composite and scale live surfaces without referencing extension-specific types or tag names.
+ * modules so desktop backends can composite and scale live surfaces cleanly in alignment with
+ * [SystemInteractiveSurfaceSpec].
  */
 class DesktopInteractiveSurfaceSpec(
     val surfaceWidth: () -> Int,
@@ -20,32 +21,14 @@ class DesktopInteractiveSurfaceSpec(
     val preferHardwareStretchBlit: Boolean = false,
     val suppressDefaultBorder: Boolean = false,
     val defaultAspectRatio: Float? = null,
-    val isActiveStream: () -> Boolean = { false },
-    val activeCaptionText: () -> String? = { null },
+    val isActivelyPresenting: () -> Boolean = { false },
     val onBeforePresentFrame: ((frameSwapCount: Long, timestampMs: Double?) -> Unit)? = null,
     val preferredFrameRateHz: (() -> Double?)? = null,
     val contentFitMode: (() -> ObjectFit)? = null,
-    val contentAspectRatio: (() -> Float?)? = null
+    val contentAspectRatio: (() -> Float?)? = null,
+    val backdropColor: RgbaColor? = null,
+    val paintOpaqueBackdrop: Boolean = false
 ) {
-    /**
-     * Resolved presentation geometry in container coordinates alongside clipped integer
-     * destination bounds and matching source crop coordinates.
-     */
-    data class PresentationRect(
-        val dstX: Double,
-        val dstY: Double,
-        val dstW: Double,
-        val dstH: Double,
-        val srcX: Int,
-        val srcY: Int,
-        val srcW: Int,
-        val srcH: Int,
-        val clippedDstX: Int,
-        val clippedDstY: Int,
-        val clippedDstW: Int,
-        val clippedDstH: Int
-    )
-
     private val beforePresentHooks = mutableListOf<(Long, Double?) -> Unit>()
     private var lastDispatchedBeforePresentSwap: Long = -1L
 
@@ -68,8 +51,16 @@ class DesktopInteractiveSurfaceSpec(
         return srcW.coerceAtLeast(1).toFloat() / srcH.coerceAtLeast(1).toFloat()
     }
 
+    fun resolveBackdropColor(): RgbaColor? = when {
+        backdropColor != null && backdropColor.a > 0 ->
+            if (paintOpaqueBackdrop && backdropColor.a < 255) backdropColor.copy(a = 255) else backdropColor
+        paintOpaqueBackdrop || (backdropColor == null && (suppressDefaultBorder || defaultAspectRatio != null || contentAspectRatio != null)) ->
+            RgbaColor.BLACK
+        else -> null
+    }
+
     fun shouldPaintBlackBackdrop(): Boolean =
-        suppressDefaultBorder || defaultAspectRatio != null || contentAspectRatio != null
+        paintOpaqueBackdrop || resolveBackdropColor() != null
 
     fun registerBeforePresentHook(hook: (frameSwapCount: Long, timestampMs: Double?) -> Unit) {
         if (hook !in beforePresentHooks) {
@@ -103,30 +94,58 @@ class DesktopInteractiveSurfaceSpec(
         preferHardwareStretchBlit = preferHardwareStretchBlit,
         suppressDefaultBorder = suppressDefaultBorder,
         defaultAspectRatio = defaultAspectRatio,
-        isActiveStream = isActiveStream,
-        activeCaptionText = activeCaptionText,
+        isActivelyPresenting = isActivelyPresenting,
         onBeforePresentFrame = onBeforePresentFrame,
         preferredFrameRateHz = preferredFrameRateHz,
         contentFitMode = contentFitMode,
-        contentAspectRatio = contentAspectRatio
+        contentAspectRatio = contentAspectRatio,
+        backdropColor = backdropColor,
+        paintOpaqueBackdrop = paintOpaqueBackdrop
     )
 
     fun attachTo(widget: DesktopNativeWidget) {
         widget.interactiveSurfaceSpec = this
         widget.isIsolatedStageSubtreeRoot = true
-        toSystemSpec().populateAttributes(widget.attributes)
+        val sys = toSystemSpec()
+        widget.suppressSystemSpecAutoSync = true
+        try {
+            sys.populateAttributes(widget.attributes)
+        } finally {
+            widget.suppressSystemSpecAutoSync = false
+        }
         widget.attributes["onBeforePresentFrame"] = { sc: Long, ts: Double? -> dispatchBeforePresentFrame(sc, ts) }
         widget.notifyTreeInvalidated(visualOnly = false)
     }
 
     companion object {
+        fun fromSystemSpec(spec: SystemInteractiveSurfaceSpec): DesktopInteractiveSurfaceSpec =
+            DesktopInteractiveSurfaceSpec(
+                surfaceWidth = spec.surfaceWidth,
+                surfaceHeight = spec.surfaceHeight,
+                swapCount = spec.swapCount,
+                acquireBgraPtr = spec.acquireBgraPtr,
+                captureBgra = spec.captureBgra,
+                captureRgba = spec.captureRgba,
+                resizeSurface = spec.resizeSurface,
+                preferHardwareStretchBlit = spec.preferHardwareStretchBlit,
+                suppressDefaultBorder = spec.suppressDefaultBorder,
+                defaultAspectRatio = spec.defaultAspectRatio,
+                isActivelyPresenting = spec.isActivelyPresenting,
+                onBeforePresentFrame = spec.onBeforePresentFrame,
+                preferredFrameRateHz = spec.preferredFrameRateHz,
+                contentFitMode = spec.contentFitMode,
+                contentAspectRatio = spec.contentAspectRatio,
+                backdropColor = spec.backdropColor,
+                paintOpaqueBackdrop = spec.paintOpaqueBackdrop
+            )
+
         fun computePresentationRect(
             containerW: Double,
             containerH: Double,
             srcW: Int,
             srcH: Int,
             spec: DesktopInteractiveSurfaceSpec
-        ): PresentationRect = fromSystemRect(
+        ): SystemSurfacePresentationRect =
             SystemInteractiveSurfaceSpec.computePresentationRect(
                 containerW = containerW,
                 containerH = containerH,
@@ -134,7 +153,6 @@ class DesktopInteractiveSurfaceSpec(
                 srcH = srcH,
                 spec = spec.toSystemSpec()
             )
-        )
 
         fun computePresentationRect(
             containerW: Double,
@@ -143,7 +161,7 @@ class DesktopInteractiveSurfaceSpec(
             srcH: Int,
             aspectRatio: Float,
             fitMode: ObjectFit
-        ): PresentationRect = fromSystemRect(
+        ): SystemSurfacePresentationRect =
             SystemInteractiveSurfaceSpec.computePresentationRect(
                 containerW = containerW,
                 containerH = containerH,
@@ -152,24 +170,8 @@ class DesktopInteractiveSurfaceSpec(
                 aspectRatio = aspectRatio,
                 fitMode = fitMode
             )
-        )
 
         fun resolveBgraRowStrideBytes(width: Int, height: Int, reportedSizeOrStride: Int): Int =
             SystemInteractiveSurfaceSpec.resolveBgraRowStrideBytes(width, height, reportedSizeOrStride)
-
-        private fun fromSystemRect(rect: SystemSurfacePresentationRect): PresentationRect = PresentationRect(
-            dstX = rect.dstX,
-            dstY = rect.dstY,
-            dstW = rect.dstW,
-            dstH = rect.dstH,
-            srcX = rect.srcX,
-            srcY = rect.srcY,
-            srcW = rect.srcW,
-            srcH = rect.srcH,
-            clippedDstX = rect.clippedDstX,
-            clippedDstY = rect.clippedDstY,
-            clippedDstW = rect.clippedDstW,
-            clippedDstH = rect.clippedDstH
-        )
     }
 }

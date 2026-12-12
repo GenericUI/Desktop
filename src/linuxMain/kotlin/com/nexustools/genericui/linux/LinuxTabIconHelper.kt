@@ -8,6 +8,7 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.MonocolorImageRecolorProcessor
 import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.theme.SystemThemeDetector
@@ -133,17 +134,45 @@ internal object LinuxTabIconHelper {
                 return null
             }
         }
-        return ImageLoader.launchLoad(
+        return launchTabIconLoad(
             source = ImageSource.fromUrl(trimmed),
-            options = ImageDecodeOptions(targetWidth = size, targetHeight = size, antialiasing = true),
-            onLoaded = { buf ->
-                if (hasVisiblePixels(buf)) {
-                    onLoaded(buf)
-                } else {
-                    onError()
-                }
-            },
-            onError = { onError() }
+            targetSizePx = size,
+            onLoaded = onLoaded,
+            onError = onError
         )
     }
+
+    fun launchLoadTabIconResource(
+        resId: ResourceID,
+        targetSizePx: Int,
+        onLoaded: (ImageBuffer) -> Unit,
+        onError: () -> Unit = {}
+    ): Job? {
+        val size = targetSizePx.coerceIn(8, 128)
+        ensureLinuxImageCodec()
+        return launchTabIconLoad(
+            source = ImageSource.fromResource(resId),
+            targetSizePx = size,
+            onLoaded = onLoaded,
+            onError = onError
+        )
+    }
+
+    private fun launchTabIconLoad(
+        source: ImageSource,
+        targetSizePx: Int,
+        onLoaded: (ImageBuffer) -> Unit,
+        onError: () -> Unit
+    ): Job? = ImageLoader.launchLoad(
+        source = source,
+        options = ImageDecodeOptions(targetWidth = targetSizePx, targetHeight = targetSizePx, antialiasing = true),
+        onLoaded = { buf ->
+            if (hasVisiblePixels(buf)) {
+                onLoaded(buf)
+            } else {
+                onError()
+            }
+        },
+        onError = { onError() }
+    )
 }

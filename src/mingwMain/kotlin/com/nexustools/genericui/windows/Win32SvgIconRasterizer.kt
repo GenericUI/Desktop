@@ -1,7 +1,10 @@
+@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+
 package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -159,6 +162,21 @@ object Win32SvgIconRasterizer {
         val attrs: Map<String, String>
     )
 
+    private const val MAX_RASTER_CACHE_ENTRIES = 256
+    private val cacheLock = AtomicInt(0)
+    private val rasterCache = LinkedHashMap<String, ImageBuffer>()
+
+    private inline fun <T> withCacheLock(block: () -> T): T {
+        while (!cacheLock.compareAndSet(0, 1)) {
+            // brief spin around bounded cache lookup/insert
+        }
+        return try {
+            block()
+        } finally {
+            cacheLock.store(0)
+        }
+    }
+
     /**
      * Rasterizes [svgMarkup] to an ARGB [ImageBuffer] of size `[widthPx] x [heightPx]`.
      * Returns `null` if [svgMarkup] does not contain a valid `<svg>` root.
@@ -166,6 +184,11 @@ object Win32SvgIconRasterizer {
     fun rasterize(svgMarkup: String, widthPx: Int, heightPx: Int): ImageBuffer? {
         if (widthPx <= 0 || heightPx <= 0) return null
         if (!svgMarkup.contains("<svg", ignoreCase = true)) return null
+
+        val cacheKey = "$widthPx:$heightPx:$svgMarkup"
+        withCacheLock {
+            rasterCache[cacheKey]?.copy()
+        }?.let { return it }
 
         val tokens = tokenizeSvgXml(svgMarkup)
         val svgToken = tokens.firstOrNull { !it.isClosing && it.name.equals("svg", ignoreCase = true) }
@@ -321,7 +344,18 @@ object Win32SvgIconRasterizer {
                 buffer.setPixel(px, py, RgbaColor(r, g, b, ai))
             }
         }
-        return if (nonZero) buffer else null
+        if (!nonZero) return null
+        val cachedCopy = buffer.copy()
+        withCacheLock {
+            if (rasterCache.size >= MAX_RASTER_CACHE_ENTRIES) {
+                val oldestKey = rasterCache.keys.firstOrNull()
+                if (oldestKey != null) {
+                    rasterCache.remove(oldestKey)
+                }
+            }
+            rasterCache[cacheKey] = cachedCopy
+        }
+        return buffer
     }
 
     private fun rasterizeShape(
@@ -355,28 +389,215 @@ object Win32SvgIconRasterizer {
         val inv16 = 1f / 16f
         val invW = vbW / widthPx.toFloat()
         val invH = vbH / heightPx.toFloat()
+        val scaleX = widthPx.toFloat() / vbW
+        val scaleY = heightPx.toFloat() / vbH
+        val pixelHalfDiag = 0.5f * sqrt(invW * invW + invH * invH) + 1e-4f
 
+        if (shape is SvgShape.PolyPath) {
+            rasterizePolyPathFast(
+                shape = shape,
+                hasFill = hasFill,
+                hasStroke = hasStroke,
+                halfStroke = halfStroke,
+                pad = pad,
+                vbX = vbX,
+                vbY = vbY,
+                invW = invW,
+                invH = invH,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                pixelHalfDiag = pixelHalfDiag,
+                bboxMinX = bboxMinX,
+                bboxMinY = bboxMinY,
+                bboxMaxX = bboxMaxX,
+                bboxMaxY = bboxMaxY,
+                px0 = px0,
+                py0 = py0,
+                px1 = px1,
+                py1 = py1,
+                widthPx = widthPx,
+                outR = outR,
+                outG = outG,
+                outB = outB,
+                outA = outA
+            )
+            return
+        }
+
+        if (shape is SvgShape.RoundedRect) {
+            val hw = shape.w * 0.5f
+            val hh = shape.h * 0.5f
+            val rcx = shape.x + hw
+            val rcy = shape.y + hh
+            val rr = min(max(shape.rx, shape.ry), min(hw, hh)).coerceAtLeast(0f)
+            val extX = hw - rr
+            val extY = hh - rr
+            for (py in py0..py1) {
+                val rowOff = py * widthPx
+                val centerY = vbY + (py + 0.5f) * invH
+                for (px in px0..px1) {
+                    val centerX = vbX + (px + 0.5f) * invW
+                    val cdx = abs(centerX - rcx) - extX
+                    val cdy = abs(centerY - rcy) - extY
+                    val cox = max(cdx, 0f)
+                    val coy = max(cdy, 0f)
+                    val centerDist = sqrt(cox * cox + coy * coy) + min(max(cdx, cdy), 0f) - rr
+
+                    var fillHits = 0
+                    var needFillSsaa = false
+                    if (hasFill) {
+                        when {
+                            centerDist < -pixelHalfDiag -> fillHits = 16
+                            centerDist > pixelHalfDiag -> fillHits = 0
+                            else -> needFillSsaa = true
+                        }
+                    }
+                    var strokeHits = 0
+                    var needStrokeSsaa = false
+                    if (hasStroke) {
+                        val absDist = abs(centerDist)
+                        when {
+                            absDist > halfStroke + pixelHalfDiag -> strokeHits = 0
+                            halfStroke > pixelHalfDiag && absDist < halfStroke - pixelHalfDiag -> strokeHits = 16
+                            else -> needStrokeSsaa = true
+                        }
+                    }
+                    if (needFillSsaa || needStrokeSsaa) {
+                        for (sy in 0 until 4) {
+                            val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
+                            val dy = abs(sampleY - rcy) - extY
+                            val oy = max(dy, 0f)
+                            val oySq = oy * oy
+                            for (sx in 0 until 4) {
+                                val sampleX = vbX + (px + (sx + 0.5f) * 0.25f) * invW
+                                val dx = abs(sampleX - rcx) - extX
+                                val ox = max(dx, 0f)
+                                val d = sqrt(ox * ox + oySq) + min(max(dx, dy), 0f) - rr
+                                if (needFillSsaa && d <= 0f) fillHits++
+                                if (needStrokeSsaa && abs(d) <= halfStroke) strokeHits++
+                            }
+                        }
+                    }
+                    if (fillHits == 0 && strokeHits == 0) continue
+                    val idx = rowOff + px
+                    if (fillHits > 0) {
+                        val cov = fillHits * inv16 * style.fillOpacity
+                        val fc = samplePaint(style.fill, centerX, centerY, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY)
+                        blendOver(outR, outG, outB, outA, idx, fc, cov)
+                    }
+                    if (strokeHits > 0) {
+                        val cov = strokeHits * inv16 * style.strokeOpacity
+                        val sc = samplePaint(style.stroke, centerX, centerY, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY)
+                        blendOver(outR, outG, outB, outA, idx, sc, cov)
+                    }
+                }
+            }
+            return
+        }
+
+        if (shape is SvgShape.Circle) {
+            val ccx = shape.cx
+            val ccy = shape.cy
+            val cr = shape.r
+            val crSq = cr * cr
+            for (py in py0..py1) {
+                val rowOff = py * widthPx
+                val centerY = vbY + (py + 0.5f) * invH
+                val cdy = centerY - ccy
+                val cdySq = cdy * cdy
+                for (px in px0..px1) {
+                    val centerX = vbX + (px + 0.5f) * invW
+                    val cdx = centerX - ccx
+                    val centerDist = sqrt(cdx * cdx + cdySq) - cr
+
+                    var fillHits = 0
+                    var needFillSsaa = false
+                    if (hasFill) {
+                        when {
+                            centerDist < -pixelHalfDiag -> fillHits = 16
+                            centerDist > pixelHalfDiag -> fillHits = 0
+                            else -> needFillSsaa = true
+                        }
+                    }
+                    var strokeHits = 0
+                    var needStrokeSsaa = false
+                    if (hasStroke) {
+                        val absDist = abs(centerDist)
+                        when {
+                            absDist > halfStroke + pixelHalfDiag -> strokeHits = 0
+                            halfStroke > pixelHalfDiag && absDist < halfStroke - pixelHalfDiag -> strokeHits = 16
+                            else -> needStrokeSsaa = true
+                        }
+                    }
+                    if (needFillSsaa || needStrokeSsaa) {
+                        for (sy in 0 until 4) {
+                            val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
+                            val dy = sampleY - ccy
+                            val dySq = dy * dy
+                            for (sx in 0 until 4) {
+                                val sampleX = vbX + (px + (sx + 0.5f) * 0.25f) * invW
+                                val dx = sampleX - ccx
+                                val distSq = dx * dx + dySq
+                                if (needFillSsaa && distSq <= crSq) fillHits++
+                                if (needStrokeSsaa && abs(sqrt(distSq) - cr) <= halfStroke) strokeHits++
+                            }
+                        }
+                    }
+                    if (fillHits == 0 && strokeHits == 0) continue
+                    val idx = rowOff + px
+                    if (fillHits > 0) {
+                        val cov = fillHits * inv16 * style.fillOpacity
+                        val fc = samplePaint(style.fill, centerX, centerY, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY)
+                        blendOver(outR, outG, outB, outA, idx, fc, cov)
+                    }
+                    if (strokeHits > 0) {
+                        val cov = strokeHits * inv16 * style.strokeOpacity
+                        val sc = samplePaint(style.stroke, centerX, centerY, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY)
+                        blendOver(outR, outG, outB, outA, idx, sc, cov)
+                    }
+                }
+            }
+            return
+        }
+
+        // Ellipse path (exact fallback with fill center short-circuit)
+        val ellipse = shape as SvgShape.Ellipse
+        val eMinR = min(ellipse.rx, ellipse.ry)
         for (py in py0..py1) {
             val rowOff = py * widthPx
+            val centerY = vbY + (py + 0.5f) * invH
             for (px in px0..px1) {
+                val centerX = vbX + (px + 0.5f) * invW
                 var fillHits = 0
+                var needFillSsaa = false
+                if (hasFill) {
+                    val approxSdf = ellipseApproxSdf(ellipse, centerX, centerY)
+                    if (eMinR > pixelHalfDiag && approxSdf < -pixelHalfDiag * 1.5f && isPointInShapeFill(shape, centerX, centerY)) {
+                        fillHits = 16
+                    } else if (approxSdf > pixelHalfDiag * 1.5f) {
+                        fillHits = 0
+                    } else {
+                        needFillSsaa = true
+                    }
+                }
                 var strokeHits = 0
-                for (sy in 0 until 4) {
-                    val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
-                    for (sx in 0 until 4) {
-                        val sampleX = vbX + (px + (sx + 0.5f) * 0.25f) * invW
-                        if (hasFill && isPointInShapeFill(shape, sampleX, sampleY)) {
-                            fillHits++
-                        }
-                        if (hasStroke && isPointInShapeStroke(shape, sampleX, sampleY, halfStroke)) {
-                            strokeHits++
+                val needStrokeSsaa = hasStroke && abs(ellipseApproxSdf(ellipse, centerX, centerY)) <= halfStroke + pixelHalfDiag * 1.5f
+                if (needFillSsaa || needStrokeSsaa) {
+                    for (sy in 0 until 4) {
+                        val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
+                        for (sx in 0 until 4) {
+                            val sampleX = vbX + (px + (sx + 0.5f) * 0.25f) * invW
+                            if (needFillSsaa && isPointInShapeFill(shape, sampleX, sampleY)) {
+                                fillHits++
+                            }
+                            if (needStrokeSsaa && isPointInShapeStroke(shape, sampleX, sampleY, halfStroke)) {
+                                strokeHits++
+                            }
                         }
                     }
                 }
                 if (fillHits == 0 && strokeHits == 0) continue
 
-                val centerX = vbX + (px + 0.5f) * invW
-                val centerY = vbY + (py + 0.5f) * invH
                 val idx = rowOff + px
 
                 if (fillHits > 0) {
@@ -391,6 +612,343 @@ object Win32SvgIconRasterizer {
                 }
             }
         }
+    }
+
+    private fun rasterizePolyPathFast(
+        shape: SvgShape.PolyPath,
+        hasFill: Boolean,
+        hasStroke: Boolean,
+        halfStroke: Float,
+        pad: Float,
+        vbX: Float,
+        vbY: Float,
+        invW: Float,
+        invH: Float,
+        scaleX: Float,
+        scaleY: Float,
+        pixelHalfDiag: Float,
+        bboxMinX: Float,
+        bboxMinY: Float,
+        bboxMaxX: Float,
+        bboxMaxY: Float,
+        px0: Int,
+        py0: Int,
+        px1: Int,
+        py1: Int,
+        widthPx: Int,
+        outR: FloatArray,
+        outG: FloatArray,
+        outB: FloatArray,
+        outA: FloatArray
+    ) {
+        val style = shape.style
+        val inv16 = 1f / 16f
+        val bboxW = px1 - px0 + 1
+        val bboxH = py1 - py0 + 1
+
+        // 1. Scanline span-fill (exact 4x4 SSAA parity/winding)
+        if (hasFill) {
+            var maxEdges = 0
+            for (sp in shape.subpaths) {
+                if (sp.xs.size >= 3) maxEdges += sp.xs.size
+            }
+            if (maxEdges > 0) {
+                val ex1 = FloatArray(maxEdges)
+                val ey1 = FloatArray(maxEdges)
+                val eSlope = FloatArray(maxEdges)
+                val eMinY = FloatArray(maxEdges)
+                val eMaxY = FloatArray(maxEdges)
+                val eDir = IntArray(maxEdges)
+                var edgeCount = 0
+                for (sp in shape.subpaths) {
+                    val xs = sp.xs
+                    val ys = sp.ys
+                    val n = xs.size
+                    if (n < 3) continue
+                    for (i in 0 until n) {
+                        val j = if (i + 1 < n) i + 1 else 0
+                        val y1 = ys[i]
+                        val y2 = ys[j]
+                        if (y1 == y2) continue
+                        val x1 = xs[i]
+                        val x2 = xs[j]
+                        ex1[edgeCount] = x1
+                        ey1[edgeCount] = y1
+                        eSlope[edgeCount] = (x2 - x1) / (y2 - y1)
+                        if (y1 < y2) {
+                            eMinY[edgeCount] = y1
+                            eMaxY[edgeCount] = y2
+                            eDir[edgeCount] = 1
+                        } else {
+                            eMinY[edgeCount] = y2
+                            eMaxY[edgeCount] = y1
+                            eDir[edgeCount] = -1
+                        }
+                        edgeCount++
+                    }
+                }
+                if (edgeCount > 0) {
+                    val fillHitRow = IntArray(bboxW)
+                    val xInts = FloatArray(edgeCount)
+                    val xDirs = IntArray(edgeCount)
+                    val minCol = px0 shl 2
+                    val maxCol = (px1 shl 2) + 3
+                    val evenOdd = style.evenOdd
+                    val subScaleX = scaleX * 4f
+
+                    for (py in py0..py1) {
+                        fillHitRow.fill(0)
+                        for (sy in 0 until 4) {
+                            val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
+                            var crossingCount = 0
+                            for (e in 0 until edgeCount) {
+                                if (eMinY[e] <= sampleY && sampleY < eMaxY[e]) {
+                                    xInts[crossingCount] = ex1[e] + (sampleY - ey1[e]) * eSlope[e]
+                                    xDirs[crossingCount] = eDir[e]
+                                    crossingCount++
+                                }
+                            }
+                            if (crossingCount < 2) continue
+                            // Insertion sort by crossing x coordinate
+                            for (i in 1 until crossingCount) {
+                                val kx = xInts[i]
+                                val kd = xDirs[i]
+                                var k = i - 1
+                                while (k >= 0 && xInts[k] > kx) {
+                                    xInts[k + 1] = xInts[k]
+                                    xDirs[k + 1] = xDirs[k]
+                                    k--
+                                }
+                                xInts[k + 1] = kx
+                                xDirs[k + 1] = kd
+                            }
+                            if (evenOdd) {
+                                var k = 0
+                                while (k + 1 < crossingCount) {
+                                    accumulateFillSpan(
+                                        spanL = xInts[k],
+                                        spanR = xInts[k + 1],
+                                        vbX = vbX,
+                                        subScaleX = subScaleX,
+                                        minCol = minCol,
+                                        maxCol = maxCol,
+                                        px0 = px0,
+                                        fillHitRow = fillHitRow
+                                    )
+                                    k += 2
+                                }
+                            } else {
+                                var winding = 0
+                                for (k in 0 until crossingCount - 1) {
+                                    winding += xDirs[k]
+                                    if (winding != 0) {
+                                        accumulateFillSpan(
+                                            spanL = xInts[k],
+                                            spanR = xInts[k + 1],
+                                            vbX = vbX,
+                                            subScaleX = subScaleX,
+                                            minCol = minCol,
+                                            maxCol = maxCol,
+                                            px0 = px0,
+                                            fillHitRow = fillHitRow
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val rowOff = py * widthPx
+                        val centerY = vbY + (py + 0.5f) * invH
+                        for (lx in 0 until bboxW) {
+                            val hits = fillHitRow[lx]
+                            if (hits <= 0) continue
+                            val px = px0 + lx
+                            val centerX = vbX + (px + 0.5f) * invW
+                            val cov = hits * inv16 * style.fillOpacity
+                            val fc = samplePaint(style.fill, centerX, centerY, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY)
+                            blendOver(outR, outG, outB, outA, rowOff + px, fc, cov)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Tight segment-AABB 16-bit masked stroke (zero sqrt)
+        if (hasStroke) {
+            val strokeMask = ShortArray(bboxW * bboxH)
+            val halfStrokeSq = halfStroke * halfStroke
+            val rejectDist = halfStroke + pixelHalfDiag
+            val rejectDistSq = rejectDist * rejectDist
+            val acceptThresh = halfStroke - pixelHalfDiag
+            val acceptDistSq = if (acceptThresh > 0f) acceptThresh * acceptThresh else -1f
+
+            for (sp in shape.subpaths) {
+                val xs = sp.xs
+                val ys = sp.ys
+                val n = xs.size
+                if (n == 0) continue
+                if (n == 1) {
+                    val ax = xs[0]
+                    val ay = ys[0]
+                    val sx0 = floor((ax - pad - vbX) * scaleX).toInt().coerceIn(px0, px1)
+                    val sy0 = floor((ay - pad - vbY) * scaleY).toInt().coerceIn(py0, py1)
+                    val sx1 = ceil((ax + pad - vbX) * scaleX).toInt().coerceIn(px0, px1)
+                    val sy1 = ceil((ay + pad - vbY) * scaleY).toInt().coerceIn(py0, py1)
+                    for (py in sy0..sy1) {
+                        val localRow = (py - py0) * bboxW
+                        val centerY = vbY + (py + 0.5f) * invH
+                        val cdy = centerY - ay
+                        val cdySq = cdy * cdy
+                        for (px in sx0..sx1) {
+                            val localIdx = localRow + (px - px0)
+                            var mask = strokeMask[localIdx].toInt() and 0xFFFF
+                            if (mask == 0xFFFF) continue
+                            val centerX = vbX + (px + 0.5f) * invW
+                            val cdx = centerX - ax
+                            val cDistSq = cdx * cdx + cdySq
+                            if (cDistSq > rejectDistSq) continue
+                            if (acceptDistSq >= 0f && cDistSq <= acceptDistSq) {
+                                strokeMask[localIdx] = (-1).toShort()
+                                continue
+                            }
+                            for (sy in 0 until 4) {
+                                val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
+                                val dy = sampleY - ay
+                                val dySq = dy * dy
+                                val rowBitBase = sy shl 2
+                                for (sx in 0 until 4) {
+                                    val bit = 1 shl (rowBitBase + sx)
+                                    if ((mask and bit) != 0) continue
+                                    val sampleX = vbX + (px + (sx + 0.5f) * 0.25f) * invW
+                                    val dx = sampleX - ax
+                                    if (dx * dx + dySq <= halfStrokeSq) {
+                                        mask = mask or bit
+                                    }
+                                }
+                            }
+                            strokeMask[localIdx] = mask.toShort()
+                        }
+                    }
+                    continue
+                }
+
+                val segCount = if (sp.closed) n else n - 1
+                for (i in 0 until segCount) {
+                    val j = if (i + 1 < n) i + 1 else 0
+                    val ax = xs[i]
+                    val ay = ys[i]
+                    val bx = xs[j]
+                    val by = ys[j]
+                    val segMinX = min(ax, bx) - pad
+                    val segMaxX = max(ax, bx) + pad
+                    val segMinY = min(ay, by) - pad
+                    val segMaxY = max(ay, by) + pad
+                    val sx0 = floor((segMinX - vbX) * scaleX).toInt().coerceIn(px0, px1)
+                    val sy0 = floor((segMinY - vbY) * scaleY).toInt().coerceIn(py0, py1)
+                    val sx1 = ceil((segMaxX - vbX) * scaleX).toInt().coerceIn(px0, px1)
+                    val sy1 = ceil((segMaxY - vbY) * scaleY).toInt().coerceIn(py0, py1)
+                    if (sx1 < sx0 || sy1 < sy0) continue
+
+                    val vx = bx - ax
+                    val vy = by - ay
+                    val lenSq = vx * vx + vy * vy
+                    val invLenSq = if (lenSq > 1e-8f) 1f / lenSq else 0f
+
+                    for (py in sy0..sy1) {
+                        val localRow = (py - py0) * bboxW
+                        val centerY = vbY + (py + 0.5f) * invH
+                        for (px in sx0..sx1) {
+                            val localIdx = localRow + (px - px0)
+                            var mask = strokeMask[localIdx].toInt() and 0xFFFF
+                            if (mask == 0xFFFF) continue
+                            val centerX = vbX + (px + 0.5f) * invW
+                            val cDistSq = pointToSegmentDistSq(centerX, centerY, ax, ay, vx, vy, invLenSq)
+                            if (cDistSq > rejectDistSq) continue
+                            if (acceptDistSq >= 0f && cDistSq <= acceptDistSq) {
+                                strokeMask[localIdx] = (-1).toShort()
+                                continue
+                            }
+                            for (sy in 0 until 4) {
+                                val sampleY = vbY + (py + (sy + 0.5f) * 0.25f) * invH
+                                val rowBitBase = sy shl 2
+                                for (sx in 0 until 4) {
+                                    val bit = 1 shl (rowBitBase + sx)
+                                    if ((mask and bit) != 0) continue
+                                    val sampleX = vbX + (px + (sx + 0.5f) * 0.25f) * invW
+                                    if (pointToSegmentDistSq(sampleX, sampleY, ax, ay, vx, vy, invLenSq) <= halfStrokeSq) {
+                                        mask = mask or bit
+                                    }
+                                }
+                            }
+                            strokeMask[localIdx] = mask.toShort()
+                        }
+                    }
+                }
+            }
+
+            for (ly in 0 until bboxH) {
+                val py = py0 + ly
+                val localRow = ly * bboxW
+                val rowOff = py * widthPx
+                val centerY = vbY + (py + 0.5f) * invH
+                for (lx in 0 until bboxW) {
+                    val m = strokeMask[localRow + lx].toInt() and 0xFFFF
+                    if (m == 0) continue
+                    val strokeHits = m.countOneBits()
+                    val px = px0 + lx
+                    val centerX = vbX + (px + 0.5f) * invW
+                    val cov = strokeHits * inv16 * style.strokeOpacity
+                    val sc = samplePaint(style.stroke, centerX, centerY, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY)
+                    blendOver(outR, outG, outB, outA, rowOff + px, sc, cov)
+                }
+            }
+        }
+    }
+
+    private fun accumulateFillSpan(
+        spanL: Float,
+        spanR: Float,
+        vbX: Float,
+        subScaleX: Float,
+        minCol: Int,
+        maxCol: Int,
+        px0: Int,
+        fillHitRow: IntArray
+    ) {
+        val cStart = ceil((spanL - vbX) * subScaleX - 0.5f).toInt().coerceAtLeast(minCol)
+        val cEnd = (ceil((spanR - vbX) * subScaleX - 0.5f).toInt() - 1).coerceAtMost(maxCol)
+        if (cStart > cEnd) return
+        val firstPx = cStart shr 2
+        val lastPx = cEnd shr 2
+        if (firstPx == lastPx) {
+            fillHitRow[firstPx - px0] += (cEnd - cStart + 1)
+        } else {
+            fillHitRow[firstPx - px0] += ((firstPx shl 2) + 4 - cStart)
+            for (px in (firstPx + 1) until lastPx) {
+                fillHitRow[px - px0] += 4
+            }
+            fillHitRow[lastPx - px0] += (cEnd - (lastPx shl 2) + 1)
+        }
+    }
+
+    private inline fun pointToSegmentDistSq(
+        px: Float,
+        py: Float,
+        ax: Float,
+        ay: Float,
+        vx: Float,
+        vy: Float,
+        invLenSq: Float
+    ): Float {
+        val pax = px - ax
+        val pay = py - ay
+        if (invLenSq == 0f) {
+            return pax * pax + pay * pay
+        }
+        val t = ((pax * vx + pay * vy) * invLenSq).coerceIn(0f, 1f)
+        val dx = pax - t * vx
+        val dy = pay - t * vy
+        return dx * dx + dy * dy
     }
 
     private fun blendOver(

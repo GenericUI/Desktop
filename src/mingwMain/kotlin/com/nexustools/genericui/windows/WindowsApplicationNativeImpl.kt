@@ -48,7 +48,7 @@ class WindowsApplicationNativeImpl :
     override fun runEventLoop(onStarted: () -> Unit) {
         nativeApplication.attributes["messageLoopRunning"] = true
         super.runEventLoop(onStarted)
-        if (interactiveWin32GuiEnabled) {
+        if (interactiveWin32GuiEnabled && !Win32NativeWindowHost.visualTestMode) {
             Win32NativeWindowHost.runMessageLoop()
         }
     }
@@ -77,7 +77,7 @@ class WindowsApplicationNativeImpl :
         }
 
         fun queryRegistryAppsUseLightTheme(): Boolean =
-            !Win32DwmUxThemeBridge.isSystemDarkTheme()
+            !Win32NativeWindowHost.isCachedWindowsRegistryDarkTheme()
 
         fun installWindowsThemeDetector() {
             if (SystemThemeDetector.backendDetector !== windowsBackendDetector) {

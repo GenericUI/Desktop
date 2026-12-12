@@ -16,6 +16,7 @@ import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.style.transition.CssTransitionSpec
+import com.nexustools.genericui.system.input.WindowInputHooks
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
 import com.nexustools.genericui.window.WindowAspectRatioHelper
@@ -34,7 +35,6 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
     supportsMultiWindow = true
 ) {
     private var suppressHostSync = false
-    private val mediaKeyHooks = mutableListOf<(KeyEvent) -> Boolean>()
     internal var customTitleBarWidget: KdeCustomTitleBarWidget? = null
 
     var kdeCustomTitleBarActive: Boolean = false
@@ -370,24 +370,9 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
         }
     }
 
-    fun addMediaKeyHook(hook: (KeyEvent) -> Boolean) {
-        if (hook !in mediaKeyHooks) {
-            mediaKeyHooks.add(hook)
-        }
-    }
-
-    fun removeMediaKeyHook(hook: (KeyEvent) -> Boolean) {
-        mediaKeyHooks.remove(hook)
-    }
-
     internal fun dispatchWindowKeyDown(event: KeyEvent): Boolean {
-        if (nativeWidget.enabled && !event.isRepeat) {
-            for (hook in mediaKeyHooks.toList()) {
-                if (hook(event)) return true
-            }
-            for (hook in globalMediaKeyHooks.toList()) {
-                if (hook(this, event)) return true
-            }
+        if (nativeWidget.enabled && !event.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(event)) {
+            return true
         }
         super.dispatchKeyDown(event)
         return false
@@ -401,7 +386,6 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
         val wasDisposed = isDisposed
         super.closeWindow()
         if (isDisposed) {
-            mediaKeyHooks.clear()
             activeWindows.remove(this)
             if (!wasDisposed && KdeApplicationNativeImpl.interactiveKdeGuiEnabled) {
                 KdeNativeWindowHost.onWindowClosed(this)
@@ -418,7 +402,6 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
 
     override fun dispose() {
         val alreadyDisposed = isDisposed
-        mediaKeyHooks.clear()
         markSubtreeDestroyed(nativeWidget)
         super.dispose()
         activeWindows.remove(this)
@@ -577,16 +560,5 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
 
     companion object {
         internal val activeWindows = mutableListOf<KdeWindowNativeImpl>()
-        private val globalMediaKeyHooks = mutableListOf<(KdeWindowNativeImpl, KeyEvent) -> Boolean>()
-
-        fun addGlobalMediaKeyHook(hook: (KdeWindowNativeImpl, KeyEvent) -> Boolean) {
-            if (hook !in globalMediaKeyHooks) {
-                globalMediaKeyHooks.add(hook)
-            }
-        }
-
-        fun removeGlobalMediaKeyHook(hook: (KdeWindowNativeImpl, KeyEvent) -> Boolean) {
-            globalMediaKeyHooks.remove(hook)
-        }
     }
 }

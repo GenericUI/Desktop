@@ -49,14 +49,20 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
-import com.nexustools.genericui.res.DrawableResource
+import com.nexustools.genericui.net.GenericUiHttpClient
+import com.nexustools.genericui.net.RemoteImageRequiresAsyncLoadException
 import com.nexustools.genericui.res.Resources
+import kotlinx.coroutines.Job
 import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.resources.ResourceType
+import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.theme.SystemThemeDetector
+import com.nexustools.genericui.system.input.WindowInputHooks
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.WindowAspectRatioHelper
+import com.nexustools.genericui.window.WindowChromeRole
 import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.IntVar
@@ -105,6 +111,7 @@ import platform.windows.ClientToScreen
 import platform.windows.GA_ROOT
 import platform.windows.GetAncestor
 import platform.windows.GetClientRect
+import platform.windows.GetClipBox
 import platform.windows.GetCurrentThreadId
 import platform.windows.GetCursorPos
 import platform.windows.GetMessageW
@@ -173,6 +180,7 @@ import platform.windows.MONITORINFO
 import platform.windows.MONITOR_DEFAULTTOPRIMARY
 import platform.windows.MSG
 import platform.windows.MonitorFromWindow
+import platform.windows.NULLREGION
 import platform.windows.PAINTSTRUCT
 import platform.windows.PM_REMOVE
 import platform.windows.POINT
@@ -206,6 +214,7 @@ import platform.windows.SPI_GETWORKAREA
 import platform.windows.SWP_FRAMECHANGED
 import platform.windows.SWP_NOACTIVATE
 import platform.windows.SWP_NOMOVE
+import platform.windows.SWP_NOREDRAW
 import platform.windows.SWP_NOSIZE
 import platform.windows.SWP_NOZORDER
 import platform.windows.SW_HIDE
@@ -324,15 +333,12 @@ object Win32NativeWindowHost {
 
     const val WM_APP_TRAY_ICON: UInt = 0x8101u
     const val WM_APP_UI_DISPATCH: UInt = 0x8102u
-    const val WM_APP_NOTIFY_BALLOON: UInt = 0x8103u
     const val WM_APP_VBLANK: UInt = 0x8104u
     const val WM_APP_LAYOUT_SYNC: UInt = 0x8105u
 
     internal val WM_TASKBARCREATED: UInt by lazy { RegisterWindowMessageW("TaskbarCreated") }
 
     private const val PW_RENDERFULLCONTENT_FLAG: UInt = 2u
-    private const val HUD_AUTOHIDE_TIMER_ID: ULong = 0x7A01uL
-    private const val HUD_AUTOHIDE_DELAY_MS: UInt = 2500u
     private const val WM_ENTERSIZEMOVE_MSG: Int = 0x0231
     private const val WM_EXITSIZEMOVE_MSG: Int = 0x0232
 
@@ -349,8 +355,8 @@ object Win32NativeWindowHost {
     private val popoverHwnds: MutableMap<DesktopPopoverNativeImpl<*>, HWND> = mutableMapOf()
 
     var activeFullscreenElementWidget: DesktopNativeWidget? = null
-    var lastRenderedVideoSwapCount: Long = -1L
-    var lastRenderedVideoStageRect: IntArray = intArrayOf(0, 0, 0, 0)
+    var lastRenderedSurfaceSwapCount: Long = -1L
+    var lastRenderedSurfaceStageRect: IntArray = intArrayOf(0, 0, 0, 0)
     var monitorRefreshRateHz: Int = 60
 
     var appIconBig: HICON? = null
@@ -394,8 +400,10 @@ object Win32NativeWindowHost {
     private val fallbackWicCodec: WindowsWicImageCodecNativeImpl by lazy { WindowsWicImageCodecNativeImpl() }
     private var messageLoopThreadId: UInt = 0u
     private val layoutSyncPosted = kotlin.concurrent.AtomicInt(0)
+    private val overlayLayoutSyncPosted = kotlin.concurrent.AtomicInt(0)
     private var lastSyncedNonOverlayVer: Long = 0L
     private var isSyncingTreeLayout: Boolean = false
+    private var hostLayoutSyncEpoch: Long = 0L
     private var lastSystemDarkTheme: Boolean? = null
     private var hostClassRegistered: Boolean = false
     private var overlayInvalidationListenerInstalled: Boolean = false
@@ -404,9 +412,10 @@ object Win32NativeWindowHost {
     private var qpcFrequencyHz: Long = 0L
     private val hostFallbackWatcherId = kotlin.concurrent.AtomicInt(-1)
     private val surfaceFrameWakePosted = kotlin.concurrent.AtomicInt(0)
+    private var inVBlankStep: Boolean = false
 
     private var metricsTotalPaints: Int = 0
-    private var metricsVideoStageOnlyPaints: Int = 0
+    private var metricsSurfaceStageOnlyPaints: Int = 0
     private var metricsFullWindowPaints: Int = 0
     private var metricsLastPaintUs: Long = 0L
     private val metricsSamplesUs = ArrayList<Long>()
@@ -434,6 +443,15 @@ object Win32NativeWindowHost {
 
     fun getDialogForHwnd(hwnd: HWND?): DesktopDialogWindowNativeImpl<*>? =
         if (hwnd == null) null else dialogHwnds.entries.firstOrNull { it.value == hwnd }?.key
+
+    internal fun resolveWindowBackdropColor(hwnd: HWND?, isDark: Boolean): RgbaColor {
+        val customBg = resolveWindowForHwnd(hwnd)?.getEffectiveBackgroundColor()
+            ?: getDialogForHwnd(hwnd)?.getEffectiveBackgroundColor()
+        if (customBg != null && customBg.a > 0) {
+            return customBg
+        }
+        return if (isDark) RgbaColor(24, 24, 28) else RgbaColor(245, 246, 248)
+    }
 
     fun isPanelToolWindow(hwnd: HWND?): Boolean =
         hwnd != null && panelHwnds.values.any { it == hwnd }
@@ -484,14 +502,18 @@ object Win32NativeWindowHost {
         lastSystemDarkTheme = null
     }
 
-    fun isWindowsSystemDarkTheme(): Boolean {
-        SystemThemeDetector.overrideDetectedTheme?.let { override ->
-            if (!override.isAuto) return override == ThemeMode.DARK
-        }
+    internal fun isCachedWindowsRegistryDarkTheme(): Boolean {
         lastSystemDarkTheme?.let { return it }
         val resolved = Win32DwmUxThemeBridge.isSystemDarkTheme()
         lastSystemDarkTheme = resolved
         return resolved
+    }
+
+    fun isWindowsSystemDarkTheme(): Boolean {
+        SystemThemeDetector.overrideDetectedTheme?.let { override ->
+            if (!override.isAuto) return override == ThemeMode.DARK
+        }
+        return isCachedWindowsRegistryDarkTheme()
     }
 
     fun isEffectivelyDarkTheme(): Boolean = when (forcedThemeMode) {
@@ -554,8 +576,14 @@ object Win32NativeWindowHost {
         ensureVBlankWidgetsListenerInstalled()
         if (overlayInvalidationListenerInstalled) return
         overlayInvalidationListenerInstalled = true
+        DesktopNativeWidget.onFlushPendingOverlayLayout = {
+            Win32LayeredStageHostHwnd.flushPendingRelayouts()
+        }
         DesktopNativeWidget.onNativeTreeInvalidated = {
             requestCoalescedNonOverlayLayoutSync()
+        }
+        DesktopNativeWidget.onInteractiveSurfaceResetGlobal = { widget ->
+            Win32InteractiveSurfaceHwnd.onSurfaceSourceReset(widget)
         }
         DesktopNativeWidget.overlayInvalidationListener = { widget ->
             val handle = widget as? Win32HwndHandle
@@ -563,14 +591,30 @@ object Win32NativeWindowHost {
             if (handle != null && owner != null && handle.interactiveSurfaceSpec != null) {
                 Win32InteractiveSurfaceHwnd.ensureSurfaceChildHwnd(handle, owner)
             }
-            activeHwnd?.let { top ->
-                if (IsWindow(top) != 0) layoutAndSyncWindowChildren(top)
+            val hwnd = handle?.hwnd
+            if (hwnd != null && IsWindow(hwnd) != 0) {
+                InvalidateRect(hwnd, null, 0)
             }
-            for (sec in secondaryWindowHwnds.values) {
-                if (IsWindow(sec) != 0) layoutAndSyncWindowChildren(sec)
+        }
+        DesktopNativeWidget.overlayLayoutInvalidationListener = { widget ->
+            val handle = widget as? Win32HwndHandle
+            val owner = handle?.ownerImpl
+            if (handle != null && owner != null && handle.interactiveSurfaceSpec != null) {
+                Win32InteractiveSurfaceHwnd.ensureSurfaceChildHwnd(handle, owner)
             }
-            syncActiveDialogWindows()
-            Win32LayeredStageHostHwnd.refreshAllStageBackdropsSynchronously()
+            val scheduledStage = handle != null && Win32LayeredStageHostHwnd.scheduleCoalescedRelayout(handle)
+            if (scheduledStage) {
+                requestCoalescedOverlayLayoutSync()
+            } else {
+                activeHwnd?.let { top ->
+                    if (IsWindow(top) != 0) layoutAndSyncWindowChildren(top)
+                }
+                for (sec in secondaryWindowHwnds.values) {
+                    if (IsWindow(sec) != 0) layoutAndSyncWindowChildren(sec)
+                }
+                syncActiveDialogWindows()
+                Win32LayeredStageHostHwnd.refreshAllStageBackdropsSynchronously(forceInvalidate = false)
+            }
             val hwnd = handle?.hwnd
             if (hwnd != null && IsWindow(hwnd) != 0) {
                 InvalidateRect(hwnd, null, 0)
@@ -662,18 +706,18 @@ object Win32NativeWindowHost {
         recordPaintMetrics(elapsedUs, stageOnly)
     }
 
-    internal fun recordPaintMetrics(durationUs: Long, isVideoStageOnly: Boolean) {
+    internal fun recordPaintMetrics(durationUs: Long, isSurfaceStageOnly: Boolean) {
         val safeUs = durationUs.coerceAtLeast(0L)
         metricsTotalPaints++
-        if (isVideoStageOnly) {
-            metricsVideoStageOnlyPaints++
+        if (isSurfaceStageOnly) {
+            metricsSurfaceStageOnlyPaints++
         } else {
             metricsFullWindowPaints++
         }
         metricsLastPaintUs = safeUs
         metricsSamplesUs.add(safeUs)
         if (safeUs > 8000L) {
-            metricsLastSlowBreakdown = if (isVideoStageOnly) "stage=${safeUs}us" else "window=${safeUs}us"
+            metricsLastSlowBreakdown = if (isSurfaceStageOnly) "stage=${safeUs}us" else "window=${safeUs}us"
         }
     }
 
@@ -699,30 +743,49 @@ object Win32NativeWindowHost {
         }
     }
 
+    private fun postLayoutSyncMessageIfNeeded(flag: kotlin.concurrent.AtomicInt) {
+        if (!flag.compareAndSet(0, 1)) return
+        val target = resolveTimerHostHwnd()
+        if (target != null && IsWindow(target) != 0) {
+            if (PostMessageW(target, WM_APP_LAYOUT_SYNC, 0uL, 0L) == 0) {
+                flag.value = 0
+            }
+        } else if (messageLoopThreadId != 0u) {
+            if (PostThreadMessageW(messageLoopThreadId, WM_APP_LAYOUT_SYNC, 0uL, 0L) == 0) {
+                flag.value = 0
+            }
+        } else {
+            flag.value = 0
+        }
+    }
+
+    internal fun requestCoalescedOverlayLayoutSync() {
+        if (!DesktopNativeWidget.hasPendingOverlayLayout) return
+        if (!GenericUiThreading.isOnUiThread()) {
+            GenericUiThreading.runOnUi { requestCoalescedOverlayLayoutSync() }
+            return
+        }
+        postLayoutSyncMessageIfNeeded(overlayLayoutSyncPosted)
+    }
+
     internal fun requestCoalescedNonOverlayLayoutSync() {
         if (isSyncingTreeLayout || DesktopNativeWidget.activeViewportScrollScopeCount.value > 0) return
         if (!GenericUiThreading.isOnUiThread()) {
             GenericUiThreading.runOnUi { requestCoalescedNonOverlayLayoutSync() }
             return
         }
-        if (!layoutSyncPosted.compareAndSet(0, 1)) return
-        val target = resolveTimerHostHwnd()
-        if (target != null && IsWindow(target) != 0) {
-            if (PostMessageW(target, WM_APP_LAYOUT_SYNC, 0uL, 0L) == 0) {
-                layoutSyncPosted.value = 0
-            }
-        } else if (messageLoopThreadId != 0u) {
-            if (PostThreadMessageW(messageLoopThreadId, WM_APP_LAYOUT_SYNC, 0uL, 0L) == 0) {
-                layoutSyncPosted.value = 0
-            }
-        }
+        postLayoutSyncMessageIfNeeded(layoutSyncPosted)
     }
 
     internal fun flushPendingNonOverlayLayoutSyncIfNeeded() {
+        overlayLayoutSyncPosted.compareAndSet(1, 0)
+        if (DesktopNativeWidget.hasPendingOverlayLayout) {
+            Win32LayeredStageHostHwnd.flushPendingRelayouts()
+        }
         if (isSyncingTreeLayout || DesktopNativeWidget.activeViewportScrollScopeCount.value > 0) return
+        layoutSyncPosted.compareAndSet(1, 0)
         val currentVer = DesktopNativeWidget.globalNonOverlayMutationVersion
-        val posted = layoutSyncPosted.compareAndSet(1, 0)
-        if (!posted && currentVer == lastSyncedNonOverlayVer) return
+        if (currentVer == lastSyncedNonOverlayVer) return
         performCoalescedNonOverlayLayoutSync()
     }
 
@@ -740,7 +803,7 @@ object Win32NativeWindowHost {
             }
             syncActiveDialogWindows()
             syncMultiWindowDocks()
-            Win32LayeredStageHostHwnd.refreshAllStageBackdropsSynchronously()
+            Win32LayeredStageHostHwnd.refreshAllStageBackdropsSynchronously(forceInvalidate = false)
         } finally {
             isSyncingTreeLayout = false
         }
@@ -752,30 +815,30 @@ object Win32NativeWindowHost {
         return savedFullscreenElementOriginByHwnd.values.any { it.fsHandle === handle }
     }
 
-    internal fun updateVideoStageRect(x: Int, y: Int, width: Int, height: Int) {
-        lastRenderedVideoStageRect[0] = x
-        lastRenderedVideoStageRect[1] = y
-        lastRenderedVideoStageRect[2] = x + width.coerceAtLeast(0)
-        lastRenderedVideoStageRect[3] = y + height.coerceAtLeast(0)
+    internal fun updateSurfaceStageRect(x: Int, y: Int, width: Int, height: Int) {
+        lastRenderedSurfaceStageRect[0] = x
+        lastRenderedSurfaceStageRect[1] = y
+        lastRenderedSurfaceStageRect[2] = x + width.coerceAtLeast(0)
+        lastRenderedSurfaceStageRect[3] = y + height.coerceAtLeast(0)
     }
 
-    internal fun recordVideoStageSwap(
+    internal fun recordSurfaceStageSwap(
         swapCount: Long,
         left: Int,
         top: Int,
         right: Int,
         bottom: Int
     ) {
-        lastRenderedVideoSwapCount = swapCount
-        lastRenderedVideoStageRect[0] = left
-        lastRenderedVideoStageRect[1] = top
-        lastRenderedVideoStageRect[2] = right
-        lastRenderedVideoStageRect[3] = bottom
+        lastRenderedSurfaceSwapCount = swapCount
+        lastRenderedSurfaceStageRect[0] = left
+        lastRenderedSurfaceStageRect[1] = top
+        lastRenderedSurfaceStageRect[2] = right
+        lastRenderedSurfaceStageRect[3] = bottom
     }
 
     fun resetFrameMetrics() {
         metricsTotalPaints = 0
-        metricsVideoStageOnlyPaints = 0
+        metricsSurfaceStageOnlyPaints = 0
         metricsFullWindowPaints = 0
         metricsLastPaintUs = 0L
         metricsSamplesUs.clear()
@@ -786,7 +849,7 @@ object Win32NativeWindowHost {
         if (metricsSamplesUs.isEmpty()) {
             return Win32FrameMetricsSnapshot(
                 totalPaints = metricsTotalPaints,
-                videoStageOnlyPaints = metricsVideoStageOnlyPaints,
+                surfaceStageOnlyPaints = metricsSurfaceStageOnlyPaints,
                 fullWindowPaints = metricsFullWindowPaints,
                 lastPaintUs = metricsLastPaintUs,
                 p50PaintUs = 0L,
@@ -803,7 +866,7 @@ object Win32NativeWindowHost {
         val avgUs = sorted.sum() / sorted.size
         return Win32FrameMetricsSnapshot(
             totalPaints = metricsTotalPaints,
-            videoStageOnlyPaints = metricsVideoStageOnlyPaints,
+            surfaceStageOnlyPaints = metricsSurfaceStageOnlyPaints,
             fullWindowPaints = metricsFullWindowPaints,
             lastPaintUs = metricsLastPaintUs,
             p50PaintUs = p50,
@@ -818,13 +881,19 @@ object Win32NativeWindowHost {
      * Advances animations and live active video/interactive stage surfaces on one VBlank step.
      */
     fun stepLiveVBlankFrame(nowMsOverride: Double? = null): Boolean {
-        val nowMs = nowMsOverride ?: (nowMicros().toDouble() / 1000.0)
-        val stageStepped = Win32InteractiveSurfaceHwnd.stepVBlankSurfaces(nowMs)
-        val mainHwnd = activeHwnd
-        if (stageStepped && mainHwnd != null && IsWindow(mainHwnd) != 0) {
-            pumpVisualWindowEvents(0L)
+        if (inVBlankStep) return false
+        inVBlankStep = true
+        return try {
+            val nowMs = nowMsOverride ?: (nowMicros().toDouble() / 1000.0)
+            val stepped = dispatchActiveVBlankWidgets(nowMs)
+            val mainHwnd = activeHwnd
+            if (stepped && mainHwnd != null && IsWindow(mainHwnd) != 0) {
+                pumpVisualWindowEvents(0L, dispatchVBlank = false)
+            }
+            stepped
+        } finally {
+            inVBlankStep = false
         }
-        return stageStepped
     }
 
     fun createAndShowWin32Window(windowImpl: WindowsWindowNativeImpl, startHidden: Boolean = false): HWND? {
@@ -994,6 +1063,7 @@ object Win32NativeWindowHost {
     fun closeAllVisualWindows() {
         surfaceFrameWakePosted.value = 0
         layoutSyncPosted.value = 0
+        overlayLayoutSyncPosted.value = 0
         isSyncingTreeLayout = false
         lastSyncedNonOverlayVer = DesktopNativeWidget.globalNonOverlayMutationVersion
         val prevWatcher = hostFallbackWatcherId.value
@@ -1041,9 +1111,13 @@ object Win32NativeWindowHost {
         }
         ownedWindowIconsByHwnd.clear()
         activeFullscreenElementWidget = null
-        lastRenderedVideoSwapCount = -1L
-        lastRenderedVideoStageRect = intArrayOf(0, 0, 0, 0)
+        lastRenderedSurfaceSwapCount = -1L
+        lastRenderedSurfaceStageRect = intArrayOf(0, 0, 0, 0)
+        Win32ControlMessageRouter.destroyParkingHwndAndClearDetachedState()
         Win32ScrollViewCompositor.releaseBackbuffer()
+        Win32LayeredStageHostHwnd.clearAllStageHosts()
+        Win32RetainedControlPaintCache.invalidateAll()
+        Win32StyledWidgetHelper.invalidateAncestorBackgroundCache()
         savedFullscreenStateByHwnd.clear()
         savedFullscreenElementOriginByHwnd.clear()
         menuCmdHandlersByHwnd.clear()
@@ -1095,9 +1169,38 @@ object Win32NativeWindowHost {
     fun updateWindowIcon(windowImpl: WindowsWindowNativeImpl, iconPath: String?) {
         val hwnd = resolveHwndForWindow(windowImpl) ?: return
         if (IsWindow(hwnd) == 0) return
+        val hwndKey = hwnd.toLong()
+        windowIconLoadJobsByHwnd.remove(hwndKey)?.cancel()
         val effectiveIconPath = iconPath?.takeIf { it.isNotBlank() }
             ?: windowImpl.getTitleBarInstructions()?.iconPath?.takeIf { it.isNotBlank() }
         applyWindowIcons(hwnd, effectiveIconPath)
+        refreshWindowIconChrome(windowImpl, hwnd)
+        val trimmed = effectiveIconPath?.trim()
+        if (!trimmed.isNullOrEmpty() &&
+            (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) &&
+            GenericUiHttpClient.peekFreshBytes(trimmed) == null
+        ) {
+            ImageLoader.launchLoad(
+                source = ImageSource.fromUrl(trimmed),
+                options = ImageDecodeOptions(targetWidth = 64, targetHeight = 64, antialiasing = true),
+                onLoaded = {
+                    GenericUiThreading.runOnUi {
+                        if (IsWindow(hwnd) != 0) {
+                            applyWindowIcons(hwnd, trimmed)
+                            refreshWindowIconChrome(windowImpl, hwnd)
+                        }
+                    }
+                },
+                onError = {}
+            )?.let { job ->
+                windowIconLoadJobsByHwnd[hwndKey] = job
+            }
+        }
+    }
+
+    private val windowIconLoadJobsByHwnd = HashMap<Long, Job>()
+
+    private fun refreshWindowIconChrome(windowImpl: WindowsWindowNativeImpl, hwnd: HWND) {
         if (hasCustomTitleBarForWindow(windowImpl, hwnd)) {
             InvalidateRect(hwnd, null, 0)
         } else {
@@ -1181,6 +1284,15 @@ object Win32NativeWindowHost {
     fun setWindowClientSize(windowImpl: WindowsWindowNativeImpl, size: Size) {
         val hwnd = resolveHwndForWindow(windowImpl) ?: return
         if (IsWindow(hwnd) == 0) return
+        val targetW = size.width.coerceAtLeast(1)
+        val targetH = size.height.coerceAtLeast(1)
+        val sameClientSize = memScoped {
+            val cr = alloc<RECT>()
+            GetClientRect(hwnd, cr.ptr) != 0 &&
+                (cr.right - cr.left) == targetW &&
+                (cr.bottom - cr.top) == targetH
+        }
+        if (sameClientSize) return
         val style = GetWindowLongPtrW(hwnd, GWL_STYLE).toUInt()
         val ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).toUInt()
         val hasMenu = windowImpl.attachedMenuBarWidget() != null && !hasCustomTitleBarForWindow(windowImpl, hwnd)
@@ -1188,13 +1300,25 @@ object Win32NativeWindowHost {
             val r = alloc<RECT>()
             r.left = 0
             r.top = 0
-            r.right = size.width.coerceAtLeast(1)
-            r.bottom = size.height.coerceAtLeast(1)
+            r.right = targetW
+            r.bottom = targetH
             AdjustWindowRectEx(r.ptr, style, if (hasMenu) 1 else 0, ex)
             (r.right - r.left) to (r.bottom - r.top)
         }
-        SetWindowPos(hwnd, null, 0, 0, winSize.first, winSize.second, (SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE).toUInt())
-        layoutAndSyncWindowChildren(hwnd)
+        val epochBefore = hostLayoutSyncEpoch
+        SetWindowPos(
+            hwnd,
+            null,
+            0,
+            0,
+            winSize.first,
+            winSize.second,
+            (SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOREDRAW).toUInt()
+        )
+        if (hostLayoutSyncEpoch == epochBefore) {
+            layoutAndSyncWindowChildren(hwnd)
+        }
+        InvalidateRect(hwnd, null, 0)
     }
 
     fun setWindowPosition(windowImpl: WindowsWindowNativeImpl, x: Int, y: Int) {
@@ -1516,9 +1640,9 @@ object Win32NativeWindowHost {
         if (root is Win32HwndHandle && (!root.effectiveVisible || root.effectiveOpacity <= 0.001f)) {
             return null
         }
-        val role = root.attributes["data-overlay-role"]?.toString()?.trim()?.lowercase()
+        val role = root.attributes["data-window-chrome-role"]?.toString()?.trim()?.lowercase()
         val active = root.attributes["data-titlebar-active"]?.toString()?.trim()?.lowercase()
-        if (role == "window-title-bar" && active == "true") {
+        if (role == WindowChromeRole.TITLE_BAR.attributeValue && active == "true") {
             return root
         }
         for (child in root.children) {
@@ -1601,9 +1725,15 @@ object Win32NativeWindowHost {
             if (screenX !in rect[0] until rect[2] || screenY !in rect[1] until rect[3]) {
                 return null
             }
-            val controlAttr = node.attributes["data-window-control"]?.toString()?.trim()?.lowercase()
-            if (controlAttr == "close" || controlAttr == "minimize" || controlAttr == "maximize") {
-                return controlAttr to node
+            val chromeRole = node.attributes["data-window-chrome-role"]?.toString()?.trim()?.lowercase()
+            val resolvedControl = when (chromeRole) {
+                WindowChromeRole.CLOSE_BUTTON.attributeValue -> "close"
+                WindowChromeRole.MINIMIZE_BUTTON.attributeValue -> "minimize"
+                WindowChromeRole.MAXIMIZE_BUTTON.attributeValue -> "maximize"
+                else -> node.attributes["data-window-control"]?.toString()?.trim()?.lowercase()
+            }
+            if (resolvedControl == "close" || resolvedControl == "minimize" || resolvedControl == "maximize") {
+                return resolvedControl to node
             }
             if (isInteractiveOverlayAccessory(node, titleBarWidget)) {
                 return "accessory" to node
@@ -1618,7 +1748,14 @@ object Win32NativeWindowHost {
         controlRole: String
     ): DesktopNativeWidget? {
         if (root.disposed) return null
-        val ctrl = root.attributes["data-window-control"]?.toString()?.trim()?.lowercase()
+        val chromeRole = root.attributes["data-window-chrome-role"]?.toString()?.trim()?.lowercase()
+        val mappedRole = when (chromeRole) {
+            WindowChromeRole.CLOSE_BUTTON.attributeValue -> "close"
+            WindowChromeRole.MINIMIZE_BUTTON.attributeValue -> "minimize"
+            WindowChromeRole.MAXIMIZE_BUTTON.attributeValue -> "maximize"
+            else -> null
+        }
+        val ctrl = mappedRole ?: root.attributes["data-window-control"]?.toString()?.trim()?.lowercase()
         if (ctrl == controlRole) return root
         for (child in root.children) {
             findOverlayWindowControl(child, controlRole)?.let { return it }
@@ -1688,7 +1825,9 @@ object Win32NativeWindowHost {
             return false
         }
         val selfDragAttr = widget.attributes["titlebarDragRegion"] == true ||
+            widget.attributes["data-window-drag-region"]?.toString()?.equals("true", ignoreCase = true) == true ||
             widget.attributes["data-window-drag"]?.toString()?.equals("true", ignoreCase = true) == true ||
+            widget.attributes["data-window-chrome-role"]?.toString()?.equals(WindowChromeRole.DRAG_REGION.attributeValue, ignoreCase = true) == true ||
             widget.attributes["appRegion"]?.toString()?.equals("drag", ignoreCase = true) == true
         val selfTokens = widget.cachedAllClassTokens
         val selfTag = (widget.attributes["tagName"] as? String)?.trim()?.lowercase()
@@ -1910,6 +2049,7 @@ object Win32NativeWindowHost {
      */
     fun layoutAndSyncWindowChildren(hwnd: HWND) {
         if (IsWindow(hwnd) == 0) return
+        hostLayoutSyncEpoch++
         val clientRect = memScoped {
             val r = alloc<RECT>()
             GetClientRect(hwnd, r.ptr)
@@ -1968,7 +2108,7 @@ object Win32NativeWindowHost {
             val contentTop = topTitleH.coerceAtLeast(0)
             val contentH = (clientH - contentTop).coerceAtLeast(1)
             layoutContainerChildrenIntoHostHwnd(hwnd, winImpl, 0, contentTop, clientW, contentH)
-            syncInteractiveSurfaceRectsForHost(hwnd, winImpl)
+            Win32InteractiveSurfaceHwnd.syncTrackedSurfaceRectsForHost(hwnd)
         } finally {
             Win32ControlMessageRouter.batchingHostLayoutDepth--
         }
@@ -1981,6 +2121,12 @@ object Win32NativeWindowHost {
 
     fun paintWindow(hwnd: HWND) {
         if (IsWindow(hwnd) == 0) return
+        if (DesktopNativeWidget.hasPendingOverlayLayout) {
+            Win32LayeredStageHostHwnd.flushPendingRelayouts()
+        }
+        if (surfaceFrameWakePosted.compareAndSet(1, 0) || Win32InteractiveSurfaceHwnd.hasAnyTrackedSurfaces()) {
+            Win32InteractiveSurfaceHwnd.invalidateSurfacesWithNewSwap()
+        }
         val startUs = nowMicros()
         memScoped {
             val ps = alloc<PAINTSTRUCT>()
@@ -1990,66 +2136,37 @@ object Win32NativeWindowHost {
                     ps.rcPaint.right > ps.rcPaint.left &&
                     ps.rcPaint.bottom > ps.rcPaint.top
                 ) {
-                    val rc = alloc<RECT>()
-                    GetClientRect(hwnd, rc.ptr)
-                    val w = (rc.right - rc.left).coerceAtLeast(0)
-                    val h = (rc.bottom - rc.top).coerceAtLeast(0)
-                    if (w > 0 && h > 0) {
-                        val isDark = isEffectivelyDarkTheme()
-                        val winImpl = resolveWindowForHwnd(hwnd)
-                        val customBg = winImpl?.getEffectiveBackgroundColor()
-                        val bgRef = when {
-                            customBg != null -> Win32DwmUxThemeBridge.colorRefRgb(customBg.r, customBg.g, customBg.b)
-                            isDark -> Win32DwmUxThemeBridge.colorRefRgb(24, 24, 28)
-                            else -> Win32DwmUxThemeBridge.colorRefRgb(245, 246, 248)
-                        }
-                        val fillLeft = ps.rcPaint.left.coerceIn(0, w)
-                        val fillTop = ps.rcPaint.top.coerceIn(0, h)
-                        val fillRight = ps.rcPaint.right.coerceIn(fillLeft, w)
-                        val fillBottom = ps.rcPaint.bottom.coerceIn(fillTop, h)
-                        if (fillRight > fillLeft && fillBottom > fillTop) {
-                            val fillRect = alloc<RECT>()
-                            fillRect.left = fillLeft
-                            fillRect.top = fillTop
-                            fillRect.right = fillRight
-                            fillRect.bottom = fillBottom
-                            val brush = obtainHostSolidBrush(bgRef)
-                            if (brush != null) {
-                                FillRect(hdc, fillRect.ptr, brush)
+                    val clipRc = alloc<RECT>()
+                    if (GetClipBox(hdc, clipRc.ptr) != NULLREGION) {
+                        val rc = alloc<RECT>()
+                        GetClientRect(hwnd, rc.ptr)
+                        val w = (rc.right - rc.left).coerceAtLeast(0)
+                        val h = (rc.bottom - rc.top).coerceAtLeast(0)
+                        if (w > 0 && h > 0) {
+                            val isDark = isEffectivelyDarkTheme()
+                            val winImpl = resolveWindowForHwnd(hwnd)
+                            val bgColor = resolveWindowBackdropColor(hwnd, isDark)
+                            val bgRef = Win32DwmUxThemeBridge.colorRefRgb(bgColor.r, bgColor.g, bgColor.b)
+                            val fillLeft = ps.rcPaint.left.coerceIn(0, w)
+                            val fillTop = ps.rcPaint.top.coerceIn(0, h)
+                            val fillRight = ps.rcPaint.right.coerceIn(fillLeft, w)
+                            val fillBottom = ps.rcPaint.bottom.coerceIn(fillTop, h)
+                            if (fillRight > fillLeft && fillBottom > fillTop) {
+                                val fillRect = alloc<RECT>()
+                                fillRect.left = fillLeft
+                                fillRect.top = fillTop
+                                fillRect.right = fillRight
+                                fillRect.bottom = fillBottom
+                                val brush = obtainHostSolidBrush(bgRef)
+                                if (brush != null) {
+                                    FillRect(hdc, fillRect.ptr, brush)
+                                }
                             }
-                        }
 
-                        if (winImpl != null && hasCustomTitleBarForWindow(winImpl, hwnd)) {
-                            val tbH = getMainWindowTitleBarHeight(winImpl)
-                            if (ps.rcPaint.top < tbH) {
-                                val titleBar = winImpl.getTitleBarInstructions()
-                                Win32NativeTitleBarRenderer.renderWindowTitleBar(
-                                    hwnd = hwnd,
-                                    targetHdc = hdc,
-                                    left = 0,
-                                    top = 0,
-                                    right = w,
-                                    titleBarHeight = tbH,
-                                    windowTitle = resolveEffectiveWindowTitle(winImpl),
-                                    titleBar = toChromeOnlyTitleBar(titleBar),
-                                    isToolWindow = winImpl.isToolModalWindow,
-                                    kind = winImpl.titleBarKind,
-                                    appIcon = resolveTitleBarIcon(hwnd),
-                                    fontSmall = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 12, 400),
-                                    fontCaption = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 13, 400),
-                                    hoveredWidget = null,
-                                    pressedWidget = null,
-                                    isRectHoveredFn = { _, _, _, _ -> false },
-                                    registerHitRegionFn = { _, _, _, _, _, _, _ -> },
-                                    openSelectPopupFn = { _, _, _ -> },
-                                    onCloseClicked = { SendMessageW(hwnd, WM_CLOSE.toUInt(), 0uL, 0L) }
-                                )
-                            }
-                        } else if (isPanelToolWindow(hwnd)) {
-                            val panel = panelHwnds.entries.firstOrNull { it.value == hwnd }?.key
-                            if (panel != null) {
-                                val tbH = getPanelWindowTitleBarHeight(panel)
+                            if (winImpl != null && hasCustomTitleBarForWindow(winImpl, hwnd)) {
+                                val tbH = getMainWindowTitleBarHeight(winImpl)
                                 if (ps.rcPaint.top < tbH) {
+                                    val titleBar = winImpl.getTitleBarInstructions()
                                     Win32NativeTitleBarRenderer.renderWindowTitleBar(
                                         hwnd = hwnd,
                                         targetHdc = hdc,
@@ -2057,20 +2174,48 @@ object Win32NativeWindowHost {
                                         top = 0,
                                         right = w,
                                         titleBarHeight = tbH,
-                                        windowTitle = panel.getTitle(),
-                                        titleBar = toChromeOnlyTitleBar(panel.nativeWidget.attributes["titleBar"] as? TitleBar),
-                                        isToolWindow = true,
-                                        kind = Win32TitleBarKind.TOOL_WINDOW,
+                                        windowTitle = resolveEffectiveWindowTitle(winImpl),
+                                        titleBar = toChromeOnlyTitleBar(titleBar),
+                                        isToolWindow = winImpl.isToolModalWindow,
+                                        kind = winImpl.titleBarKind,
                                         appIcon = resolveTitleBarIcon(hwnd),
-                                        fontSmall = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 11, 400),
-                                        fontCaption = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 12, 400),
+                                        fontSmall = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 12, 400),
+                                        fontCaption = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 13, 400),
                                         hoveredWidget = null,
                                         pressedWidget = null,
                                         isRectHoveredFn = { _, _, _, _ -> false },
                                         registerHitRegionFn = { _, _, _, _, _, _, _ -> },
                                         openSelectPopupFn = { _, _, _ -> },
-                                        onCloseClicked = { closeDockPanelWindow(panel) }
+                                        onCloseClicked = { SendMessageW(hwnd, WM_CLOSE.toUInt(), 0uL, 0L) }
                                     )
+                                }
+                            } else if (isPanelToolWindow(hwnd)) {
+                                val panel = panelHwnds.entries.firstOrNull { it.value == hwnd }?.key
+                                if (panel != null) {
+                                    val tbH = getPanelWindowTitleBarHeight(panel)
+                                    if (ps.rcPaint.top < tbH) {
+                                        Win32NativeTitleBarRenderer.renderWindowTitleBar(
+                                            hwnd = hwnd,
+                                            targetHdc = hdc,
+                                            left = 0,
+                                            top = 0,
+                                            right = w,
+                                            titleBarHeight = tbH,
+                                            windowTitle = panel.getTitle(),
+                                            titleBar = toChromeOnlyTitleBar(panel.nativeWidget.attributes["titleBar"] as? TitleBar),
+                                            isToolWindow = true,
+                                            kind = Win32TitleBarKind.TOOL_WINDOW,
+                                            appIcon = resolveTitleBarIcon(hwnd),
+                                            fontSmall = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 11, 400),
+                                            fontCaption = Win32ControlMessageRouter.obtainUiFont("Segoe UI", 12, 400),
+                                            hoveredWidget = null,
+                                            pressedWidget = null,
+                                            isRectHoveredFn = { _, _, _, _ -> false },
+                                            registerHitRegionFn = { _, _, _, _, _, _, _ -> },
+                                            openSelectPopupFn = { _, _, _ -> },
+                                            onCloseClicked = { closeDockPanelWindow(panel) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2080,7 +2225,7 @@ object Win32NativeWindowHost {
                 EndPaint(hwnd, ps.ptr)
             }
         }
-        recordPaintMetrics(nowMicros() - startUs, isVideoStageOnly = false)
+        recordPaintMetrics(nowMicros() - startUs, isSurfaceStageOnly = false)
     }
 
     /**
@@ -2184,20 +2329,26 @@ object Win32NativeWindowHost {
         }
     }
 
-    private fun dispatchActiveVBlankWidgets() {
-        val nowMs = (nowMicros() / 1000L).toDouble()
+    private fun dispatchActiveVBlankWidgets(nowMsOverride: Double? = null): Boolean {
+        val nowMs = nowMsOverride ?: (nowMicros().toDouble() / 1000.0)
+        var widgetStepped = false
         for (w in DesktopNativeWidget.activeVBlankWidgetsSnapshot()) {
             if (!w.disposed) {
-                w.vblankDispatch?.invoke(nowMs)
+                val fn = w.vblankDispatch
+                if (fn != null) {
+                    fn.invoke(nowMs)
+                    widgetStepped = true
+                }
             }
         }
-        Win32InteractiveSurfaceHwnd.stepVBlankSurfaces(nowMs)
+        val stageStepped = Win32InteractiveSurfaceHwnd.stepVBlankSurfaces(nowMs)
+        return widgetStepped || stageStepped
     }
 
     /**
      * Pumps pending Win32 messages for up to [durationMs] milliseconds cleanly during tests and animations.
      */
-    fun pumpVisualWindowEvents(durationMs: Long = 32L) {
+    fun pumpVisualWindowEvents(durationMs: Long = 32L, dispatchVBlank: Boolean = durationMs > 0L) {
         WindowsUiThreadDispatcherNativeImpl.attachCurrentThreadAsUiThreadIfUnset()
         WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
         flushPendingNonOverlayLayoutSyncIfNeeded()
@@ -2227,7 +2378,7 @@ object Win32NativeWindowHost {
                 WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
                 flushPendingNonOverlayLayoutSyncIfNeeded()
                 val nowUs = nowMicros()
-                if (nowUs - lastVBlankUs >= intervalUs) {
+                if (dispatchVBlank && nowUs - lastVBlankUs >= intervalUs) {
                     lastVBlankUs = nowUs
                     dispatchActiveVBlankWidgets()
                 }
@@ -2279,7 +2430,11 @@ object Win32NativeWindowHost {
             winImpl.setFullscreen(!winImpl.isFullscreen())
             return true
         }
-        winImpl?.dispatchKeyDown(KeyEvent(key = "Key$vk", keyCode = vk))
+        val keyEvent = KeyEvent(key = "Key$vk", keyCode = vk)
+        if (WindowInputHooks.dispatchGlobalKeyEvent(keyEvent)) {
+            return true
+        }
+        winImpl?.dispatchKeyDown(keyEvent)
         return false
     }
 
@@ -3191,9 +3346,11 @@ object Win32NativeWindowHost {
             WM_RBUTTONDOWN, WM_RBUTTONUP,
             WM_MBUTTONDOWN, WM_MBUTTONUP,
             WM_MOUSEWHEEL, Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG -> {
+                if (DesktopNativeWidget.hasPendingOverlayLayout) {
+                    Win32LayeredStageHostHwnd.flushPendingRelayouts()
+                }
                 if (msgInt == WM_MOUSEMOVE || msgInt == WM_LBUTTONDOWN) {
-                    Win32LayeredStageHostHwnd.setHudAutoHiddenOnAllStages(false)
-                    SetTimer(hwnd, HUD_AUTOHIDE_TIMER_ID, HUD_AUTOHIDE_DELAY_MS, null)
+                    winImpl?.onPointerActivity?.invoke()
                 }
                 if (msgInt == WM_LBUTTONUP) {
                     Win32NativeTitleBarRenderer.clearPressedNcButton(hwnd)
@@ -3233,11 +3390,6 @@ object Win32NativeWindowHost {
             }
 
             WM_TIMER -> {
-                if (wParam == HUD_AUTOHIDE_TIMER_ID) {
-                    KillTimer(hwnd, HUD_AUTOHIDE_TIMER_ID)
-                    Win32LayeredStageHostHwnd.setHudAutoHiddenOnAllStages(true)
-                    return 0L
-                }
                 if (WindowsSystemTrayNativeImpl.handleRetryTimer(hwnd, wParam.toInt())) {
                     return 0L
                 }
@@ -3249,8 +3401,18 @@ object Win32NativeWindowHost {
 
             WM_APP_VBLANK.toInt() -> {
                 surfaceFrameWakePosted.value = 0
-                WindowsAnimationNativeImpl.activeInstance?.handleWmAppVBlank()
-                dispatchActiveVBlankWidgets()
+                if (inVBlankStep) {
+                    WindowsAnimationNativeImpl.activeInstance?.clearVBlankPostedInFlight()
+                    return 0L
+                }
+                inVBlankStep = true
+                try {
+                    val nowMs = nowMicros().toDouble() / 1000.0
+                    WindowsAnimationNativeImpl.activeInstance?.handleWmAppVBlank(nowMs)
+                    dispatchActiveVBlankWidgets(nowMs)
+                } finally {
+                    inVBlankStep = false
+                }
                 return 0L
             }
 
@@ -3266,11 +3428,6 @@ object Win32NativeWindowHost {
 
             WM_APP_TRAY_ICON.toInt() -> {
                 WindowsSystemTrayNativeImpl.handleTrayCallback(hwnd, lParam.toInt())
-                return 0L
-            }
-
-            WM_APP_NOTIFY_BALLOON.toInt() -> {
-                WindowsNotificationManagerNativeImpl.handleNotificationCallback(lParam.toInt())
                 return 0L
             }
 
@@ -3390,7 +3547,13 @@ object Win32NativeWindowHost {
             }
         }
         container.layoutChildrenInBounds(width.toFloat(), height.toFloat())
-        Win32ControlMessageRouter.layoutChildrenBatch(hostHwnd, children, originX, originY)
+        Win32ControlMessageRouter.layoutChildrenBatch(
+            hostHwnd,
+            children,
+            originX,
+            originY,
+            useNoRedrawWithManualInvalidate = true
+        )
     }
 
     private fun relayoutSubtreeBounds(container: DesktopBaseContainerNativeImpl<*>) {
@@ -3986,43 +4149,32 @@ object Win32NativeWindowHost {
         val leafStem = withoutSchemeStem.substringAfterLast('/')
         val resolver = WindowsResourceResolverImpl()
 
-        fun bytesForResource(resId: ResourceID, drawable: DrawableResource?): ByteArray? {
-            drawable?.svgSource?.takeIf { it.isNotBlank() }?.let { return it.encodeToByteArray() }
+        fun bytesForResource(resId: ResourceID): ByteArray? {
+            ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
             resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-            Resources.activeTable.getRawBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-            if (drawable != null && drawable.svgPathDataList.isNotEmpty()) {
-                val vw = drawable.viewBoxWidth.takeIf { it > 0f } ?: 24f
-                val vh = drawable.viewBoxHeight.takeIf { it > 0f } ?: 24f
-                val syntheticSvg = buildString {
-                    append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $vw $vh\">")
-                    for (d in drawable.svgPathDataList) {
-                        append("<path d=\"").append(d).append("\" fill=\"#FFFFFF\"/>")
-                    }
-                    append("</svg>")
-                }
-                return syntheticSvg.encodeToByteArray()
-            }
             return null
         }
 
         Resources.getDrawable(clean)?.let { drawable ->
-            bytesForResource(drawable.resId, drawable)?.let { return it }
+            bytesForResource(drawable.resId)?.let { return it }
         }
         val matchedId = Resources.activeTable.findResourceId(clean)
             ?: Resources.activeTable.findResourceId(ResourceType.DRAWABLE, clean)
         if (matchedId != null) {
-            bytesForResource(matchedId, Resources.activeTable.getDrawable(matchedId))?.let { return it }
+            bytesForResource(matchedId)?.let { return it }
         }
         val allowBareNameMatch = !withoutScheme.contains('/')
         for (drawable in Resources.activeTable.allDrawables()) {
             val id = drawable.resId
-            val matches = id.toResourceUri().equals(clean, ignoreCase = true) ||
-                id.legacyResourceUri.equals(clean, ignoreCase = true) ||
+            val matches = ("res://${id.canonicalStem}").equals(clean, ignoreCase = true) ||
+                ("res://${id.type.directoryName}/${id.name}").equals(clean, ignoreCase = true) ||
                 id.canonicalRelativePath.equals(withoutScheme, ignoreCase = true) ||
                 id.canonicalStem.equals(withoutSchemeStem, ignoreCase = true) ||
+                id.nativeResourceKey.equals(withoutScheme, ignoreCase = true) ||
+                id.flatName.equals(withoutSchemeStem, ignoreCase = true) ||
                 (allowBareNameMatch && leafStem.isNotEmpty() && id.name.equals(leafStem, ignoreCase = true))
             if (matches) {
-                bytesForResource(id, drawable)?.let { return it }
+                bytesForResource(id)?.let { return it }
             }
         }
 
@@ -4149,12 +4301,16 @@ object Win32NativeWindowHost {
                 )
                 val active = ImageLoader.activeNativeCodec
                 val codec = (active as? WindowsWicImageCodecNativeImpl) ?: fallbackWicCodec
-                val buffer = active?.decode(source, options)
-                    ?: if (active !is WindowsWicImageCodecNativeImpl) {
-                        codec.decode(source, options)
-                    } else {
-                        null
-                    }
+                val buffer = try {
+                    active?.decode(source, options)
+                        ?: if (active !is WindowsWicImageCodecNativeImpl) {
+                            codec.decode(source, options)
+                        } else {
+                            null
+                        }
+                } catch (_: RemoteImageRequiresAsyncLoadException) {
+                    null
+                }
                 if (buffer != null) {
                     val (fitW, fitH) = ImageLoader.resolveTargetDimensions(buffer.width, buffer.height, options)
                     val ready = if (buffer.width != fitW || buffer.height != fitH) {

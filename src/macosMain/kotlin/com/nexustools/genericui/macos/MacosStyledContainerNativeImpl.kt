@@ -5,8 +5,8 @@ package com.nexustools.genericui.macos
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.desktop.widget.DesktopStyledContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.geometry.Rect
@@ -65,7 +65,7 @@ internal class MacosStyledContainerView(
     }
 
     override fun hitTest(point: CValue<CGPoint>): NSView? {
-        if (isHidden() || alphaValue <= 0.004) return null
+        if (isHidden() || (alphaValue <= 0.004 && owner.nativeWidget.attributes["pointerEvents"] != "auto")) return null
         val hit = super.hitTest(point)
         if (hit == null) {
             return if (!isClippingOverflow) {
@@ -281,11 +281,16 @@ class MacosStyledContainerNativeImpl(
             ?: getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
 
     private fun isOverlayRootOrTitleBar(): Boolean {
-        if (nativeWidget.attributes["data-overlay-root"] == "true") return true
-        val role = (nativeWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)
+        if (nativeWidget.attributes["data-stacking-mode"] == "layered" ||
+            nativeWidget.attributes["isLayeredHost"] == "true" ||
+            nativeWidget.attributes["isLayeredHost"] == true
+        ) {
+            return true
+        }
+        val chromeRole = (nativeWidget.attributes["data-window-chrome-role"] as? String)
             ?.trim()
             ?.lowercase()
-        return role == DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR
+        return chromeRole == WindowChromeRole.TITLE_BAR.attributeValue
     }
 
     internal fun resyncChildZOrderOnWindowAttach() {

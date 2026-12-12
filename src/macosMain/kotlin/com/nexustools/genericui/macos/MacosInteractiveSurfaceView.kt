@@ -26,13 +26,8 @@ import kotlinx.cinterop.set
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
-import platform.AppKit.NSColor
 import platform.AppKit.NSEvent
-import platform.AppKit.NSFont
-import platform.AppKit.NSTextAlignmentCenter
-import platform.AppKit.NSTextField
 import platform.AppKit.NSView
-import platform.AppKit.labelWithString
 import platform.CoreFoundation.CFDictionaryCreate
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFNumberCreate
@@ -277,12 +272,8 @@ internal class MacosInteractiveSurfaceView(
     private val ringSlots = Array(3) { RingSlot() }
     private var ringCursor: Int = 0
     private var lastPresentedSwapCount: Long = -1L
-    private var captionField: NSTextField? = null
-    private var lastCaptionText: String? = null
-    private var lastCaptionBoundsW: Double = -1.0
-    private var lastCaptionBoundsH: Double = -1.0
-    private var appliedBlackBackdropLayerPtr: Long = 0L
-    private val videoContentLayer = CALayer()
+    private var appliedBackdropLayerState: Long = 0L
+    private val surfaceContentLayer = CALayer()
     private var lastLayoutHostLayerPtr: Long = 0L
     private var lastLayoutBoundsW: Double = -1.0
     private var lastLayoutBoundsH: Double = -1.0
@@ -320,27 +311,27 @@ internal class MacosInteractiveSurfaceView(
     init {
         setWantsLayer(true)
         layer?.masksToBounds = true
-        videoContentLayer.geometryFlipped = true
-        videoContentLayer.contentsGravity = kCAGravityResizeAspect
-        videoContentLayer.frame = bounds
-        layer?.insertSublayer(videoContentLayer, atIndex = 0u)
+        surfaceContentLayer.geometryFlipped = true
+        surfaceContentLayer.contentsGravity = kCAGravityResizeAspect
+        surfaceContentLayer.frame = bounds
+        layer?.insertSublayer(surfaceContentLayer, atIndex = 0u)
         syncStageBackdropColor()
-        syncVideoContentLayerBounds()
+        syncSurfaceContentLayerBounds()
     }
 
-    internal fun currentVideoContentLayerFrame(): CValue<NSRect> = videoContentLayer.frame
+    internal fun currentSurfaceContentLayerFrame(): CValue<NSRect> = surfaceContentLayer.frame
 
     internal fun currentPresentedIoSurfaceAndFrame(): Pair<IOSurfaceRef, CValue<CGRect>>? {
         val slot = ringSlots.getOrNull(ringCursor) ?: return null
         val surface = slot.ioSurface ?: return null
         if (!slot.hasValidFrame || slot.width <= 0 || slot.height <= 0) return null
-        return surface to videoContentLayer.frame
+        return surface to surfaceContentLayer.frame
     }
 
-    private fun syncVideoContentLayerBounds() {
+    private fun syncSurfaceContentLayerBounds() {
         val hostLayer = layer ?: return
         val hostLayerPtr = hostLayer.objcPtr().toLong()
-        val superlayerMatches = videoContentLayer.superlayer?.objcPtr()?.toLong() == hostLayerPtr
+        val superlayerMatches = surfaceContentLayer.superlayer?.objcPtr()?.toLong() == hostLayerPtr
         val (boundsW, boundsH) = bounds.useContents { size.width to size.height }
         val spec = currentSpec()
         val hasSpec = spec != null && boundsW > 0.0 && boundsH > 0.0
@@ -365,12 +356,12 @@ internal class MacosInteractiveSurfaceView(
 
         hostLayer.masksToBounds = true
         if (!superlayerMatches) {
-            hostLayer.insertSublayer(videoContentLayer, atIndex = 0u)
+            hostLayer.insertSublayer(surfaceContentLayer, atIndex = 0u)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         try {
-            videoContentLayer.geometryFlipped = true
+            surfaceContentLayer.geometryFlipped = true
             if (hasSpec) {
                 val rect = DesktopInteractiveSurfaceSpec.computePresentationRect(
                     containerW = boundsW,
@@ -380,11 +371,11 @@ internal class MacosInteractiveSurfaceView(
                     aspectRatio = aspectRatio,
                     fitMode = fitMode!!
                 )
-                videoContentLayer.contentsGravity = kCAGravityResize
-                videoContentLayer.frame = CGRectMake(rect.dstX, rect.dstY, rect.dstW, rect.dstH)
+                surfaceContentLayer.contentsGravity = kCAGravityResize
+                surfaceContentLayer.frame = CGRectMake(rect.dstX, rect.dstY, rect.dstW, rect.dstH)
             } else {
-                videoContentLayer.contentsGravity = kCAGravityResizeAspect
-                videoContentLayer.frame = bounds
+                surfaceContentLayer.contentsGravity = kCAGravityResizeAspect
+                surfaceContentLayer.frame = bounds
             }
         } finally {
             CATransaction.commit()
@@ -401,24 +392,32 @@ internal class MacosInteractiveSurfaceView(
     }
 
     internal fun syncStageBackdropColor() {
-        val spec = currentSpec()
-        val isVideoOrStage = spec?.shouldPaintBlackBackdrop() == true ||
-            surfaceWidget.nativeClassName.contains("video", ignoreCase = true)
-        if (!isVideoOrStage) {
-            appliedBlackBackdropLayerPtr = 0L
+        val resolvedBg = currentSpec()?.resolveBackdropColor()
+        if (resolvedBg == null) {
+            appliedBackdropLayerState = 0L
             return
         }
         val hostLayer = layer ?: return
         val hostLayerPtr = hostLayer.objcPtr().toLong()
-        if (appliedBlackBackdropLayerPtr == hostLayerPtr && hostLayer.backgroundColor != null) {
+        val colorKey = ((resolvedBg.a.toLong() and 0xFFL) shl 24) or
+            ((resolvedBg.r.toLong() and 0xFFL) shl 16) or
+            ((resolvedBg.g.toLong() and 0xFFL) shl 8) or
+            (resolvedBg.b.toLong() and 0xFFL)
+        val stateKey = hostLayerPtr xor (colorKey shl 4)
+        if (appliedBackdropLayerState == stateKey && hostLayer.backgroundColor != null) {
             return
         }
         hostLayer.masksToBounds = true
-        val bg = CGColorCreateGenericRGB(0.0, 0.0, 0.0, 1.0)
+        val bg = CGColorCreateGenericRGB(
+            resolvedBg.r / 255.0,
+            resolvedBg.g / 255.0,
+            resolvedBg.b / 255.0,
+            resolvedBg.a / 255.0
+        )
         if (bg != null) {
             try {
                 hostLayer.backgroundColor = bg
-                appliedBlackBackdropLayerPtr = hostLayerPtr
+                appliedBackdropLayerState = stateKey
             } finally {
                 CGColorRelease(bg)
             }
@@ -448,7 +447,7 @@ internal class MacosInteractiveSurfaceView(
 
     override fun setFrame(frame: CValue<NSRect>) {
         super.setFrame(frame)
-        syncVideoContentLayerBounds()
+        syncSurfaceContentLayerBounds()
         syncStageBackdropColor()
         val (fw, fh) = bounds.useContents { size.width.roundToInt() to size.height.roundToInt() }
         if (fw > 0 && fh > 0 && (fw != lastNotifiedSurfaceW || fh != lastNotifiedSurfaceH)) {
@@ -456,12 +455,11 @@ internal class MacosInteractiveSurfaceView(
             lastNotifiedSurfaceH = fh
             currentSpec()?.resizeSurface?.invoke(fw, fh)
         }
-        updateCaption(currentSpec()?.activeCaptionText?.invoke())
     }
 
     override fun layout() {
         super.layout()
-        syncVideoContentLayerBounds()
+        syncSurfaceContentLayerBounds()
     }
 
     override fun updateTrackingAreas() {
@@ -549,19 +547,17 @@ internal class MacosInteractiveSurfaceView(
     fun presentLatestFrame(forceRefresh: Boolean = false, timestampMs: Double? = null): Boolean {
         val spec = surfaceWidget.interactiveSurfaceSpec ?: return false
         syncStageBackdropColor()
-        syncVideoContentLayerBounds()
+        syncSurfaceContentLayerBounds()
         val swap = spec.swapCount.invoke()
         spec.dispatchBeforePresentFrame(swap, timestampMs)
 
         val srcW = spec.surfaceWidth.invoke()
         val srcH = spec.surfaceHeight.invoke()
         if (srcW <= 0 || srcH <= 0) {
-            updateCaption(spec.activeCaptionText.invoke())
             return false
         }
 
         if (!forceRefresh && swap == lastPresentedSwapCount && ringSlots[ringCursor].hasContent()) {
-            updateCaption(spec.activeCaptionText.invoke())
             return false
         }
 
@@ -588,14 +584,13 @@ internal class MacosInteractiveSurfaceView(
             }
         }
 
-        updateCaption(spec.activeCaptionText.invoke())
         if (nextContents != null) {
             lastPresentedSwapCount = swap
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             try {
-                videoContentLayer.opaque = nextOpaque
-                videoContentLayer.contents = nextContents
+                surfaceContentLayer.opaque = nextOpaque
+                surfaceContentLayer.contents = nextContents
             } finally {
                 CATransaction.commit()
             }
@@ -892,72 +887,19 @@ internal class MacosInteractiveSurfaceView(
         }
     }
 
-    private fun updateCaption(text: String?) {
-        val clean = text?.trim()?.takeIf { it.isNotEmpty() }
-        if (clean == null) {
-            if (lastCaptionText == null && (captionField == null || captionField?.isHidden() == true)) {
-                return
-            }
-            lastCaptionText = null
-            captionField?.setHidden(true)
-            return
-        }
-        val (bw, bh) = bounds.useContents { size.width to size.height }
-        if (clean == lastCaptionText &&
-            bw == lastCaptionBoundsW &&
-            bh == lastCaptionBoundsH &&
-            captionField != null &&
-            captionField?.isHidden() == false
-        ) {
-            return
-        }
-        val field = captionField ?: NSTextField.labelWithString(clean).also { label ->
-            label.setEditable(false)
-            label.setBezeled(false)
-            label.setDrawsBackground(true)
-            label.setBackgroundColor(NSColor.colorWithRed(0.0, 0.0, 0.0, 0.72))
-            label.setTextColor(NSColor.whiteColor)
-            label.setAlignment(NSTextAlignmentCenter)
-            label.setFont(NSFont.systemFontOfSize(14.0, weight = platform.AppKit.NSFontWeightMedium))
-            label.setWantsLayer(true)
-            label.layer?.cornerRadius = 6.0
-            label.layer?.masksToBounds = true
-            addSubview(label)
-            captionField = label
-        }
-        if (lastCaptionText != clean) {
-            field.setStringValue(clean)
-        }
-        if (field.isHidden()) {
-            field.setHidden(false)
-        }
-        val maxW = (bw - 40.0).coerceAtLeast(120.0)
-        val fitting = field.sizeThatFits(platform.CoreGraphics.CGSizeMake(maxW, 120.0))
-        val (tw, th) = fitting.useContents { (width + 20.0).coerceAtMost(maxW) to (height + 8.0) }
-        field.setFrame(CGRectMake((bw - tw) * 0.5, (bh - th - 28.0).coerceAtLeast(8.0), tw, th))
-        lastCaptionText = clean
-        lastCaptionBoundsW = bw
-        lastCaptionBoundsH = bh
-    }
-
     fun disposeResources() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         try {
-            videoContentLayer.contents = null
+            surfaceContentLayer.contents = null
         } finally {
             CATransaction.commit()
         }
-        appliedBlackBackdropLayerPtr = 0L
+        appliedBackdropLayerState = 0L
         lastLayoutHostLayerPtr = 0L
-        lastCaptionText = null
-        lastCaptionBoundsW = -1.0
-        lastCaptionBoundsH = -1.0
         for (slot in ringSlots) {
             slot.dispose()
         }
-        captionField?.removeFromSuperview()
-        captionField = null
     }
 }
 

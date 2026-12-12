@@ -106,8 +106,8 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
         menuBarRendersAsNavbar = false,
         menuBarMergesIntoTitleNavbar = false,
         defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
-        prefersBlurredTranslucentOverlayTitleBar = true,
-        usesNativeOverlayTitleBarControls = true
+        prefersTranslucentCustomTitleBarBackdrop = true,
+        usesNativeClientTitleBarControls = true
     )
 
     override fun setTitle(title: String) {

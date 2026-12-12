@@ -1,7 +1,6 @@
 package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.jvm.JvmUiThreadDispatcherBase
-import java.awt.GraphicsEnvironment
 import javax.swing.SwingUtilities
 
 /**
@@ -13,16 +12,16 @@ class SwingUiThreadDispatcherNativeImpl : JvmUiThreadDispatcherBase(
 ) {
     override fun isOnToolkitMainThread(): Boolean = SwingUtilities.isEventDispatchThread()
 
-    override fun canPostToToolkitUiThread(): Boolean = !GraphicsEnvironment.isHeadless()
+    override fun canPostToToolkitUiThread(): Boolean = SwingApplicationImpl.isInteractiveSwingDisplayEnabled
 
     override fun postToToolkitUiThread(task: () -> Unit) {
-        if (!GraphicsEnvironment.isHeadless()) {
+        if (SwingApplicationImpl.isInteractiveSwingDisplayEnabled) {
             SwingUtilities.invokeLater(task)
         }
     }
 
     override fun runOnToolkitUiThreadSync(action: () -> Unit): Boolean {
-        if (GraphicsEnvironment.isHeadless()) return false
+        if (!SwingApplicationImpl.isInteractiveSwingDisplayEnabled) return false
         SwingUtilities.invokeAndWait(action)
         return true
     }

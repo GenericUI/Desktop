@@ -45,7 +45,6 @@ class WindowsDrawerNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            val fallbackBg = if (dark) RgbaColor(32, 35, 42) else RgbaColor(248, 249, 250)
             val fallbackBorder = if (dark) RgbaColor(62, 66, 75) else RgbaColor(222, 226, 230)
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
@@ -53,7 +52,7 @@ class WindowsDrawerNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = resolved.backgroundColor ?: fallbackBg,
+                    backgroundColor = resolveDrawerSurfaceBg(dark, resolved.backgroundColor),
                     borderColor = resolved.borderColor ?: fallbackBorder,
                     borderWidthPx = resolved.borderWidthPx ?: 1f,
                     borderRadiusPx = resolved.borderRadiusPx ?: 0f,
@@ -64,8 +63,20 @@ class WindowsDrawerNativeImpl(
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark ->
+            val resolved = Win32StyledWidgetHelper.resolveEffectiveVisualSpec(
+                nativeWidget,
+                this,
+                "GenericUISemanticSurfaceW",
+                dark
+            )
+            resolveDrawerSurfaceBg(dark, resolved.backgroundColor)
+        }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveDrawerSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
+        explicit ?: if (dark) RgbaColor(32, 35, 42) else RgbaColor(248, 249, 250)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val w = if ("navigation-rail" in nativeWidget.cachedAllClassTokens) 72 else 260

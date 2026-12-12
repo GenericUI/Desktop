@@ -10,6 +10,9 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.MonocolorImageRecolorProcessor
 import com.nexustools.genericui.jvm.JvmControlTintPixelUtil
 import com.nexustools.genericui.nativeimpl.content.ImageNativeImpl
+import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssFilter
@@ -78,7 +81,9 @@ class SwingImageImpl : SwingBaseNativeImpl(
     override val nativeWidget: JLabel get() = super.nativeWidget as JLabel
 
     private var sourceUrlVal: String? = null
+    private var sourceResIdVal: ResourceID? = null
     private var placeholderUrlVal: String? = "res://drawable/loading"
+    private var placeholderResIdVal: ResourceID? = Resources.LOADING_IMAGE
     private var fallbackTextVal: String? = null
     private var objectFitVal: ObjectFit = ObjectFit.CONTAIN
     private var antialiasingVal: Boolean = true
@@ -103,18 +108,39 @@ class SwingImageImpl : SwingBaseNativeImpl(
         val trimmed = url?.trim()
         if (!trimmed.isNullOrEmpty() && trimmed.startsWith("memory://", ignoreCase = true)) {
             ImageLoader.resolveMemoryBuffer(trimmed)?.let {
+                sourceResIdVal = null
                 setImageBuffer(it)
                 return
             }
         }
+        sourceResIdVal = null
+        nativeWidget.putClientProperty("sourceResourceId", null)
+        startImageLoad(
+            source = url?.takeIf { it.isNotBlank() }?.let { ImageSource.fromUrl(it) },
+            displayUrl = url
+        )
+    }
+
+    override fun setSourceResource(resId: ResourceID?) {
+        sourceResIdVal = resId
+        nativeWidget.putClientProperty("sourceResourceId", resId)
+        if (resId == null) {
+            startImageLoad(source = null, displayUrl = null)
+            return
+        }
+        val resolvedUrl = ResourceResolver.getUrl(resId).takeIf { it.isNotBlank() }
+        startImageLoad(source = ImageSource.fromResource(resId), displayUrl = resolvedUrl)
+    }
+
+    private fun startImageLoad(source: ImageSource?, displayUrl: String?) {
         val gen = ++activeLoadGeneration
         activeLoadJob?.cancel()
         activeLoadJob = null
         activePlaceholderJob?.cancel()
         activePlaceholderJob = null
-        sourceUrlVal = url
-        nativeWidget.putClientProperty("src", url)
-        if (url.isNullOrBlank()) {
+        sourceUrlVal = displayUrl
+        nativeWidget.putClientProperty("src", displayUrl)
+        if (source == null) {
             isLoadingVal = false
             retainedBuffer = null
             renderedBuffer = null
@@ -132,7 +158,7 @@ class SwingImageImpl : SwingBaseNativeImpl(
         nativeWidget.putClientProperty("isLoading", true)
         renderPlaceholderWhileLoading(gen)
         activeLoadJob = ImageLoader.launchLoad(
-            source = ImageSource.fromUrl(url),
+            source = source,
             options = ImageDecodeOptions(antialiasing = antialiasingVal),
             onLoaded = { buffer ->
                 if (gen != activeLoadGeneration) return@launchLoad
@@ -197,8 +223,20 @@ class SwingImageImpl : SwingBaseNativeImpl(
     }
 
     override fun setPlaceholderUrl(url: String?) {
+        placeholderResIdVal = null
         placeholderUrlVal = url
+        nativeWidget.putClientProperty("placeholderResourceId", null)
         nativeWidget.putClientProperty("placeholderUrl", url)
+        if (isLoadingVal && retainedBuffer == null) {
+            renderPlaceholderWhileLoading(activeLoadGeneration)
+        }
+    }
+
+    override fun setPlaceholderResource(resId: ResourceID?) {
+        placeholderResIdVal = resId
+        placeholderUrlVal = resId?.let { ResourceResolver.getUrl(it).takeIf { u -> u.isNotBlank() } }
+        nativeWidget.putClientProperty("placeholderResourceId", resId)
+        nativeWidget.putClientProperty("placeholderUrl", placeholderUrlVal)
         if (isLoadingVal && retainedBuffer == null) {
             renderPlaceholderWhileLoading(activeLoadGeneration)
         }
@@ -219,7 +257,7 @@ class SwingImageImpl : SwingBaseNativeImpl(
     override fun setFallbackText(fallback: String?) {
         fallbackTextVal = fallback
         nativeWidget.putClientProperty("fallbackText", fallback)
-        if (retainedBuffer == null && sourceUrlVal.isNullOrBlank()) {
+        if (retainedBuffer == null && sourceUrlVal.isNullOrBlank() && sourceResIdVal == null) {
             nativeWidget.text = fallback ?: ""
         }
     }
@@ -279,6 +317,35 @@ class SwingImageImpl : SwingBaseNativeImpl(
     }
 
     private fun renderPlaceholderWhileLoading(gen: Int) {
+        val phRes = placeholderResIdVal
+        if (phRes != null) {
+            if (phRes.id == Resources.LOADING_IMAGE.id) {
+                val resBytes = ResourceResolver.getBytes(phRes)
+                val buf = resBytes?.takeIf { it.isNotEmpty() }?.let { ImageLoader.loadFromBytes(it) }
+                    ?: ImageLoader.createDefaultPlaceholderBuffer(48, 48)
+                if (gen == activeLoadGeneration && isLoadingVal && retainedBuffer == null) {
+                    applyDisplayOnlyBuffer(buf)
+                }
+                return
+            }
+            activePlaceholderJob?.cancel()
+            activePlaceholderJob = ImageLoader.launchLoad(
+                source = ImageSource.fromResource(phRes),
+                options = ImageDecodeOptions(antialiasing = antialiasingVal),
+                onLoaded = { buf ->
+                    if (gen == activeLoadGeneration && isLoadingVal && retainedBuffer == null) {
+                        applyDisplayOnlyBuffer(buf)
+                        if (SwingUtilities.isEventDispatchThread()) {
+                            nativeWidget.repaint()
+                        } else {
+                            SwingUtilities.invokeLater { nativeWidget.repaint() }
+                        }
+                    }
+                },
+                onError = {}
+            )
+            return
+        }
         val placeholder = placeholderUrlVal?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (placeholder.startsWith("memory://", ignoreCase = true)) {
             ImageLoader.resolveMemoryBuffer(placeholder)?.let { buf ->

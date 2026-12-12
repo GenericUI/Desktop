@@ -9,10 +9,15 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.gtk.widget.GtkRetainedContainerSupport
 import com.nexustools.genericui.gtk.widget.GtkSurfaceRenderHelper
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.linux.LinuxTabIconHelper
 import com.nexustools.genericui.linux.style.LinuxBackdropFilterController
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.coroutines.Job
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -25,6 +30,12 @@ open class GtkStyledButtonNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkDrawingArea_StyledButton"),
     classPrefix: String = "styled-btn"
 ) : DesktopStyledButtonNativeImpl<GtkWidgetHandle>(nativeWidget, classPrefix) {
+
+    private var tintImageToThemeVal: Boolean = true
+    private var decodedIconBuffer: ImageBuffer? = null
+    private var activeIconLoadJob: Job? = null
+    private var iconLoadGeneration: Int = 0
+    private var lastIconKey: String? = null
 
     init {
         nativeWidget.ownerImpl = this
@@ -69,41 +80,133 @@ open class GtkStyledButtonNativeImpl(
             darkTheme = dark
         )
 
-        val icon = getIcon()?.takeIf { it.isNotBlank() }
+        val icon = getIcon()?.trim()?.takeIf { it.isNotEmpty() }
         val text = getText()
-        val display = if (icon != null && text.isNotEmpty()) "$icon $text" else (icon ?: text)
+        val hasImageSpec = getIconResource() != null || (icon != null && LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon))
+        val display = if (!hasImageSpec && icon != null) {
+            if (text.isNotEmpty()) "$icon $text" else icon
+        } else {
+            text
+        }
+        val fg = visuals.textColor ?: if (dark) RgbaColor.WHITE else RgbaColor(20, 22, 26, 255)
+        val rawIconBuf = if (hasImageSpec) decodedIconBuffer else null
+        val iconSz = 16
+        val gap = if (rawIconBuf != null && display.isNotEmpty()) 6.0 else 0.0
+        val fontSize = (nativeWidget.attributes["fontSizePx"] as? Float) ?: 14f
+        val textW = if (display.isNotEmpty()) {
+            GtkSurfaceRenderHelper.measureTextSize(
+                text = display,
+                fontSizePx = fontSize,
+                fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD
+            ).first.toDouble()
+        } else 0.0
+        val iconW = if (rawIconBuf != null) iconSz.toDouble() else 0.0
+        val totalContentW = iconW + gap + textW
+        val contentStartX = ((width - totalContentW) * 0.5).coerceAtLeast(6.0)
+        if (rawIconBuf != null) {
+            val prepared = LinuxTabIconHelper.prepareTabIconBuffer(
+                raw = rawIconBuf,
+                sizePx = iconSz,
+                tintToTheme = tintImageToThemeVal,
+                isDark = dark,
+                customTint = fg
+            )
+            val premulBgra = LinuxTabIconHelper.toPremulBgraBytes(prepared)
+            val words = IntArray(prepared.width * prepared.height)
+            for (i in words.indices) {
+                val o = i * 4
+                words[i] = (premulBgra[o].toInt() and 0xFF) or
+                    ((premulBgra[o + 1].toInt() and 0xFF) shl 8) or
+                    ((premulBgra[o + 2].toInt() and 0xFF) shl 16) or
+                    ((premulBgra[o + 3].toInt() and 0xFF) shl 24)
+            }
+            val iconSurface = GtkSurfaceRenderHelper.premulBgraWordsToCairoSurface(words, prepared.width, prepared.height)
+            if (iconSurface != null) {
+                val iconY = ((height - prepared.height) * 0.5).coerceAtLeast(1.0)
+                Gtk4DynamicBindings.cairoSave(cr)
+                Gtk4DynamicBindings.cairoSetSourceSurface(cr, iconSurface, contentStartX, iconY)
+                Gtk4DynamicBindings.cairoPaint(cr)
+                Gtk4DynamicBindings.cairoRestore(cr)
+                Gtk4DynamicBindings.cairoSurfaceDestroy(iconSurface)
+            }
+        }
         if (display.isNotEmpty()) {
-            val fg = visuals.textColor ?: if (dark) RgbaColor.WHITE else RgbaColor(20, 22, 26, 255)
-            val fontSize = (nativeWidget.attributes["fontSizePx"] as? Float) ?: 14f
+            val textX = if (rawIconBuf != null) contentStartX + iconW + gap else 6.0
+            val textWidthAvail = if (rawIconBuf != null) (width - textX - 6.0).coerceAtLeast(1.0) else (width - 12.0).coerceAtLeast(1.0)
+            val align = if (rawIconBuf != null) Gtk4DynamicBindings.PANGO_ALIGN_LEFT else Gtk4DynamicBindings.PANGO_ALIGN_CENTER
             GtkSurfaceRenderHelper.drawPangoText(
                 cr = cr,
                 text = display,
-                x = 6.0,
+                x = textX,
                 y = 0.0,
-                width = (width - 12.0).coerceAtLeast(1.0),
+                width = textWidthAvail,
                 height = height.toDouble(),
                 color = fg,
                 fontSizePx = fontSize,
                 fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD,
-                align = Gtk4DynamicBindings.PANGO_ALIGN_CENTER,
+                align = align,
                 singleLine = true,
                 opacity = visuals.opacity ?: getOpacityInternal()
             )
         }
     }
 
+    private fun reloadStyledButtonIcon() {
+        val resId = getIconResource()
+        val icon = getIcon()?.trim().orEmpty()
+        if (resId == null && (icon.isEmpty() || !LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon))) {
+            activeIconLoadJob?.cancel()
+            activeIconLoadJob = null
+            decodedIconBuffer = null
+            lastIconKey = null
+            nativeWidget.realGtkWidgetPtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+            return
+        }
+        val key = if (resId != null) "res:${resId.id}@16" else "str:$icon@16"
+        if (lastIconKey == key && decodedIconBuffer != null) {
+            nativeWidget.realGtkWidgetPtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+            return
+        }
+        activeIconLoadJob?.cancel()
+        activeIconLoadJob = null
+        val gen = ++iconLoadGeneration
+        decodedIconBuffer = null
+        lastIconKey = key
+        val onLoaded: (ImageBuffer) -> Unit = { buf ->
+            if (gen == iconLoadGeneration) {
+                decodedIconBuffer = buf
+                GenericUiThreading.runOnUi {
+                    if (gen == iconLoadGeneration && !isDisposed) {
+                        nativeWidget.realGtkWidgetPtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+                    }
+                }
+            }
+        }
+        activeIconLoadJob = if (resId != null) {
+            LinuxTabIconHelper.launchLoadTabIconResource(resId, 16, onLoaded = onLoaded)
+        } else {
+            LinuxTabIconHelper.launchLoadTabIcon(icon, 16, onLoaded = onLoaded)
+        }
+    }
+
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val visuals = resolveCurrentVisuals()
-        val icon = getIcon()?.takeIf { it.isNotBlank() }
+        val icon = getIcon()?.trim()?.takeIf { it.isNotEmpty() }
         val text = getText()
-        val display = if (icon != null && text.isNotEmpty()) "$icon $text" else (icon ?: text).ifEmpty { " " }
+        val hasImageSpec = getIconResource() != null || (icon != null && LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon))
+        val display = if (!hasImageSpec && icon != null) {
+            if (text.isNotEmpty()) "$icon $text" else icon
+        } else {
+            text
+        }.ifEmpty { " " }
         val fontSize = (nativeWidget.attributes["fontSizePx"] as? Float) ?: 14f
         val (tw, th) = GtkSurfaceRenderHelper.measureTextSize(
             text = display,
             fontSizePx = fontSize,
             fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD
         )
-        val prefW = visuals.widthPx ?: max(visuals.minWidthPx ?: 44, tw + 24)
+        val iconExtra = if (hasImageSpec) 20 else 0
+        val prefW = visuals.widthPx ?: max(visuals.minWidthPx ?: 44, tw + iconExtra + 24)
         val prefH = visuals.heightPx ?: max(visuals.minHeightPx ?: 34, th + 12)
         return Size(prefW, prefH)
     }
@@ -115,6 +218,16 @@ open class GtkStyledButtonNativeImpl(
 
     override fun setIcon(icon: String?) {
         super.setIcon(icon)
+        reloadStyledButtonIcon()
+    }
+
+    override fun setIconResource(resId: ResourceID?) {
+        super.setIconResource(resId)
+        reloadStyledButtonIcon()
+    }
+
+    override fun setTintImageToTheme(tintToTheme: Boolean) {
+        tintImageToThemeVal = tintToTheme
         nativeWidget.realGtkWidgetPtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
     }
 
@@ -137,5 +250,12 @@ open class GtkStyledButtonNativeImpl(
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
         GtkWidgetLifecycleBridge.syncNativeFocus(this, isFocusedState())
+    }
+
+    override fun dispose() {
+        activeIconLoadJob?.cancel()
+        activeIconLoadJob = null
+        decodedIconBuffer = null
+        super.dispose()
     }
 }

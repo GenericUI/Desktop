@@ -40,7 +40,11 @@ class WindowsWindowNativeImpl : DesktopWindowNativeImpl<Win32HwndHandle>(
         layoutController = com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController(this).apply {
             onZOrderUpdated = { sorted ->
                 Win32NativeWindowHost.resolveHwndForWindow(this@WindowsWindowNativeImpl)?.let { hostHwnd ->
-                    Win32ControlMessageRouter.layoutChildrenBatch(hostHwnd, sorted)
+                    Win32ControlMessageRouter.layoutChildrenBatch(
+                        hostHwnd,
+                        sorted,
+                        useNoRedrawWithManualInvalidate = true
+                    )
                 }
             }
         }
@@ -356,7 +360,7 @@ class WindowsWindowNativeImpl : DesktopWindowNativeImpl<Win32HwndHandle>(
         titleBarRendersAsNavbar = false,
         menuBarRendersAsNavbar = false,
         menuBarMergesIntoTitleNavbar = false,
-        prefersBlurredTranslucentOverlayTitleBar = false
+        prefersTranslucentCustomTitleBarBackdrop = false
     )
 
     override fun setFullscreen(fullscreen: Boolean, cutoutMode: DisplayCutoutMode) {

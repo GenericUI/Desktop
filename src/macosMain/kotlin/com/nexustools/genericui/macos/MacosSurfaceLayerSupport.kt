@@ -87,7 +87,7 @@ internal class MacosSurfaceLayerSupport(private val view: NSView) {
                     support.activeBackdropFilter?.let { !it.isNone && it.hasActiveEffects } == true
             }
 
-        internal fun refreshBackdropForVideoFrameIfIntersecting(
+        internal fun refreshBackdropForSurfaceFrameIfIntersecting(
             window: NSWindow,
             stageViews: List<MacosInteractiveSurfaceView>
         ) {
@@ -729,12 +729,16 @@ internal class MacosSurfaceLayerSupport(private val view: NSView) {
             val capPxHD = capPxH.toDouble()
 
             if (behindStages.isNotEmpty()) {
-                val blackColor = CIColor.colorWithRed(0.0, green = 0.0, blue = 0.0, alpha = 1.0)
-                val blackImg = CIImage.imageWithColor(blackColor)
                 for (stage in behindStages) {
-                    val isVideoOrStage = stage.currentSpec()?.shouldPaintBlackBackdrop() == true ||
-                        stage.surfaceWidget.nativeClassName.contains("video", ignoreCase = true)
-                    if (isVideoOrStage) {
+                    val resolvedBg = stage.currentSpec()?.resolveBackdropColor()
+                    if (resolvedBg != null) {
+                        val bgColor = CIColor.colorWithRed(
+                            resolvedBg.r / 255.0,
+                            green = resolvedBg.g / 255.0,
+                            blue = resolvedBg.b / 255.0,
+                            alpha = resolvedBg.a / 255.0
+                        )
+                        val stageBackdropImg = CIImage.imageWithColor(bgColor)
                         val sRect = stage.convertRect(stage.bounds, toView = contentView)
                         val (sx, sy, sw, sh) = sRect.useContents {
                             doubleArrayOf(origin.x, origin.y, size.width, size.height)
@@ -744,19 +748,19 @@ internal class MacosSurfaceLayerSupport(private val view: NSView) {
                         val sCiW = sw * scale
                         val sCiH = sh * scale
                         if (sCiW > 0.0 && sCiH > 0.0) {
-                            val stageBackdropCi = blackImg.imageByCroppingToRect(CGRectMake(sCiX, sCiY, sCiW, sCiH))
+                            val stageBackdropCi = stageBackdropImg.imageByCroppingToRect(CGRectMake(sCiX, sCiY, sCiW, sCiH))
                             compositeCi = stageBackdropCi.imageByCompositingOverImage(compositeCi)
                         }
                     }
 
                     val ioPair = stage.currentPresentedIoSurfaceAndFrame()
                     if (ioPair != null) {
-                        val (ioSurf, videoFrame) = ioPair
+                        val (ioSurf, surfaceFrame) = ioPair
                         compositeCi = compositeTransformedStageImage(
                             baseCi = compositeCi,
                             contentView = contentView,
                             stage = stage,
-                            frameInStage = videoFrame,
+                            frameInStage = surfaceFrame,
                             srcCi = CIImage.imageWithIOSurface(ioSurf),
                             srcW = IOSurfaceGetWidth(ioSurf).toDouble().coerceAtLeast(1.0),
                             srcH = IOSurfaceGetHeight(ioSurf).toDouble().coerceAtLeast(1.0),
@@ -772,7 +776,7 @@ internal class MacosSurfaceLayerSupport(private val view: NSView) {
                                 baseCi = compositeCi,
                                 contentView = contentView,
                                 stage = stage,
-                                frameInStage = stage.currentVideoContentLayerFrame(),
+                                frameInStage = stage.currentSurfaceContentLayerFrame(),
                                 srcCi = CIImage.imageWithCGImage(cgFallback),
                                 srcW = CGImageGetWidth(cgFallback).toDouble().coerceAtLeast(1.0),
                                 srcH = CGImageGetHeight(cgFallback).toDouble().coerceAtLeast(1.0),

@@ -119,6 +119,7 @@ import platform.windows.IDC_WAIT
 import platform.windows.InvalidateRect
 import platform.windows.IsChild
 import platform.windows.IsWindow
+import platform.windows.IsWindowEnabled
 import platform.windows.IsWindowVisible
 import platform.windows.LoadCursorW
 import platform.windows.LPARAM
@@ -138,7 +139,10 @@ import platform.windows.NULL_BRUSH
 import platform.windows.OPAQUE
 import platform.windows.PAINTSTRUCT
 import platform.windows.POINT
+import platform.windows.RDW_ALLCHILDREN
+import platform.windows.RDW_INVALIDATE
 import platform.windows.RECT
+import platform.windows.RedrawWindow
 import platform.windows.RegisterClassExW
 import platform.windows.ReleaseCapture
 import platform.windows.RemoveWindowSubclass
@@ -236,9 +240,14 @@ object Win32ControlMessageRouter {
     private const val SWP_NOREDRAW_FLAG: Int = 0x0008
     private const val SWP_HIDEWINDOW_FLAG: Int = 0x0080
     private const val SWP_NOCOPYBITS_FLAG: Int = 0x0100
+    private const val SWP_NOOWNERZORDER_FLAG: Int = 0x0200
     private const val SWP_NOSENDCHANGING_FLAG: Int = 0x0400
+    private const val WS_DISABLED_STYLE: Int = 0x08000000
+    private const val RDW_FRAME_FLAG: Int = 0x0400
 
     private val entriesByHwnd = HashMap<Long, Win32HwndHandle>()
+    private val lastBatchOrderByParent = HashMap<Long, LongArray>()
+    private val appliedDarkThemeByHwnd = HashMap<Long, Boolean>()
     private val auxHadTabStopByHwnd = HashMap<Long, Boolean>()
     private val viewportCulledHandles = HashSet<Win32HwndHandle>()
     private val viewportParkedHandles = HashSet<Win32HwndHandle>()
@@ -261,11 +270,28 @@ object Win32ControlMessageRouter {
     private val activeWmSizeHwnds = HashSet<Long>()
     private val pendingReentryWmSizeByHwnd = HashMap<Long, Pair<Int, Int>>()
     internal var batchingHostLayoutDepth: Int = 0
+    internal var compositorTransparentStaticPass: Boolean = false
+    internal var cachedControlPrintClientActive: Boolean = false
+    internal var cachedControlPrintClientBgRef: UInt = 0u
     private var customPaintReentryDepth: Int = 0
     private var scratchCustomPs: PAINTSTRUCT? = null
     private var scratchCustomClipRc: RECT? = null
     private var scratchCustomClientRc: RECT? = null
     private var scratchOcclusionRc: RECT? = null
+    private var scratchUnionDirtyRc: RECT? = null
+    private val EMPTY_POINTER_EVENT = PointerEvent()
+    private val scratchPrevHoverChain = ArrayList<DesktopBaseNativeImpl<*>>(16)
+    private val scratchNextHoverChain = ArrayList<DesktopBaseNativeImpl<*>>(16)
+    private val scratchNextHoverSet = HashSet<DesktopBaseNativeImpl<*>>(16)
+    private val scratchEnterHoverList = ArrayList<DesktopBaseNativeImpl<*>>(16)
+
+    private fun invalidateLayoutBatchCacheAncestors(handle: Win32HwndHandle?) {
+        var cur: DesktopNativeWidget? = handle
+        while (cur != null) {
+            (cur as? Win32HwndHandle)?.lastLayoutBatchSubtreeVer = -1L
+            cur = cur.parentWidget
+        }
+    }
 
     private inline fun withCustomPaintStructs(
         block: (ps: PAINTSTRUCT, clipRc: RECT, clientRc: RECT) -> Unit
@@ -323,6 +349,31 @@ object Win32ControlMessageRouter {
         ) ?: error("Failed to create Win32 hidden WS_POPUP parking window")
         parkingHwnd = created
         return created
+    }
+
+    /**
+     * Destroys the hidden pre-mount/detached parking `HWND` (and its owned shared tooltip window),
+     * ensuring all orphaned parked child `HWND`s receive `WM_NCDESTROY` and release their Win32
+     * USER/GDI handles and router state when all visual windows are closed.
+     */
+    internal fun destroyParkingHwndAndClearDetachedState() {
+        sharedTooltipHwnd?.let { tt ->
+            sharedTooltipHwnd = null
+            if (IsWindow(tt) != 0) DestroyWindow(tt)
+        }
+        parkingHwnd?.let { parking ->
+            parkingHwnd = null
+            if (IsWindow(parking) != 0) DestroyWindow(parking)
+        }
+        hoveredEntry = null
+        activePressEntry = null
+        suppressNextLeftClickForEntry = null
+        lastBnClickedHwnd = null
+        wheelConsumedByChild = false
+        pendingReentryWmSizeByHwnd.clear()
+        viewportCulledHandles.clear()
+        viewportParkedHandles.clear()
+        culledBoundsDirtyHandles.clear()
     }
 
     /**
@@ -406,6 +457,7 @@ object Win32ControlMessageRouter {
             (effectiveStyle and (Win32HwndHandle.WS_VSCROLL_STYLE or Win32HwndHandle.WS_HSCROLL_STYLE)) != 0
         if (needsWindowTheme) {
             Win32DwmUxThemeBridge.setControlWindowTheme(created, dark)
+            appliedDarkThemeByHwnd[created.toLong()] = dark
         }
         val defFont = obtainUiFont(fontFamily = "Segoe UI", fontSizePx = 13, fontWeight = 400)
         if (defFont != null) {
@@ -414,6 +466,7 @@ object Win32ControlMessageRouter {
             SendMessageW(created, WM_SETFONT.toUInt(), defFont.toLong().toULong(), 0L)
         }
         handle.hadTabStop = (effectiveStyle.toLong() and Win32HwndHandle.WS_TABSTOP) != 0L && !handle.isEffectivelyFocusable()
+        handle.lastSyncedEffectiveFocusable = null
         if (!handle.isEffectivelyFocusable()) {
             syncFocusable(handle)
         }
@@ -448,12 +501,20 @@ object Win32ControlMessageRouter {
         // Create new child HWND first (initially parked) so we can reparent children cleanly before destroying oldHwnd
         val savedChildren = handle.children.filterIsInstance<Win32HwndHandle>()
         if (oldHwnd != null) {
-            entriesByHwnd.remove(oldHwnd.toLong())
+            val oldKey = oldHwnd.toLong()
+            entriesByHwnd.remove(oldKey)
+            lastBatchOrderByParent.remove(oldKey)
+            appliedDarkThemeByHwnd.remove(oldKey)
+            invalidateLayoutBatchCacheAncestors(handle)
             if (hoveredEntry === handle) hoveredEntry = null
             if (activePressEntry === handle) activePressEntry = null
             if (handle.tooltipHwnd != null) {
                 removeTooltipTool(oldHwnd)
             }
+        }
+        oldParent?.let {
+            lastBatchOrderByParent.remove(it.toLong())
+            invalidateLayoutBatchCacheAncestors(entriesByHwnd[it.toLong()])
         }
 
         val newHwnd = createChildHwnd(
@@ -470,6 +531,11 @@ object Win32ControlMessageRouter {
         )
 
         for (childWidget in savedChildren) {
+            if (owner is com.nexustools.genericui.windows.impl.WindowsTabContainerNativeImpl &&
+                childWidget.ownerImpl is com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl<*>
+            ) {
+                continue
+            }
             attachChildHwnd(childWidget, newHwnd)
         }
 
@@ -494,8 +560,20 @@ object Win32ControlMessageRouter {
             applyTooltip(handle, tip)
         }
         applyOpacity(handle, handle.effectiveOpacity)
+        if (oldHwnd != null) {
+            Win32RetainedControlPaintCache.remove(oldHwnd)
+        }
+        Win32StyledWidgetHelper.invalidateAncestorBackgroundCache()
         Win32ScrollViewCompositor.invalidateBackbufferContent()
         return newHwnd
+    }
+
+    internal fun syncCachedVisibleBit(handle: Win32HwndHandle, visible: Boolean) {
+        handle.dwStyle = if (visible) {
+            handle.dwStyle or WS_VISIBLE.toLong()
+        } else {
+            handle.dwStyle and WS_VISIBLE.toLong().inv()
+        }
     }
 
     internal fun setViewportCulled(handle: Win32HwndHandle, culled: Boolean) {
@@ -519,91 +597,97 @@ object Win32ControlMessageRouter {
         suppressRedraw: Boolean = false
     ) {
         if (toHide.isEmpty() && toShow.isEmpty() && toPark.isEmpty() && toUnparkHidden.isEmpty()) return
-        val redrawFlag = if (suppressRedraw) {
-            SWP_NOREDRAW_FLAG or SWP_NOCOPYBITS_FLAG or SWP_NOSENDCHANGING_FLAG
-        } else {
-            0
-        }
         val parking = if (toPark.isNotEmpty()) getOrCreateParkingHwnd() else null
 
-        for (h in toHide) {
-            viewportCulledHandles.add(h)
-            val hwnd = h.hwnd ?: continue
-            if (IsWindow(hwnd) == 0) continue
-            if (suppressRedraw) {
-                SetWindowPos(
-                    hwnd,
-                    null,
-                    0,
-                    0,
-                    0,
-                    0,
-                    (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_HIDEWINDOW_FLAG or redrawFlag).toUInt()
-                )
-            } else {
+        if (!suppressRedraw) {
+            for (h in toHide) {
+                viewportCulledHandles.add(h)
+                val hwnd = h.hwnd ?: continue
+                if (IsWindow(hwnd) == 0) continue
                 ShowWindow(hwnd, SW_HIDE)
-            }
-            val buddy = h.buddyHwnd
-            if (buddy != null && IsWindow(buddy) != 0) {
-                if (suppressRedraw) {
-                    SetWindowPos(
-                        buddy,
-                        null,
-                        0,
-                        0,
-                        0,
-                        0,
-                        (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_HIDEWINDOW_FLAG or redrawFlag).toUInt()
-                    )
-                } else {
+                syncCachedVisibleBit(h, false)
+                val buddy = h.buddyHwnd
+                if (buddy != null && IsWindow(buddy) != 0) {
                     ShowWindow(buddy, SW_HIDE)
                 }
             }
-        }
 
-        if (parking != null) {
-            for (h in toPark) {
-                viewportCulledHandles.add(h)
-                viewportParkedHandles.add(h)
-                val hwnd = h.hwnd ?: continue
-                if (IsWindow(hwnd) == 0) continue
-                if (suppressRedraw) {
-                    SetWindowPos(
-                        hwnd,
-                        null,
-                        0,
-                        0,
-                        0,
-                        0,
-                        (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_HIDEWINDOW_FLAG or redrawFlag).toUInt()
-                    )
-                } else {
+            if (parking != null) {
+                for (h in toPark) {
+                    viewportCulledHandles.add(h)
+                    viewportParkedHandles.add(h)
+                    val hwnd = h.hwnd ?: continue
+                    if (IsWindow(hwnd) == 0) continue
                     ShowWindow(hwnd, SW_HIDE)
-                }
-                if (GetParent(hwnd) != parking) {
-                    SetParent(hwnd, parking)
-                }
-                val buddy = h.buddyHwnd
-                if (buddy != null && IsWindow(buddy) != 0) {
-                    if (suppressRedraw) {
-                        SetWindowPos(
-                            buddy,
-                            null,
-                            0,
-                            0,
-                            0,
-                            0,
-                            (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_HIDEWINDOW_FLAG or redrawFlag).toUInt()
-                        )
-                    } else {
-                        ShowWindow(buddy, SW_HIDE)
+                    syncCachedVisibleBit(h, false)
+                    if (GetParent(hwnd) != parking) {
+                        SetParent(hwnd, parking)
                     }
-                    if (GetParent(buddy) != parking) {
-                        SetParent(buddy, parking)
+                    val buddy = h.buddyHwnd
+                    if (buddy != null && IsWindow(buddy) != 0) {
+                        ShowWindow(buddy, SW_HIDE)
+                        if (GetParent(buddy) != parking) {
+                            SetParent(buddy, parking)
+                        }
                     }
                 }
             }
+
+            for (h in toUnparkHidden) {
+                viewportCulledHandles.add(h)
+                val wasParked = viewportParkedHandles.remove(h)
+                val hwnd = h.hwnd ?: continue
+                if (IsWindow(hwnd) == 0) continue
+                val targetParent = h.parentHwnd
+                if (wasParked && targetParent != null && IsWindow(targetParent) != 0 && GetParent(hwnd) != targetParent) {
+                    SetParent(hwnd, targetParent)
+                    val buddy = h.buddyHwnd
+                    if (buddy != null && IsWindow(buddy) != 0 && GetParent(buddy) != targetParent) {
+                        SetParent(buddy, targetParent)
+                    }
+                    culledBoundsDirtyHandles.add(h)
+                }
+            }
+
+            for (h in toShow) {
+                viewportCulledHandles.remove(h)
+                val wasParked = viewportParkedHandles.remove(h)
+                val boundsDirty = culledBoundsDirtyHandles.remove(h)
+                val hwnd = h.hwnd ?: continue
+                if (IsWindow(hwnd) == 0) continue
+                val targetParent = h.parentHwnd
+                var reparented = false
+                if (targetParent != null && IsWindow(targetParent) != 0 && (wasParked || GetParent(hwnd) != targetParent)) {
+                    if (GetParent(hwnd) != targetParent) {
+                        SetParent(hwnd, targetParent)
+                        reparented = true
+                    }
+                    val buddy = h.buddyHwnd
+                    if (buddy != null && IsWindow(buddy) != 0 && GetParent(buddy) != targetParent) {
+                        SetParent(buddy, targetParent)
+                    }
+                }
+                val show = h.effectiveVisible && h.effectiveOpacity > 0.001f
+                if (!show) continue
+                if ((reparented || boundsDirty) && h.lastAppliedW > 0 && h.lastAppliedH > 0 && h.lastAppliedX != Int.MIN_VALUE) {
+                    val flags = (SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW).toUInt()
+                    SetWindowPos(hwnd, null, h.lastAppliedX, h.lastAppliedY, h.lastAppliedW, h.lastAppliedH, flags)
+                } else {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+                }
+                syncCachedVisibleBit(h, true)
+                val buddy = h.buddyHwnd
+                if (buddy != null && IsWindow(buddy) != 0) {
+                    ShowWindow(buddy, SW_SHOWNOACTIVATE)
+                }
+            }
+            return
         }
+
+        val redrawFlag = SWP_NOREDRAW_FLAG or SWP_NOCOPYBITS_FLAG
+        val hideFlags = (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_HIDEWINDOW_FLAG or redrawFlag).toUInt()
+        val showSamePosFlags = (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW or redrawFlag).toUInt()
+        val showMoveFlags = (SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW or redrawFlag).toUInt()
 
         for (h in toUnparkHidden) {
             viewportCulledHandles.add(h)
@@ -621,6 +705,46 @@ object Win32ControlMessageRouter {
             }
         }
 
+        class CullSwpOp(
+            val parent: HWND?,
+            val hwnd: HWND,
+            val x: Int,
+            val y: Int,
+            val w: Int,
+            val h: Int,
+            val flags: UInt
+        )
+
+        val estCount = toHide.size + toPark.size + toShow.size
+        val swpOps = ArrayList<CullSwpOp>(estCount)
+
+        for (h in toHide) {
+            viewportCulledHandles.add(h)
+            val hwnd = h.hwnd ?: continue
+            if (IsWindow(hwnd) == 0) continue
+            swpOps.add(CullSwpOp(GetParent(hwnd), hwnd, 0, 0, 0, 0, hideFlags))
+            syncCachedVisibleBit(h, false)
+            val buddy = h.buddyHwnd
+            if (buddy != null && IsWindow(buddy) != 0) {
+                swpOps.add(CullSwpOp(GetParent(buddy), buddy, 0, 0, 0, 0, hideFlags))
+            }
+        }
+
+        if (parking != null) {
+            for (h in toPark) {
+                viewportCulledHandles.add(h)
+                viewportParkedHandles.add(h)
+                val hwnd = h.hwnd ?: continue
+                if (IsWindow(hwnd) == 0) continue
+                swpOps.add(CullSwpOp(GetParent(hwnd), hwnd, 0, 0, 0, 0, hideFlags))
+                syncCachedVisibleBit(h, false)
+                val buddy = h.buddyHwnd
+                if (buddy != null && IsWindow(buddy) != 0) {
+                    swpOps.add(CullSwpOp(GetParent(buddy), buddy, 0, 0, 0, 0, hideFlags))
+                }
+            }
+        }
+
         for (h in toShow) {
             viewportCulledHandles.remove(h)
             val wasParked = viewportParkedHandles.remove(h)
@@ -629,48 +753,81 @@ object Win32ControlMessageRouter {
             if (IsWindow(hwnd) == 0) continue
             val targetParent = h.parentHwnd
             var reparented = false
+            var curParent: HWND? = null
             if (targetParent != null && IsWindow(targetParent) != 0 && (wasParked || GetParent(hwnd) != targetParent)) {
                 if (GetParent(hwnd) != targetParent) {
                     SetParent(hwnd, targetParent)
                     reparented = true
                 }
+                curParent = targetParent
                 val buddy = h.buddyHwnd
                 if (buddy != null && IsWindow(buddy) != 0 && GetParent(buddy) != targetParent) {
                     SetParent(buddy, targetParent)
                 }
+            } else {
+                curParent = GetParent(hwnd)
             }
             val show = h.effectiveVisible && h.effectiveOpacity > 0.001f
             if (!show) continue
             if ((reparented || boundsDirty) && h.lastAppliedW > 0 && h.lastAppliedH > 0 && h.lastAppliedX != Int.MIN_VALUE) {
-                val flags = (SWP_NOZORDER or SWP_NOACTIVATE or redrawFlag or SWP_SHOWWINDOW).toUInt()
-                SetWindowPos(hwnd, null, h.lastAppliedX, h.lastAppliedY, h.lastAppliedW, h.lastAppliedH, flags)
-            } else if (suppressRedraw) {
-                SetWindowPos(
-                    hwnd,
-                    null,
-                    0,
-                    0,
-                    0,
-                    0,
-                    (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW or redrawFlag).toUInt()
-                )
+                swpOps.add(CullSwpOp(curParent, hwnd, h.lastAppliedX, h.lastAppliedY, h.lastAppliedW, h.lastAppliedH, showMoveFlags))
             } else {
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+                swpOps.add(CullSwpOp(curParent, hwnd, 0, 0, 0, 0, showSamePosFlags))
             }
+            syncCachedVisibleBit(h, true)
             val buddy = h.buddyHwnd
             if (buddy != null && IsWindow(buddy) != 0) {
-                if (suppressRedraw) {
-                    SetWindowPos(
-                        buddy,
-                        null,
-                        0,
-                        0,
-                        0,
-                        0,
-                        (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW or redrawFlag).toUInt()
-                    )
-                } else {
-                    ShowWindow(buddy, SW_SHOWNOACTIVATE)
+                swpOps.add(CullSwpOp(GetParent(buddy), buddy, 0, 0, 0, 0, showSamePosFlags))
+            }
+        }
+
+        var idx = 0
+        val total = swpOps.size
+        while (idx < total) {
+            val batchParent = swpOps[idx].parent
+            var end = idx + 1
+            while (end < total && swpOps[end].parent == batchParent) {
+                end++
+            }
+            val runLen = end - idx
+            if (batchParent == null || runLen <= 1) {
+                for (j in idx until end) {
+                    val op = swpOps[j]
+                    SetWindowPos(op.hwnd, null, op.x, op.y, op.w, op.h, op.flags)
+                }
+            } else {
+                var hdwp = BeginDeferWindowPos(runLen)
+                for (j in idx until end) {
+                    val op = swpOps[j]
+                    if (hdwp != null) {
+                        val next = DeferWindowPos(hdwp, op.hwnd, null, op.x, op.y, op.w, op.h, op.flags)
+                        if (next != null) {
+                            hdwp = next
+                        } else {
+                            hdwp = null
+                            SetWindowPos(op.hwnd, null, op.x, op.y, op.w, op.h, op.flags)
+                        }
+                    } else {
+                        SetWindowPos(op.hwnd, null, op.x, op.y, op.w, op.h, op.flags)
+                    }
+                }
+                if (hdwp != null) {
+                    EndDeferWindowPos(hdwp)
+                }
+            }
+            idx = end
+        }
+
+        if (parking != null) {
+            for (h in toPark) {
+                val hwnd = h.hwnd ?: continue
+                if (IsWindow(hwnd) == 0) continue
+                if (GetParent(hwnd) != parking) {
+                    SetParent(hwnd, parking)
+                }
+                val buddy = h.buddyHwnd
+                if (buddy != null && IsWindow(buddy) != 0 && GetParent(buddy) != parking) {
+                    SetParent(buddy, parking)
                 }
             }
         }
@@ -691,55 +848,162 @@ object Win32ControlMessageRouter {
      * Attaches [child] onto [parentHwnd] using `SetParent`, updating `WS_CHILD` / `WS_CLIPSIBLINGS`
      * styles, visibility, enabled state, opacity, tooltip, and dark-mode theme cleanly.
      */
-    fun attachChildHwnd(child: Win32HwndHandle, parentHwnd: HWND) {
-        val hwnd = child.hwnd ?: return
-        if (IsWindow(hwnd) == 0 || IsWindow(parentHwnd) == 0) return
+    fun attachChildHwnd(
+        child: Win32HwndHandle,
+        parentHwnd: HWND,
+        deferShowForLayout: Boolean = false
+    ): Boolean {
+        val hwnd = child.hwnd ?: return false
+        if (IsWindow(hwnd) == 0 || IsWindow(parentHwnd) == 0) return false
         val currentParent = GetParent(hwnd)
-        val wasReparented = currentParent != parentHwnd || child.parentHwnd != parentHwnd
+        val hwReparented = currentParent != parentHwnd
+        val wasDetachedFromSameParent = !hwReparented && child.parentHwnd != parentHwnd
         val shouldShow = shouldShowChildHwnd(child)
-        if (wasReparented) {
-            var style = GetWindowLongPtrW(hwnd, GWL_STYLE).toInt()
-            style = (style and WS_POPUP.toInt().inv()) or WS_CHILD or WS_CLIPSIBLINGS
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style.toLong())
+        val inScrollScope = DesktopNativeWidget.activeViewportScrollScopeCount.value > 0
+        val deferShowInLayout = inScrollScope || deferShowForLayout
+        fun setChildHwndVisible(targetHwnd: HWND, show: Boolean) {
+            if (deferShowInLayout) {
+                SetWindowPos(
+                    targetHwnd,
+                    null,
+                    0,
+                    0,
+                    0,
+                    0,
+                    (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or
+                        (if (show) SWP_SHOWWINDOW else SWP_HIDEWINDOW_FLAG) or
+                        SWP_NOREDRAW_FLAG or SWP_NOSENDCHANGING_FLAG).toUInt()
+                )
+            } else {
+                ShowWindow(targetHwnd, if (show) SW_SHOWNOACTIVATE else SW_HIDE)
+            }
+        }
+        if (hwReparented) {
+            val oldStyle = GetWindowLongPtrW(hwnd, GWL_STYLE).toInt()
+            val baseStyle = (oldStyle and WS_POPUP.toInt().inv()) or WS_CHILD or WS_CLIPSIBLINGS
+            val deferShowInScroll = deferShowInLayout && shouldShow
+            val newStyle = if (deferShowInScroll) (baseStyle and WS_VISIBLE.inv()) else baseStyle
+            if (newStyle != oldStyle) {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, newStyle.toLong())
+            }
             SetParent(hwnd, parentHwnd)
             child.parentHwnd = parentHwnd
-            child.dwStyle = style.toLong()
+            child.dwStyle = newStyle.toLong()
+            lastBatchOrderByParent.remove(parentHwnd.toLong())
+            invalidateLayoutBatchCacheAncestors(entriesByHwnd[parentHwnd.toLong()])
+            invalidateLayoutBatchCacheAncestors(child)
             Win32RetainedControlPaintCache.invalidate(hwnd)
-            Win32StyledWidgetHelper.invalidateAncestorBackgroundCache()
-            SetWindowPos(
-                hwnd,
-                null,
-                0,
-                0,
-                0,
-                0,
-                (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED).toUInt()
-            )
-            ShowWindow(hwnd, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
-            EnableWindow(hwnd, if (child.effectiveEnabled) 1 else 0)
-            applyOpacity(child, child.effectiveOpacity)
-            Win32DwmUxThemeBridge.setControlWindowTheme(hwnd, Win32NativeWindowHost.isEffectivelyDarkTheme())
+            if (!inScrollScope || child.isInsideIsolatedStageSubtree()) {
+                Win32LayeredStageHostHwnd.invalidateEnclosingStageHostForHwnd(hwnd)
+            }
+            if (inScrollScope) {
+                Win32StyledWidgetHelper.invalidateSubtreeBackdropCache(child)
+            } else {
+                Win32StyledWidgetHelper.invalidateSubtreeAndDirectSiblingsBackdropCache(child, parentHwnd)
+            }
+            val frameStyleChanged = (oldStyle and WS_POPUP.toInt()) != 0 || (oldStyle and WS_CHILD) == 0
+            if (frameStyleChanged) {
+                SetWindowPos(
+                    hwnd,
+                    null,
+                    0,
+                    0,
+                    0,
+                    0,
+                    (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED).toUInt()
+                )
+            }
+            if (deferShowInScroll) {
+                syncCachedVisibleBit(child, false)
+                child.lastAppliedX = Int.MIN_VALUE
+            } else {
+                val hasVisibleStyle = (newStyle and WS_VISIBLE) != 0
+                if (hasVisibleStyle != shouldShow) {
+                    setChildHwndVisible(hwnd, shouldShow)
+                    syncCachedVisibleBit(child, shouldShow)
+                    if (deferShowInLayout && shouldShow) {
+                        child.lastAppliedX = Int.MIN_VALUE
+                    }
+                }
+            }
+            if (((oldStyle and WS_DISABLED_STYLE) == 0) != child.effectiveEnabled) {
+                EnableWindow(hwnd, if (child.effectiveEnabled) 1 else 0)
+            }
+            if (child.effectiveOpacity < 0.996f || (child.dwExStyle and WS_EX_LAYERED.toLong()) != 0L) {
+                applyOpacity(child, child.effectiveOpacity)
+            }
+            val needsWindowTheme = !child.actualWin32ClassName.startsWith("GenericUI") ||
+                child.actualWin32ClassName == "GenericUIScrollViewW" ||
+                (newStyle and (Win32HwndHandle.WS_VSCROLL_STYLE or Win32HwndHandle.WS_HSCROLL_STYLE)) != 0
+            if (needsWindowTheme) {
+                val isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
+                val hwndKey = hwnd.toLong()
+                if (appliedDarkThemeByHwnd[hwndKey] != isDark) {
+                    Win32DwmUxThemeBridge.setControlWindowTheme(hwnd, isDark)
+                    appliedDarkThemeByHwnd[hwndKey] = isDark
+                }
+            }
             val tip = child.tooltipText
             if (!tip.isNullOrBlank()) {
                 applyTooltip(child, tip)
             }
-            syncFocusable(child)
+            val effFocusable = child.isEffectivelyFocusable()
+            if (child.lastSyncedEffectiveFocusable != effFocusable || !effFocusable || child.hadTabStop) {
+                syncFocusable(child)
+            }
             (child.ownerImpl as? WindowsStyledTextInputNativeImpl)?.onContainerReparented()
         } else {
-            val hasVisibleStyle = (GetWindowLongPtrW(hwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
-            if (hasVisibleStyle != shouldShow) {
-                ShowWindow(hwnd, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
+            if (wasDetachedFromSameParent) {
+                child.parentHwnd = parentHwnd
+                child.lastAppliedX = Int.MIN_VALUE
+            }
+            val deferShowInScroll = deferShowInLayout && shouldShow &&
+                ((child.dwStyle and WS_VISIBLE.toLong()) == 0L || wasDetachedFromSameParent)
+            if (deferShowInScroll) {
+                syncCachedVisibleBit(child, false)
+                child.lastAppliedX = Int.MIN_VALUE
+            } else {
+                val hasVisibleStyle = (GetWindowLongPtrW(hwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                if (hasVisibleStyle != shouldShow) {
+                    setChildHwndVisible(hwnd, shouldShow)
+                    syncCachedVisibleBit(child, shouldShow)
+                    if (deferShowInLayout && shouldShow) {
+                        child.lastAppliedX = Int.MIN_VALUE
+                    }
+                } else {
+                    syncCachedVisibleBit(child, hasVisibleStyle)
+                }
+            }
+            if (wasDetachedFromSameParent) {
+                val sec = child.secondaryHwnd
+                if (sec != null && IsWindow(sec) != 0) {
+                    val secVis = (GetWindowLongPtrW(sec, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                    if (secVis != shouldShow) {
+                        setChildHwndVisible(sec, shouldShow)
+                    }
+                }
+                val sec2 = child.secondaryHwnd2
+                if (sec2 != null && IsWindow(sec2) != 0) {
+                    val sec2Vis = (GetWindowLongPtrW(sec2, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                    if (sec2Vis != shouldShow) {
+                        setChildHwndVisible(sec2, shouldShow)
+                    }
+                }
             }
         }
         val buddy = child.buddyHwnd
         if (buddy != null && IsWindow(buddy) != 0) {
             if (GetParent(buddy) != parentHwnd) {
                 SetParent(buddy, parentHwnd)
-                ShowWindow(buddy, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
-            } else if (wasReparented) {
-                ShowWindow(buddy, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
+                setChildHwndVisible(buddy, shouldShow)
+            } else if (hwReparented || wasDetachedFromSameParent) {
+                val buddyVis = (GetWindowLongPtrW(buddy, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                if (buddyVis != shouldShow) {
+                    setChildHwndVisible(buddy, shouldShow)
+                }
             }
         }
+        return hwReparented
     }
 
     private fun syncAuxHwndTabStop(hwnd: HWND?, focusable: Boolean) {
@@ -760,6 +1024,12 @@ object Win32ControlMessageRouter {
 
     fun syncFocusable(handle: Win32HwndHandle) {
         val effective = handle.isEffectivelyFocusable()
+        if (handle.lastSyncedEffectiveFocusable == effective &&
+            (!effective || !handle.hadTabStop)
+        ) {
+            return
+        }
+        handle.lastSyncedEffectiveFocusable = effective
         val primary = handle.hwnd
         if (primary != null && IsWindow(primary) != 0) {
             val curStyle = GetWindowLongPtrW(primary, GWL_STYLE).toLong()
@@ -811,21 +1081,57 @@ object Win32ControlMessageRouter {
      * Parks [child] and any auxiliary `HWND`s back inside the hidden [getOrCreateParkingHwnd] when
      * removed from a container.
      */
-    fun detachChildHwnd(child: Win32HwndHandle) {
-        val parking = getOrCreateParkingHwnd()
+    fun detachChildHwnd(
+        child: Win32HwndHandle,
+        parkToHiddenHost: Boolean = true,
+        suppressRedraw: Boolean = false
+    ) {
+        val parking = if (parkToHiddenHost) getOrCreateParkingHwnd() else null
         fun hideAndPark(auxHwnd: HWND?) {
             if (auxHwnd != null && IsWindow(auxHwnd) != 0) {
-                ShowWindow(auxHwnd, SW_HIDE)
-                if (GetParent(auxHwnd) != parking) {
+                if (suppressRedraw) {
+                    val hasVisibleStyle = (GetWindowLongPtrW(auxHwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                    if (hasVisibleStyle) {
+                        SetWindowPos(
+                            auxHwnd,
+                            null,
+                            0,
+                            0,
+                            0,
+                            0,
+                            (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or SWP_HIDEWINDOW_FLAG or SWP_NOREDRAW_FLAG or SWP_NOSENDCHANGING_FLAG).toUInt()
+                        )
+                    }
+                } else {
+                    ShowWindow(auxHwnd, SW_HIDE)
+                }
+                if (parking != null && GetParent(auxHwnd) != parking) {
                     SetParent(auxHwnd, parking)
                 }
             }
         }
         hideAndPark(child.hwnd)
+        if (child.hwnd != null) {
+            syncCachedVisibleBit(child, false)
+        }
         viewportCulledHandles.remove(child)
         viewportParkedHandles.remove(child)
         culledBoundsDirtyHandles.remove(child)
-        Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(child.hwnd)
+        if (parkToHiddenHost) {
+            Win32LayeredStageHostHwnd.invalidateEnclosingStageHostForHwnd(child.hwnd)
+            val oldParentHwnd = child.parentHwnd
+            if (DesktopNativeWidget.activeViewportScrollScopeCount.value > 0) {
+                Win32StyledWidgetHelper.invalidateSubtreeBackdropCache(child)
+            } else {
+                Win32StyledWidgetHelper.invalidateSubtreeAndDirectSiblingsBackdropCache(child, oldParentHwnd)
+            }
+            oldParentHwnd?.let {
+                lastBatchOrderByParent.remove(it.toLong())
+                invalidateLayoutBatchCacheAncestors(entriesByHwnd[it.toLong()])
+            }
+        } else {
+            child.lastAppliedX = Int.MIN_VALUE
+        }
         child.parentHwnd = null
         hideAndPark(child.buddyHwnd)
         hideAndPark(child.secondaryHwnd)
@@ -836,6 +1142,7 @@ object Win32ControlMessageRouter {
      * Destroys the child `HWND`(s) owned by [handle] and frees GDI font/brush handles.
      */
     fun destroyHandle(handle: Win32HwndHandle) {
+        Win32LayeredStageHostHwnd.removePendingRelayoutHandle(handle)
         viewportCulledHandles.remove(handle)
         viewportParkedHandles.remove(handle)
         culledBoundsDirtyHandles.remove(handle)
@@ -854,9 +1161,19 @@ object Win32ControlMessageRouter {
             if (IsWindow(buddy) != 0) DestroyWindow(buddy)
             handle.buddyHwnd = null
         }
+        handle.parentHwnd?.let {
+            lastBatchOrderByParent.remove(it.toLong())
+            invalidateLayoutBatchCacheAncestors(entriesByHwnd[it.toLong()])
+        }
+        handle.lastLayoutBatchSubtreeVer = -1L
         handle.hwnd?.let { hwnd ->
-            entriesByHwnd.remove(hwnd.toLong())
-            Win32RetainedControlPaintCache.invalidate(hwnd)
+            val hwndKey = hwnd.toLong()
+            entriesByHwnd.remove(hwndKey)
+            lastBatchOrderByParent.remove(hwndKey)
+            appliedDarkThemeByHwnd.remove(hwndKey)
+            Win32RetainedControlPaintCache.remove(hwnd)
+            Win32ScrollViewCompositor.invalidateBackbufferForHwnd(hwnd)
+            Win32LayeredStageHostHwnd.unregisterStageHost(hwnd)
             Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(hwnd)
             removeTooltipTool(hwnd)
             if (hoveredEntry === handle) hoveredEntry = null
@@ -867,6 +1184,7 @@ object Win32ControlMessageRouter {
             handle.hwnd = null
         }
         handle.parentHwnd = null
+        handle.lastAppliedX = Int.MIN_VALUE
         handle.releaseWin32GdiResources()
     }
 
@@ -893,7 +1211,12 @@ object Win32ControlMessageRouter {
         offsetX: Int = 0,
         offsetY: Int = 0,
         recursive: Boolean = true,
-        suppressRedraw: Boolean = false
+        suppressRedraw: Boolean = false,
+        useNoRedrawWithManualInvalidate: Boolean = false,
+        skipZOrderSync: Boolean = false,
+        includeFrameInvalidate: Boolean = false,
+        recordBatchCacheWhenSuppressed: Boolean = false,
+        parentScreenPosChanged: Boolean = false
     ) {
         if (IsWindow(parentHwnd) == 0 || children.isEmpty()) return
 
@@ -924,10 +1247,13 @@ object Win32ControlMessageRouter {
             val w: Int,
             val h: Int,
             val zIndex: Int,
-            val order: Int
+            val order: Int,
+            val needsShow: Boolean,
+            var alreadyRecursed: Boolean = false
         )
 
         val entries = ArrayList<ChildPos>(children.size)
+        var reparentedHandles: HashSet<Win32HwndHandle>? = null
         for ((idx, impl) in children.withIndex()) {
             if (impl is DesktopPopoverNativeImpl<*> || impl is DesktopDialogWindowNativeImpl<*>) continue
             val handle = impl.nativeWidget as? Win32HwndHandle ?: continue
@@ -947,12 +1273,31 @@ object Win32ControlMessageRouter {
             }
             Win32InteractiveSurfaceHwnd.ensureSurfaceChildHwnd(handle, impl)
             val hwnd = handle.hwnd ?: continue
-            if (IsWindow(hwnd) == 0) continue
             val culled = isViewportCulled(handle)
-            if (!culled || handle.parentHwnd != effectiveParentHwnd) {
-                viewportParkedHandles.remove(handle)
-                attachChildHwnd(handle, effectiveParentHwnd)
+            val shouldShow = shouldShowChildHwnd(handle)
+            val cachedVisible = (handle.dwStyle and WS_VISIBLE.toLong()) != 0L
+            val isDeferredHiddenShow = !culled &&
+                handle.parentHwnd == effectiveParentHwnd &&
+                !isViewportParked(handle) &&
+                handle.buddyHwnd == null &&
+                !cachedVisible &&
+                shouldShow
+            val alreadyAttachedClean = !culled &&
+                handle.parentHwnd == effectiveParentHwnd &&
+                handle.lastAppliedX != Int.MIN_VALUE &&
+                !isViewportParked(handle) &&
+                handle.buddyHwnd == null &&
+                cachedVisible == shouldShow
+            if (!alreadyAttachedClean && !isDeferredHiddenShow) {
+                if (IsWindow(hwnd) == 0) continue
+                if (!culled || handle.parentHwnd != effectiveParentHwnd) {
+                    viewportParkedHandles.remove(handle)
+                    if (attachChildHwnd(handle, effectiveParentHwnd)) {
+                        (reparentedHandles ?: HashSet<Win32HwndHandle>().also { reparentedHandles = it }).add(handle)
+                    }
+                }
             }
+            val needsShow = !culled && shouldShow && (handle.dwStyle and WS_VISIBLE.toLong()) == 0L
             val rect = impl.nativeWidget.bounds
             val x = rect.x + offsetX
             val y = rect.y + offsetY
@@ -976,24 +1321,36 @@ object Win32ControlMessageRouter {
                         impl.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
                         offsetX = subOffsetX,
                         offsetY = subOffsetY,
-                        recursive = true
+                        recursive = true,
+                        suppressRedraw = suppressRedraw,
+                        useNoRedrawWithManualInvalidate = useNoRedrawWithManualInvalidate,
+                        recordBatchCacheWhenSuppressed = recordBatchCacheWhenSuppressed
                     )
                 }
                 continue
             }
-            entries.add(ChildPos(impl, handle, hwnd, x, y, w, h, handle.desiredZIndex, idx))
+            entries.add(ChildPos(impl, handle, hwnd, x, y, w, h, handle.desiredZIndex, idx, needsShow))
         }
         if (entries.isEmpty()) return
 
-        val redrawFlag = if (suppressRedraw) SWP_NOREDRAW_FLAG else 0
-        if (!recursive && entries.size == 1) {
+        val useNoRedraw = suppressRedraw || useNoRedrawWithManualInvalidate
+        val redrawFlag = if (useNoRedraw) SWP_NOREDRAW_FLAG else 0
+        if (!recursive && entries.size == 1 && !entries[0].needsShow) {
             val item = entries[0]
             val isCombo = item.handle.actualWin32ClassName.equals("ComboBox", ignoreCase = true)
             val buddy = item.handle.buddyHwnd
             if (!isCombo && buddy == null && item.handle.lastAppliedW == item.w && item.handle.lastAppliedH == item.h) {
                 if (item.handle.lastAppliedX != item.x || item.handle.lastAppliedY != item.y) {
+                    val prevX = item.handle.lastAppliedX
+                    val prevY = item.handle.lastAppliedY
                     item.handle.lastAppliedX = item.x
                     item.handle.lastAppliedY = item.y
+                    var singleFlags = SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or redrawFlag
+                    if (item.handle.actualWin32ClassName.startsWith("GenericUI") ||
+                        (item.handle.actualWin32ClassName == "Static" && item.handle.isTransparentCtlColor)
+                    ) {
+                        singleFlags = singleFlags or SWP_NOCOPYBITS_FLAG or SWP_NOSENDCHANGING_FLAG
+                    }
                     SetWindowPos(
                         item.hwnd,
                         null,
@@ -1001,97 +1358,465 @@ object Win32ControlMessageRouter {
                         item.y,
                         0,
                         0,
-                        (SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or redrawFlag).toUInt()
+                        singleFlags.toUInt()
                     )
+                    if (useNoRedrawWithManualInvalidate && !suppressRedraw) {
+                        if (item.w > 0 && item.h > 0) {
+                            val uL = if (prevX != Int.MIN_VALUE) minOf(prevX, item.x) else item.x
+                            val uT = if (prevX != Int.MIN_VALUE) minOf(prevY, item.y) else item.y
+                            val uR = if (prevX != Int.MIN_VALUE) maxOf(prevX + item.w, item.x + item.w) else item.x + item.w
+                            val uB = if (prevX != Int.MIN_VALUE) maxOf(prevY + item.h, item.y + item.h) else item.y + item.h
+                            if (uR > uL && uB > uT) {
+                                val uRc = scratchUnionDirtyRc ?: nativeHeap.alloc<RECT>().also { scratchUnionDirtyRc = it }
+                                uRc.left = uL
+                                uRc.top = uT
+                                uRc.right = uR
+                                uRc.bottom = uB
+                                InvalidateRect(effectiveParentHwnd, uRc.ptr, 0)
+                            }
+                        }
+                        if (item.handle.children.isNotEmpty()) {
+                            RedrawWindow(item.hwnd, null, null, (RDW_INVALIDATE or RDW_ALLCHILDREN).toUInt())
+                        } else {
+                            InvalidateRect(item.hwnd, null, 0)
+                        }
+                    }
                 }
                 return
             }
         }
 
-        // Sort ascending by (zIndex, order); iterate descending when chaining HWND_TOP -> prevHwnd
-        // so higher zIndex siblings sit in front (Win32 Z-order first = topmost).
-        entries.sortWith(compareBy<ChildPos> { it.zIndex }.thenBy { it.order })
-        val deferCount = entries.sumOf { if (it.handle.buddyHwnd != null) 2L else 1L }.toInt()
-        var hdwp = BeginDeferWindowPos(deferCount)
-        var prevHwnd: HWND? = HWND_TOP
-        val comboListToAdjust = ArrayList<Pair<HWND, Int>>()
-        val repaintsNeeded = ArrayList<HWND>()
-        val batchFlags = (SWP_NOACTIVATE or redrawFlag).toUInt()
-
-        for (i in entries.indices.reversed()) {
-            val item = entries[i]
-            val isCombo = item.handle.actualWin32ClassName.equals("ComboBox", ignoreCase = true)
-            val buddy = item.handle.buddyHwnd
-            val spinnerW = if (buddy != null && IsWindow(buddy) != 0 && item.w > 24) 18 else 0
-            val mainW = (item.w - spinnerW).coerceAtLeast(0)
-            val deferH = if (isCombo) maxOf(item.h, 260) else item.h
-
-            val sizeChanged = item.handle.lastAppliedW != mainW || item.handle.lastAppliedH != item.h
-            item.handle.lastAppliedX = item.x
-            item.handle.lastAppliedY = item.y
-            item.handle.lastAppliedW = mainW
-            item.handle.lastAppliedH = item.h
-
-            if (hdwp != null) {
-                hdwp = DeferWindowPos(
-                    hdwp,
-                    item.hwnd,
-                    prevHwnd,
-                    item.x,
-                    item.y,
-                    mainW,
-                    deferH,
-                    batchFlags
-                )
-            } else {
-                SetWindowPos(
-                    item.hwnd,
-                    prevHwnd,
-                    item.x,
-                    item.y,
-                    mainW,
-                    deferH,
-                    batchFlags
-                )
+        // Sort ascending by (zIndex, order) only when needed; iterate descending when chaining
+        // HWND_TOP -> prevHwnd so higher zIndex siblings sit in front (Win32 Z-order first = topmost).
+        var needsSort = false
+        for (i in 1 until entries.size) {
+            val a = entries[i - 1]
+            val b = entries[i]
+            if (a.zIndex > b.zIndex || (a.zIndex == b.zIndex && a.order > b.order)) {
+                needsSort = true
+                break
             }
-            prevHwnd = item.hwnd
+        }
+        if (needsSort) {
+            entries.sortWith(compareBy<ChildPos> { it.zIndex }.thenBy { it.order })
+        }
 
-            if (buddy != null && IsWindow(buddy) != 0 && spinnerW > 0) {
-                if (hdwp != null) {
-                    hdwp = DeferWindowPos(
-                        hdwp,
-                        buddy,
-                        prevHwnd,
-                        item.x + mainW,
-                        item.y,
-                        spinnerW,
-                        item.h,
-                        batchFlags
-                    )
-                } else {
-                    SetWindowPos(
-                        buddy,
-                        prevHwnd,
-                        item.x + mainW,
-                        item.y,
-                        spinnerW,
-                        item.h,
-                        batchFlags
-                    )
+        val effectiveSkipZOrder = skipZOrderSync && !needsSort && entries.all { it.zIndex == 0 }
+        val parentKey = effectiveParentHwnd.toLong()
+        val prevOrder = lastBatchOrderByParent[parentKey]
+        val anyReparented = reparentedHandles != null
+        var zOrderChanged = !effectiveSkipZOrder && (anyReparented || prevOrder == null || prevOrder.size != entries.size)
+        if (!effectiveSkipZOrder && !zOrderChanged && prevOrder != null) {
+            for (i in entries.indices) {
+                if (prevOrder[i] != entries[i].hwnd.toLong()) {
+                    zOrderChanged = true
+                    break
                 }
-                prevHwnd = buddy
-            }
-
-            if (isCombo && item.h > 6) {
-                comboListToAdjust.add(item.hwnd to item.h)
-            }
-            if (sizeChanged && item.handle.actualWin32ClassName.startsWith("GenericUI")) {
-                repaintsNeeded.add(item.hwnd)
             }
         }
 
-        if (hdwp != null) {
-            EndDeferWindowPos(hdwp)
+        if (recursive) {
+            for (item in entries) {
+                if (item.needsShow && item.impl is WindowsTabContainerNativeImpl) {
+                    item.impl.layoutPagesInDisplayRect(suppressRedraw = true)
+                    continue
+                }
+                if (item.needsShow &&
+                    item.impl is DesktopBaseContainerNativeImpl<*> &&
+                    item.impl !is WindowsLazyListNativeImpl &&
+                    item.impl !is WindowsTabContainerNativeImpl &&
+                    item.impl !is DesktopPopoverNativeImpl<*> &&
+                    item.impl !is DesktopDialogWindowNativeImpl<*>
+                ) {
+                    val subOffsetX = -item.impl.getScrollX()
+                    val subOffsetY = -item.impl.getScrollY()
+                    val childH = item.handle
+                    val childCanSkip = lastBatchOrderByParent.containsKey(item.hwnd.toLong()) &&
+                        childH.lastLayoutBatchSubtreeVer == childH.subtreeMutationVersion &&
+                        childH.lastLayoutBatchSubtreeAttrVer == childH.subtreeAttrMutationVersion &&
+                        childH.lastLayoutBatchScrollX == subOffsetX &&
+                        childH.lastLayoutBatchScrollY == subOffsetY
+                    if (!childCanSkip) {
+                        val propagateSkipZ = effectiveSkipZOrder &&
+                            childH.actualWin32ClassName != "GenericUILayeredStageHostW" &&
+                            !Win32LayeredStageHostHwnd.isLayeredStageContainer(item.impl)
+                        layoutChildrenBatch(
+                            item.hwnd,
+                            item.impl.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
+                            subOffsetX,
+                            subOffsetY,
+                            recursive = true,
+                            suppressRedraw = true,
+                            useNoRedrawWithManualInvalidate = false,
+                            skipZOrderSync = propagateSkipZ,
+                            recordBatchCacheWhenSuppressed = true,
+                            parentScreenPosChanged = true
+                        )
+                    }
+                    item.alreadyRecursed = true
+                }
+            }
+        }
+
+        val comboListToAdjust = ArrayList<Pair<HWND, Int>>()
+        val repaintsNeeded = ArrayList<HWND>()
+        val containerRepaintsNeeded = ArrayList<HWND>()
+        var sizeChangedHandles: HashSet<Win32HwndHandle>? = null
+        var movedHandles: HashSet<Win32HwndHandle>? = null
+        val batchFlags = (SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or redrawFlag).toUInt()
+        var dirtyUnionL = Int.MAX_VALUE
+        var dirtyUnionT = Int.MAX_VALUE
+        var dirtyUnionR = Int.MIN_VALUE
+        var dirtyUnionB = Int.MIN_VALUE
+        fun expandDirtyUnion(l: Int, t: Int, r: Int, b: Int) {
+            if (r > l && b > t) {
+                if (l < dirtyUnionL) dirtyUnionL = l
+                if (t < dirtyUnionT) dirtyUnionT = t
+                if (r > dirtyUnionR) dirtyUnionR = r
+                if (b > dirtyUnionB) dirtyUnionB = b
+            }
+        }
+
+        batchingHostLayoutDepth++
+        try {
+        if (!zOrderChanged) {
+            val changedItems = ArrayList<ChildPos>()
+            var changedDeferCount = 0
+            for (i in entries.indices) {
+                val item = entries[i]
+                val isCombo = item.handle.actualWin32ClassName.equals("ComboBox", ignoreCase = true)
+                val buddy = item.handle.buddyHwnd
+                val spinnerW = if (buddy != null && IsWindow(buddy) != 0 && item.w > 24) 18 else 0
+                val mainW = (item.w - spinnerW).coerceAtLeast(0)
+                val posChanged = item.handle.lastAppliedX != item.x || item.handle.lastAppliedY != item.y
+                val sizeChanged = item.handle.lastAppliedW != mainW || item.handle.lastAppliedH != item.h
+                if (posChanged || sizeChanged || item.needsShow) {
+                    changedItems.add(item)
+                    changedDeferCount += if (spinnerW > 0) 2 else 1
+                } else if (isCombo && item.h > 6) {
+                    // Bounds unchanged
+                }
+            }
+            if (changedItems.isNotEmpty()) {
+                val singleItem = if (changedItems.size == 1 && changedDeferCount == 1) changedItems[0] else null
+                if (singleItem != null) {
+                    val isCombo = singleItem.handle.actualWin32ClassName.equals("ComboBox", ignoreCase = true)
+                    val deferH = if (isCombo) maxOf(singleItem.h, 260) else singleItem.h
+                    val prevX = singleItem.handle.lastAppliedX
+                    val prevY = singleItem.handle.lastAppliedY
+                    val prevW = singleItem.handle.lastAppliedW
+                    val prevH = singleItem.handle.lastAppliedH
+                    val posChanged = prevX != singleItem.x || prevY != singleItem.y
+                    val sizeChanged = prevW != singleItem.w || prevH != singleItem.h
+                    singleItem.handle.lastAppliedX = singleItem.x
+                    singleItem.handle.lastAppliedY = singleItem.y
+                    singleItem.handle.lastAppliedW = singleItem.w
+                    singleItem.handle.lastAppliedH = singleItem.h
+                    var flags = batchFlags or SWP_NOZORDER.toUInt()
+                    if (singleItem.handle.actualWin32ClassName.startsWith("GenericUI") ||
+                        (singleItem.handle.actualWin32ClassName == "Static" && singleItem.handle.isTransparentCtlColor)
+                    ) {
+                        flags = flags or SWP_NOCOPYBITS_FLAG.toUInt() or SWP_NOSENDCHANGING_FLAG.toUInt()
+                    }
+                    if (!posChanged) flags = flags or SWP_NOMOVE.toUInt()
+                    if (!sizeChanged) flags = flags or SWP_NOSIZE.toUInt()
+                    if (singleItem.needsShow) {
+                        flags = flags or SWP_SHOWWINDOW.toUInt()
+                        syncCachedVisibleBit(singleItem.handle, true)
+                    }
+                    SetWindowPos(singleItem.hwnd, null, singleItem.x, singleItem.y, singleItem.w, deferH, flags)
+                    if (sizeChanged) {
+                        (sizeChangedHandles ?: HashSet<Win32HwndHandle>().also { sizeChangedHandles = it }).add(singleItem.handle)
+                    }
+                    val itemScreenPosChanged = posChanged || parentScreenPosChanged
+                    if (itemScreenPosChanged || singleItem.needsShow) {
+                        (movedHandles ?: HashSet<Win32HwndHandle>().also { movedHandles = it }).add(singleItem.handle)
+                    }
+                    if (sizeChanged && isCombo && singleItem.h > 6) {
+                        comboListToAdjust.add(singleItem.hwnd to singleItem.h)
+                    }
+                    val needsSizeRepaint = sizeChanged && singleItem.handle.actualWin32ClassName.startsWith("GenericUI")
+                    val needsManualInvalidate = useNoRedrawWithManualInvalidate && !suppressRedraw && (posChanged || sizeChanged || singleItem.needsShow)
+                    if (needsManualInvalidate) {
+                        if (prevX != Int.MIN_VALUE && prevW > 0 && prevH > 0) {
+                            expandDirtyUnion(prevX, prevY, prevX + prevW, prevY + prevH)
+                        }
+                        if (singleItem.w > 0 && singleItem.h > 0) {
+                            expandDirtyUnion(singleItem.x, singleItem.y, singleItem.x + singleItem.w, singleItem.y + singleItem.h)
+                        }
+                    }
+                    if (needsSizeRepaint || needsManualInvalidate) {
+                        val needsSubtreeRepaint = singleItem.handle.children.isNotEmpty() && (
+                            singleItem.needsShow ||
+                                itemScreenPosChanged ||
+                                singleItem.handle.lastSyncedBgGradient != null ||
+                                singleItem.handle.surfaceBackdropResolver != null ||
+                                singleItem.impl is WindowsTabContainerNativeImpl ||
+                                singleItem.handle.actualWin32ClassName == "GenericUILayeredStageHostW"
+                            )
+                        if (needsManualInvalidate && needsSubtreeRepaint) {
+                            containerRepaintsNeeded.add(singleItem.hwnd)
+                        } else {
+                            repaintsNeeded.add(singleItem.hwnd)
+                        }
+                    }
+                } else {
+                    var hdwp = BeginDeferWindowPos(changedDeferCount)
+                    for (i in changedItems.indices) {
+                        val item = changedItems[i]
+                        val isCombo = item.handle.actualWin32ClassName.equals("ComboBox", ignoreCase = true)
+                        val buddy = item.handle.buddyHwnd
+                        val spinnerW = if (buddy != null && IsWindow(buddy) != 0 && item.w > 24) 18 else 0
+                        val mainW = (item.w - spinnerW).coerceAtLeast(0)
+                        val deferH = if (isCombo) maxOf(item.h, 260) else item.h
+                        val prevX = item.handle.lastAppliedX
+                        val prevY = item.handle.lastAppliedY
+                        val prevW = item.handle.lastAppliedW
+                        val prevH = item.handle.lastAppliedH
+                        val posChanged = prevX != item.x || prevY != item.y
+                        val sizeChanged = prevW != mainW || prevH != item.h
+                        item.handle.lastAppliedX = item.x
+                        item.handle.lastAppliedY = item.y
+                        item.handle.lastAppliedW = mainW
+                        item.handle.lastAppliedH = item.h
+
+                        var flags = batchFlags or SWP_NOZORDER.toUInt()
+                        if (item.handle.actualWin32ClassName.startsWith("GenericUI") ||
+                            (item.handle.actualWin32ClassName == "Static" && item.handle.isTransparentCtlColor) ||
+                            (useNoRedraw && item.handle.actualWin32ClassName == "Button")
+                        ) {
+                            flags = flags or SWP_NOCOPYBITS_FLAG.toUInt()
+                        }
+                        if (!posChanged) flags = flags or SWP_NOMOVE.toUInt()
+                        if (!sizeChanged) flags = flags or SWP_NOSIZE.toUInt()
+                        if (item.needsShow) {
+                            flags = flags or SWP_SHOWWINDOW.toUInt()
+                            syncCachedVisibleBit(item.handle, true)
+                        }
+                        if (hdwp != null) {
+                            val next = DeferWindowPos(hdwp, item.hwnd, null, item.x, item.y, mainW, deferH, flags)
+                            if (next != null) {
+                                hdwp = next
+                            } else {
+                                hdwp = null
+                                SetWindowPos(item.hwnd, null, item.x, item.y, mainW, deferH, flags)
+                            }
+                        } else {
+                            SetWindowPos(item.hwnd, null, item.x, item.y, mainW, deferH, flags)
+                        }
+                        if (buddy != null && IsWindow(buddy) != 0 && spinnerW > 0) {
+                            if (hdwp != null) {
+                                val next = DeferWindowPos(hdwp, buddy, null, item.x + mainW, item.y, spinnerW, item.h, flags)
+                                if (next != null) {
+                                    hdwp = next
+                                } else {
+                                    hdwp = null
+                                    SetWindowPos(buddy, null, item.x + mainW, item.y, spinnerW, item.h, flags)
+                                }
+                            } else {
+                                SetWindowPos(buddy, null, item.x + mainW, item.y, spinnerW, item.h, flags)
+                            }
+                        }
+                        if (sizeChanged) {
+                            (sizeChangedHandles ?: HashSet<Win32HwndHandle>().also { sizeChangedHandles = it }).add(item.handle)
+                        }
+                        val itemScreenPosChanged = posChanged || parentScreenPosChanged
+                        if (itemScreenPosChanged || item.needsShow) {
+                            (movedHandles ?: HashSet<Win32HwndHandle>().also { movedHandles = it }).add(item.handle)
+                        }
+                        if (sizeChanged && isCombo && item.h > 6) {
+                            comboListToAdjust.add(item.hwnd to item.h)
+                        }
+                        val needsSizeRepaint = sizeChanged && item.handle.actualWin32ClassName.startsWith("GenericUI")
+                        val needsManualInvalidate = useNoRedrawWithManualInvalidate && !suppressRedraw && (posChanged || sizeChanged || item.needsShow)
+                        if (needsManualInvalidate) {
+                            if (prevX != Int.MIN_VALUE && prevW > 0 && prevH > 0) {
+                                expandDirtyUnion(prevX, prevY, prevX + prevW, prevY + prevH)
+                            }
+                            if (mainW > 0 && item.h > 0) {
+                                expandDirtyUnion(item.x, item.y, item.x + mainW, item.y + item.h)
+                            }
+                        }
+                        if (needsSizeRepaint || needsManualInvalidate) {
+                            val needsSubtreeRepaint = item.handle.children.isNotEmpty() && (
+                                item.needsShow ||
+                                    itemScreenPosChanged ||
+                                    item.handle.lastSyncedBgGradient != null ||
+                                    item.handle.surfaceBackdropResolver != null ||
+                                    item.impl is WindowsTabContainerNativeImpl ||
+                                    item.handle.actualWin32ClassName == "GenericUILayeredStageHostW"
+                                )
+                            if (needsManualInvalidate && needsSubtreeRepaint) {
+                                containerRepaintsNeeded.add(item.hwnd)
+                            } else {
+                                repaintsNeeded.add(item.hwnd)
+                            }
+                        }
+                    }
+                    if (hdwp != null) {
+                        EndDeferWindowPos(hdwp)
+                    }
+                }
+            }
+        } else {
+            val deferCount = entries.sumOf { if (it.handle.buddyHwnd != null) 2L else 1L }.toInt()
+            var hdwp = BeginDeferWindowPos(deferCount)
+            var prevHwnd: HWND? = HWND_TOP
+
+            for (i in entries.indices.reversed()) {
+                val item = entries[i]
+                val isCombo = item.handle.actualWin32ClassName.equals("ComboBox", ignoreCase = true)
+                val buddy = item.handle.buddyHwnd
+                val spinnerW = if (buddy != null && IsWindow(buddy) != 0 && item.w > 24) 18 else 0
+                val mainW = (item.w - spinnerW).coerceAtLeast(0)
+                val deferH = if (isCombo) maxOf(item.h, 260) else item.h
+
+                val prevX = item.handle.lastAppliedX
+                val prevY = item.handle.lastAppliedY
+                val prevW = item.handle.lastAppliedW
+                val prevH = item.handle.lastAppliedH
+                val posChanged = prevX != item.x || prevY != item.y
+                val sizeChanged = prevW != mainW || prevH != item.h
+                item.handle.lastAppliedX = item.x
+                item.handle.lastAppliedY = item.y
+                item.handle.lastAppliedW = mainW
+                item.handle.lastAppliedH = item.h
+
+                var flags = batchFlags
+                if (item.handle.actualWin32ClassName.startsWith("GenericUI") ||
+                    (item.handle.actualWin32ClassName == "Static" && item.handle.isTransparentCtlColor)
+                ) {
+                    flags = flags or SWP_NOCOPYBITS_FLAG.toUInt()
+                }
+                if (!posChanged) flags = flags or SWP_NOMOVE.toUInt()
+                if (!sizeChanged) flags = flags or SWP_NOSIZE.toUInt()
+                if (item.needsShow) {
+                    flags = flags or SWP_SHOWWINDOW.toUInt()
+                    syncCachedVisibleBit(item.handle, true)
+                }
+
+                if (hdwp != null) {
+                    val next = DeferWindowPos(
+                        hdwp,
+                        item.hwnd,
+                        prevHwnd,
+                        item.x,
+                        item.y,
+                        mainW,
+                        deferH,
+                        flags
+                    )
+                    if (next != null) {
+                        hdwp = next
+                    } else {
+                        hdwp = null
+                        SetWindowPos(
+                            item.hwnd,
+                            prevHwnd,
+                            item.x,
+                            item.y,
+                            mainW,
+                            deferH,
+                            flags
+                        )
+                    }
+                } else {
+                    SetWindowPos(
+                        item.hwnd,
+                        prevHwnd,
+                        item.x,
+                        item.y,
+                        mainW,
+                        deferH,
+                        flags
+                    )
+                }
+                prevHwnd = item.hwnd
+
+                if (buddy != null && IsWindow(buddy) != 0 && spinnerW > 0) {
+                    if (hdwp != null) {
+                        val next = DeferWindowPos(
+                            hdwp,
+                            buddy,
+                            prevHwnd,
+                            item.x + mainW,
+                            item.y,
+                            spinnerW,
+                            item.h,
+                            flags
+                        )
+                        if (next != null) {
+                            hdwp = next
+                        } else {
+                            hdwp = null
+                            SetWindowPos(
+                                buddy,
+                                prevHwnd,
+                                item.x + mainW,
+                                item.y,
+                                spinnerW,
+                                item.h,
+                                flags
+                            )
+                        }
+                    } else {
+                        SetWindowPos(
+                            buddy,
+                            prevHwnd,
+                            item.x + mainW,
+                            item.y,
+                            spinnerW,
+                            item.h,
+                            flags
+                        )
+                    }
+                    prevHwnd = buddy
+                }
+
+                if (sizeChanged) {
+                    (sizeChangedHandles ?: HashSet<Win32HwndHandle>().also { sizeChangedHandles = it }).add(item.handle)
+                }
+                val itemScreenPosChanged = posChanged || parentScreenPosChanged
+                if (itemScreenPosChanged || item.needsShow) {
+                    (movedHandles ?: HashSet<Win32HwndHandle>().also { movedHandles = it }).add(item.handle)
+                }
+                if (isCombo && item.h > 6) {
+                    comboListToAdjust.add(item.hwnd to item.h)
+                }
+                val needsSizeRepaint = sizeChanged && item.handle.actualWin32ClassName.startsWith("GenericUI")
+                val needsManualInvalidate = useNoRedrawWithManualInvalidate && !suppressRedraw && (posChanged || sizeChanged || item.needsShow)
+                if (needsManualInvalidate) {
+                    if (prevX != Int.MIN_VALUE && prevW > 0 && prevH > 0) {
+                        expandDirtyUnion(prevX, prevY, prevX + prevW, prevY + prevH)
+                    }
+                    if (mainW > 0 && item.h > 0) {
+                        expandDirtyUnion(item.x, item.y, item.x + mainW, item.y + item.h)
+                    }
+                }
+                if (needsSizeRepaint || needsManualInvalidate) {
+                    val needsSubtreeRepaint = item.handle.children.isNotEmpty() && (
+                        item.needsShow ||
+                            itemScreenPosChanged ||
+                            item.handle.lastSyncedBgGradient != null ||
+                            item.handle.surfaceBackdropResolver != null ||
+                            item.impl is WindowsTabContainerNativeImpl ||
+                            item.handle.actualWin32ClassName == "GenericUILayeredStageHostW"
+                        )
+                    if (needsManualInvalidate && needsSubtreeRepaint) {
+                        containerRepaintsNeeded.add(item.hwnd)
+                    } else {
+                        repaintsNeeded.add(item.hwnd)
+                    }
+                }
+            }
+
+            if (hdwp != null) {
+                EndDeferWindowPos(hdwp)
+            }
+            lastBatchOrderByParent[parentKey] = LongArray(entries.size) { entries[it].hwnd.toLong() }
+        }
+        } finally {
+            batchingHostLayoutDepth--
         }
         for ((comboHwnd, layoutH) in comboListToAdjust) {
             SendMessageW(
@@ -1101,43 +1826,105 @@ object Win32ControlMessageRouter {
                 (layoutH - 6).coerceAtLeast(16).toLong()
             )
         }
-        if (!suppressRedraw) {
-            for (h in repaintsNeeded) {
-                InvalidateRect(h, null, 0)
-            }
-        }
-        if (!recursive) return
-        for (item in entries) {
-            if (item.impl is WindowsLazyListNativeImpl ||
-                item.impl is DesktopPopoverNativeImpl<*> ||
-                item.impl is DesktopDialogWindowNativeImpl<*>
-            ) {
-                continue
-            }
-            if (item.impl is WindowsTabContainerNativeImpl) {
-                for (tabChild in item.impl.getLogicalChildren()) {
-                    val tabContainer = tabChild as? DesktopBaseContainerNativeImpl<*> ?: continue
-                    val tabHandle = tabContainer.nativeWidget as? Win32HwndHandle ?: continue
-                    val tabHwnd = tabHandle.hwnd ?: continue
-                    val tabVisible = (GetWindowLongPtrW(tabHwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
-                    if (IsWindow(tabHwnd) != 0 && tabHandle.effectiveVisible && tabVisible) {
+        val parentWillInvalidateAllChildren = !suppressRedraw &&
+            useNoRedrawWithManualInvalidate &&
+            skipZOrderSync &&
+            ((dirtyUnionR > dirtyUnionL && dirtyUnionB > dirtyUnionT) || includeFrameInvalidate)
+        if (recursive) {
+            for (item in entries) {
+                if (item.alreadyRecursed) continue
+                if (item.impl is WindowsLazyListNativeImpl ||
+                    item.impl is DesktopPopoverNativeImpl<*> ||
+                    item.impl is DesktopDialogWindowNativeImpl<*>
+                ) {
+                    continue
+                }
+                val childSuppressRedraw = suppressRedraw ||
+                    parentWillInvalidateAllChildren ||
+                    containerRepaintsNeeded.contains(item.hwnd)
+                val childRecordCache = recordBatchCacheWhenSuppressed || childSuppressRedraw
+                if (item.impl is WindowsTabContainerNativeImpl) {
+                    if (item.needsShow || sizeChangedHandles?.contains(item.handle) == true) {
+                        item.impl.layoutPagesInDisplayRect(suppressRedraw = childSuppressRedraw)
+                    }
+                    for (tabChild in item.impl.getLogicalChildren()) {
+                        val tabContainer = tabChild as? DesktopBaseContainerNativeImpl<*> ?: continue
+                        val tabHandle = tabContainer.nativeWidget as? Win32HwndHandle ?: continue
+                        val tabHwnd = tabHandle.hwnd ?: continue
+                        val tabVisible = (GetWindowLongPtrW(tabHwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                        if (IsWindow(tabHwnd) != 0 && tabHandle.effectiveVisible && tabVisible) {
+                            layoutChildrenBatch(
+                                tabHwnd,
+                                tabContainer.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
+                                useNoRedrawWithManualInvalidate = useNoRedrawWithManualInvalidate,
+                                suppressRedraw = childSuppressRedraw,
+                                recordBatchCacheWhenSuppressed = childRecordCache
+                            )
+                        }
+                    }
+                    continue
+                }
+                if (item.impl is DesktopBaseContainerNativeImpl<*>) {
+                    val subOffsetX = -item.impl.getScrollX()
+                    val subOffsetY = -item.impl.getScrollY()
+                    val childH = item.handle
+                    val itemSizeChanged = sizeChangedHandles?.contains(childH) == true
+                    val itemReparented = reparentedHandles?.contains(childH) == true
+                    val childCanSkip = !itemReparented &&
+                        !itemSizeChanged &&
+                        lastBatchOrderByParent.containsKey(item.hwnd.toLong()) &&
+                        childH.lastLayoutBatchSubtreeVer == childH.subtreeMutationVersion &&
+                        childH.lastLayoutBatchSubtreeAttrVer == childH.subtreeAttrMutationVersion &&
+                        childH.lastLayoutBatchScrollX == subOffsetX &&
+                        childH.lastLayoutBatchScrollY == subOffsetY
+                    if (!childCanSkip) {
+                        val propagateSkipZ = effectiveSkipZOrder &&
+                            childH.actualWin32ClassName != "GenericUILayeredStageHostW" &&
+                            !Win32LayeredStageHostHwnd.isLayeredStageContainer(item.impl)
                         layoutChildrenBatch(
-                            tabHwnd,
-                            tabContainer.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
+                            item.hwnd,
+                            item.impl.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
+                            subOffsetX,
+                            subOffsetY,
+                            useNoRedrawWithManualInvalidate = useNoRedrawWithManualInvalidate,
+                            suppressRedraw = childSuppressRedraw,
+                            skipZOrderSync = propagateSkipZ,
+                            recordBatchCacheWhenSuppressed = childRecordCache,
+                            parentScreenPosChanged = parentScreenPosChanged || (movedHandles?.contains(childH) == true)
                         )
                     }
                 }
-                continue
             }
-            if (item.impl is DesktopBaseContainerNativeImpl<*>) {
-                val subOffsetX = -item.impl.getScrollX()
-                val subOffsetY = -item.impl.getScrollY()
-                layoutChildrenBatch(
-                    item.hwnd,
-                    item.impl.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
-                    subOffsetX,
-                    subOffsetY
-                )
+        }
+        if (parentEntry != null && (!suppressRedraw || recordBatchCacheWhenSuppressed)) {
+            parentEntry.lastLayoutBatchSubtreeVer = parentEntry.subtreeMutationVersion
+            parentEntry.lastLayoutBatchSubtreeAttrVer = parentEntry.subtreeAttrMutationVersion
+            parentEntry.lastLayoutBatchScrollX = offsetX
+            parentEntry.lastLayoutBatchScrollY = offsetY
+        }
+        if (!suppressRedraw) {
+            if (parentWillInvalidateAllChildren) {
+                val rdwFlags = if (includeFrameInvalidate) {
+                    RDW_INVALIDATE or RDW_ALLCHILDREN or RDW_FRAME_FLAG
+                } else {
+                    RDW_INVALIDATE or RDW_ALLCHILDREN
+                }
+                RedrawWindow(effectiveParentHwnd, null, null, rdwFlags.toUInt())
+            } else {
+                if (useNoRedrawWithManualInvalidate && dirtyUnionR > dirtyUnionL && dirtyUnionB > dirtyUnionT) {
+                    val uRc = scratchUnionDirtyRc ?: nativeHeap.alloc<RECT>().also { scratchUnionDirtyRc = it }
+                    uRc.left = dirtyUnionL
+                    uRc.top = dirtyUnionT
+                    uRc.right = dirtyUnionR
+                    uRc.bottom = dirtyUnionB
+                    InvalidateRect(effectiveParentHwnd, uRc.ptr, 0)
+                }
+                for (h in repaintsNeeded) {
+                    InvalidateRect(h, null, 0)
+                }
+                for (h in containerRepaintsNeeded) {
+                    RedrawWindow(h, null, null, (RDW_INVALIDATE or RDW_ALLCHILDREN).toUInt())
+                }
             }
         }
     }
@@ -1170,6 +1957,7 @@ object Win32ControlMessageRouter {
         handle.lastAppliedH = h
 
         if (changed) {
+            Win32StyledWidgetHelper.invalidateSingleHwndBackdropCache(hwnd)
             SetWindowPos(hwnd, null, x, y, mainW, deferH, SWP_NOZORDER.toUInt() or SWP_NOACTIVATE.toUInt())
             if (buddy != null && IsWindow(buddy) != 0 && spinnerW > 0) {
                 SetWindowPos(
@@ -1192,15 +1980,49 @@ object Win32ControlMessageRouter {
     }
 
     fun applyVisibility(handle: Win32HwndHandle, visible: Boolean) {
+        val prevVisible = handle.effectiveVisible
         handle.effectiveVisible = visible
         val hwnd = handle.hwnd ?: return
         if (IsWindow(hwnd) == 0) return
-        Win32ScrollViewCompositor.invalidateBackbufferContent()
+        if (prevVisible != visible) {
+            Win32ScrollViewCompositor.invalidateBackbufferForHwnd(hwnd)
+        }
         if (handle.parentHwnd != null) {
             val show = shouldShowChildHwnd(handle)
-            ShowWindow(hwnd, if (show) SW_SHOWNOACTIVATE else SW_HIDE)
+            val isCurrentlyVisible = (GetWindowLongPtrW(hwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+            if (isCurrentlyVisible != show) {
+                SetWindowPos(
+                    hwnd,
+                    null,
+                    0,
+                    0,
+                    0,
+                    0,
+                    (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or
+                        (if (show) SWP_SHOWWINDOW else SWP_HIDEWINDOW_FLAG) or
+                        SWP_NOSENDCHANGING_FLAG).toUInt()
+                )
+                syncCachedVisibleBit(handle, show)
+            } else {
+                syncCachedVisibleBit(handle, isCurrentlyVisible)
+            }
             handle.buddyHwnd?.let { buddy ->
-                if (IsWindow(buddy) != 0) ShowWindow(buddy, if (show) SW_SHOWNOACTIVATE else SW_HIDE)
+                if (IsWindow(buddy) != 0) {
+                    val buddyVisible = (GetWindowLongPtrW(buddy, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                    if (buddyVisible != show) {
+                        SetWindowPos(
+                            buddy,
+                            null,
+                            0,
+                            0,
+                            0,
+                            0,
+                            (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or
+                                (if (show) SWP_SHOWWINDOW else SWP_HIDEWINDOW_FLAG) or
+                                SWP_NOSENDCHANGING_FLAG).toUInt()
+                        )
+                    }
+                }
             }
         }
     }
@@ -1219,12 +2041,35 @@ object Win32ControlMessageRouter {
 
     fun applyOpacity(handle: Win32HwndHandle, opacity: Float) {
         val clamped = opacity.coerceIn(0f, 1f)
+        val opacityChanged = kotlin.math.abs(handle.effectiveOpacity - clamped) > 0.002f
+        val wantsLayered = clamped < 0.996f
+        val hadLayered = (handle.dwExStyle and WS_EX_LAYERED.toLong()) != 0L
         handle.effectiveOpacity = clamped
         val hwnd = handle.hwnd ?: return
         if (IsWindow(hwnd) == 0) return
-        Win32ScrollViewCompositor.invalidateBackbufferContent()
+        if (!opacityChanged && wantsLayered == hadLayered) {
+            if (handle.parentHwnd != null) {
+                val shouldShow = shouldShowChildHwnd(handle)
+                val isCurrentlyVisible = (GetWindowLongPtrW(hwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+                if (isCurrentlyVisible != shouldShow) {
+                    ShowWindow(hwnd, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
+                    syncCachedVisibleBit(handle, shouldShow)
+                } else {
+                    syncCachedVisibleBit(handle, isCurrentlyVisible)
+                }
+            }
+            return
+        }
+        if (opacityChanged) {
+            if (Win32LayeredStageHostHwnd.hasAnyStageHosts() && Win32LayeredStageHostHwnd.isDescendantOfStageHost(hwnd)) {
+                Win32StyledWidgetHelper.invalidateSingleHwndBackdropCache(hwnd)
+            } else {
+                Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(hwnd)
+                Win32ScrollViewCompositor.invalidateBackbufferContent()
+            }
+        }
         var ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).toInt()
-        if (clamped < 0.996f) {
+        if (wantsLayered) {
             if ((ex and WS_EX_LAYERED) == 0) {
                 ex = ex or WS_EX_LAYERED
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex.toLong())
@@ -1239,7 +2084,13 @@ object Win32ControlMessageRouter {
         }
         if (handle.parentHwnd != null) {
             val shouldShow = shouldShowChildHwnd(handle)
-            ShowWindow(hwnd, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
+            val isCurrentlyVisible = (GetWindowLongPtrW(hwnd, GWL_STYLE).toInt() and WS_VISIBLE) != 0
+            if (isCurrentlyVisible != shouldShow) {
+                ShowWindow(hwnd, if (shouldShow) SW_SHOWNOACTIVATE else SW_HIDE)
+                syncCachedVisibleBit(handle, shouldShow)
+            } else {
+                syncCachedVisibleBit(handle, isCurrentlyVisible)
+            }
         }
     }
 
@@ -1248,7 +2099,13 @@ object Win32ControlMessageRouter {
     }
 
     fun applyZIndex(handle: Win32HwndHandle, zIndex: Int) {
-        handle.desiredZIndex = zIndex
+        if (handle.desiredZIndex != zIndex) {
+            handle.desiredZIndex = zIndex
+            handle.parentHwnd?.let {
+                lastBatchOrderByParent.remove(it.toLong())
+                invalidateLayoutBatchCacheAncestors(entriesByHwnd[it.toLong()])
+            }
+        }
     }
 
     fun applyCursor(handle: Win32HwndHandle, cursor: CssCursorValue?) {
@@ -1330,7 +2187,8 @@ object Win32ControlMessageRouter {
     ) {
         val font = resolveUiFontForImpl(impl)
         val hwnd = handle.hwnd
-        if (font != null && handle.fontHandle != font) {
+        val fontChanged = font != null && handle.fontHandle != font
+        if (fontChanged) {
             handle.fontHandle = font
             handle.ownsFontHandle = false
             if (hwnd != null && IsWindow(hwnd) != 0) {
@@ -1358,25 +2216,65 @@ object Win32ControlMessageRouter {
             colorRefRgb(248, 248, 250)
         }
 
+        val prevFgRef = handle.fgColorRef
+        val prevBgRef = handle.bgColorRef
+        val prevIsTransparent = handle.isTransparentCtlColor
+        val prevHasCustom = handle.hasCustomColors
+
+        val fgChanged = prevFgRef != resolvedFgRef
         handle.fgColorRef = resolvedFgRef
         handle.bgColorRef = resolvedBgRef
         handle.hasCustomColors = fg != null || hasSolidBg || dark
         handle.isTransparentCtlColor = defaultTransparentBg && !hasSolidBg
 
-        val prevBrush = handle.bgBrushHandle
-        if (prevBrush != null) {
-            DeleteObject(prevBrush)
-            handle.bgBrushHandle = null
-        }
-        if (!handle.isTransparentCtlColor) {
-            handle.bgBrushHandle = CreateSolidBrush(resolvedBgRef)
+        val brushChanged = prevIsTransparent != handle.isTransparentCtlColor ||
+            (!handle.isTransparentCtlColor && (prevBgRef != resolvedBgRef || handle.bgBrushHandle == null))
+        if (brushChanged) {
+            val prevBrush = handle.bgBrushHandle
+            if (prevBrush != null) {
+                DeleteObject(prevBrush)
+                handle.bgBrushHandle = null
+            }
+            if (!handle.isTransparentCtlColor) {
+                handle.bgBrushHandle = CreateSolidBrush(resolvedBgRef)
+            }
         }
 
         if (hwnd != null && IsWindow(hwnd) != 0) {
-            Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(hwnd)
-            Win32ScrollViewCompositor.invalidateBackbufferContent()
-            Win32DwmUxThemeBridge.setControlWindowTheme(hwnd, dark)
-            InvalidateRect(hwnd, null, 0)
+            val curGrad = impl.getEffectiveBackgroundGradient()
+            val curVisualSpec = handle.attributes["styledVisuals"] as? StyledVisualSpec
+            val visualChanged = handle.lastSyncedVisualSpec != curVisualSpec
+            val bgChanged = prevBgRef != resolvedBgRef ||
+                prevIsTransparent != handle.isTransparentCtlColor ||
+                prevHasCustom != handle.hasCustomColors ||
+                handle.lastSyncedBgColor != bg ||
+                handle.lastSyncedBgGradient != curGrad
+            handle.lastSyncedBgColor = bg
+            handle.lastSyncedBgGradient = curGrad
+            handle.lastSyncedVisualSpec = curVisualSpec
+            if (bgChanged) {
+                Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(hwnd)
+            }
+            val anyVisualChange = bgChanged || fgChanged || fontChanged || visualChanged
+            if (anyVisualChange) {
+                Win32ScrollViewCompositor.invalidateBackbufferContent()
+            }
+            val cls = handle.actualWin32ClassName
+            val needsWindowTheme = !cls.startsWith("GenericUI") ||
+                cls == "GenericUIScrollViewW" ||
+                (handle.dwStyle.toInt() and (Win32HwndHandle.WS_VSCROLL_STYLE or Win32HwndHandle.WS_HSCROLL_STYLE)) != 0
+            if (needsWindowTheme) {
+                val hwndKey = hwnd.toLong()
+                if (appliedDarkThemeByHwnd[hwndKey] != dark) {
+                    Win32DwmUxThemeBridge.setControlWindowTheme(hwnd, dark)
+                    appliedDarkThemeByHwnd[hwndKey] = dark
+                }
+            }
+            if (bgChanged && handle.children.isNotEmpty()) {
+                RedrawWindow(hwnd, null, null, (RDW_INVALIDATE or RDW_ALLCHILDREN).toUInt())
+            } else if (anyVisualChange) {
+                InvalidateRect(hwnd, null, 0)
+            }
         }
     }
 
@@ -1522,8 +2420,21 @@ object Win32ControlMessageRouter {
                     return brush?.toLong()
                 }
 
+                if (cachedControlPrintClientActive &&
+                    !compositorTransparentStaticPass &&
+                    (entry.isTransparentCtlColor || msgInt == WM_CTLCOLORBTN)
+                ) {
+                    val bgRef = cachedControlPrintClientBgRef
+                    SetBkMode(hdc, OPAQUE)
+                    SetBkColor(hdc, bgRef)
+                    return obtainCachedSolidBrush(bgRef)?.toLong()
+                }
+
                 if (entry.isTransparentCtlColor) {
-                    if (shouldUseTransparentStageCtlColor(childHwnd, entry)) {
+                    if (compositorTransparentStaticPass ||
+                        shouldUseTransparentStageCtlColor(childHwnd, entry) ||
+                        Win32StyledWidgetHelper.hasNonSolidSurfaceBackdrop(childHwnd, dark)
+                    ) {
                         SetBkMode(hdc, TRANSPARENT)
                         return GetStockObject(NULL_BRUSH)?.toLong()
                     }
@@ -1552,7 +2463,13 @@ object Win32ControlMessageRouter {
 
     internal fun shouldUseTransparentStageCtlColor(childHwnd: HWND, entry: Win32HwndHandle): Boolean {
         if (!Win32LayeredStageHostHwnd.hasAnyStageHosts()) return false
+        val treeVer = DesktopNativeWidget.globalTreeMutationVersion
+        val styleVer = DesktopNativeWidget.globalNonOverlayMutationVersion xor (Win32StyledWidgetHelper.ancestorBgCacheEpoch shl 32)
+        if (entry.cachedTransparentStageTreeVer == treeVer && entry.cachedTransparentStageStyleVer == styleVer) {
+            return entry.cachedTransparentStageCtlColor
+        }
         var seenOpaqueBackdrop = false
+        var result = false
         var cur: HWND? = GetParent(childHwnd)
         var hops = 0
         while (cur != null && IsWindow(cur) != 0 && hops < 32) {
@@ -1560,11 +2477,13 @@ object Win32ControlMessageRouter {
             if (ancestorEntry?.actualWin32ClassName == "GenericUILayeredStageHostW" ||
                 Win32LayeredStageHostHwnd.isStageHostHwnd(cur)
             ) {
-                return !seenOpaqueBackdrop
+                result = !seenOpaqueBackdrop
+                entry.cachedTransparentStageCtlColor = result
+                entry.cachedTransparentStageTreeVer = treeVer
+                entry.cachedTransparentStageStyleVer = styleVer
+                return result
             }
-            val bg = ancestorEntry?.ownerImpl?.let {
-                Win32StyledWidgetHelper.resolveStyledSpecFromOwner(it).backgroundColor
-            }
+            val bg = ancestorEntry?.ownerImpl?.getEffectiveBackgroundColor()
             if (!seenOpaqueBackdrop && bg != null && bg.a >= 250) {
                 seenOpaqueBackdrop = true
             }
@@ -1578,17 +2497,22 @@ object Win32ControlMessageRouter {
                 if (h.actualWin32ClassName == "GenericUILayeredStageHostW" ||
                     Win32LayeredStageHostHwnd.isStageHostHwnd(h.hwnd)
                 ) {
-                    return !seenOpaqueBackdrop
+                    result = !seenOpaqueBackdrop
+                    entry.cachedTransparentStageCtlColor = result
+                    entry.cachedTransparentStageTreeVer = treeVer
+                    entry.cachedTransparentStageStyleVer = styleVer
+                    return result
                 }
-                val bg = h.ownerImpl?.let {
-                    Win32StyledWidgetHelper.resolveStyledSpecFromOwner(it).backgroundColor
-                }
+                val bg = h.ownerImpl?.getEffectiveBackgroundColor()
                 if (!seenOpaqueBackdrop && bg != null && bg.a >= 250) {
                     seenOpaqueBackdrop = true
                 }
             }
             widgetCur = widgetCur.parentWidget
         }
+        entry.cachedTransparentStageCtlColor = false
+        entry.cachedTransparentStageTreeVer = treeVer
+        entry.cachedTransparentStageStyleVer = styleVer
         return false
     }
 
@@ -1771,7 +2695,7 @@ object Win32ControlMessageRouter {
                 }
                 for (i in managedChildren.indices.reversed()) {
                     val c = managedChildren[i] as Win32HwndHandle
-                    if (!c.effectiveVisible || c.effectiveOpacity <= 0.001f || isViewportCulled(c)) continue
+                    if (!c.effectiveVisible || (c.effectiveOpacity <= 0.001f && c.attributes["pointerEvents"] != "auto") || isViewportCulled(c)) continue
                     val cx = c.lastAppliedX
                     val cy = c.lastAppliedY
                     val cw = c.lastAppliedW
@@ -1807,7 +2731,7 @@ object Win32ControlMessageRouter {
         while (candidate != null) {
             val entry = entriesByHwnd[candidate.toLong()]
             val fastHidden = entry != null &&
-                (!entry.effectiveVisible || entry.effectiveOpacity <= 0.001f || isViewportCulled(entry))
+                (!entry.effectiveVisible || (entry.effectiveOpacity <= 0.001f && entry.attributes["pointerEvents"] != "auto") || isViewportCulled(entry))
             if (!fastHidden && (GetWindowLongPtrW(candidate, GWL_STYLE).toInt() and WS_VISIBLE) != 0) {
                 val contains = memScoped {
                         val wr = alloc<RECT>()
@@ -1853,6 +2777,29 @@ object Win32ControlMessageRouter {
         return null
     }
 
+    private fun isChildOpaqueNonRoundedOccluder(c: Win32HwndHandle, isDark: Boolean): Boolean {
+        if (c.isTransparentCtlColor || c.actualWin32ClassName == "Static") return false
+        val cls = c.actualWin32ClassName
+        if (cls.startsWith("GenericUI")) {
+            if (c.customPaintCallback != null) {
+                val customBg = c.surfaceBackdropResolver?.invoke(isDark)
+                return customBg != null && customBg.a >= 255
+            }
+            val cOwner = c.ownerImpl ?: return false
+            val cSpec = Win32StyledWidgetHelper.resolveEffectiveVisualSpec(c, cOwner, cls, isDark)
+            if (cSpec.hasBackdropFilter || cSpec.filter?.hasActiveEffects == true) return false
+            val cw = c.lastAppliedW.takeIf { it > 0 } ?: 1
+            val ch = c.lastAppliedH.takeIf { it > 0 } ?: 1
+            if (Win32StyledWidgetHelper.resolveCornerRadii(c, cOwner, cSpec, cw, ch).maxRadius > 0.5f) return false
+            if (cls == "GenericUIScrollViewW") return true
+            val bgOpaque = (cSpec.backgroundColor?.a ?: 0) >= 255
+            val grad = cSpec.backgroundGradient
+            val gradOpaque = grad != null && grad.stops.isNotEmpty() && grad.resolvedStops.all { it.second.a >= 255 }
+            return bgOpaque || gradOpaque
+        }
+        return true
+    }
+
     private fun isFullyOccludedByOpaqueChild(entry: Win32HwndHandle?, hwnd: HWND): Boolean {
         if (entry == null || entry.customPaintCallback != null || entry.children.isEmpty()) return false
         if (Win32LayeredStageHostHwnd.isStageHostHwnd(hwnd) ||
@@ -1881,6 +2828,10 @@ object Win32ControlMessageRouter {
             ch = pair.second
         }
         if (cw <= 0 || ch <= 0) return false
+        var checkedParent = false
+        var parentCanBeOccludedByOpaqueChild = true
+        var parentHasNoOwnChrome = false
+        val isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
         for (child in entry.children) {
             val c = child as? Win32HwndHandle ?: continue
             val cHwnd = c.hwnd ?: continue
@@ -1888,20 +2839,56 @@ object Win32ControlMessageRouter {
                 c.effectiveVisible &&
                 c.effectiveOpacity >= 0.996f &&
                 !isViewportCulled(c) &&
-                IsWindowVisible(cHwnd) != 0 &&
+                c.actualWin32ClassName != "Static" &&
                 (c.dwExStyle and (WS_EX_LAYERED.toLong() or 0x00000020L /* WS_EX_TRANSPARENT */)) == 0L &&
                 c.lastAppliedX <= 0 &&
                 c.lastAppliedY <= 0 &&
                 c.lastAppliedX + c.lastAppliedW >= cw &&
-                c.lastAppliedY + c.lastAppliedH >= ch
+                c.lastAppliedY + c.lastAppliedH >= ch &&
+                IsWindowVisible(cHwnd) != 0
             ) {
-                return true
+                if (!checkedParent) {
+                    checkedParent = true
+                    val pOwner = entry.ownerImpl
+                    if (pOwner != null) {
+                        val pSpec = Win32StyledWidgetHelper.resolveEffectiveVisualSpec(entry, pOwner, entry.actualWin32ClassName, isDark)
+                        val quickFlatParent = !pSpec.hasBorder &&
+                            (pSpec.borderRadiusPx ?: 0f) <= 0.5f &&
+                            pOwner.getComponentStyle()?.borderRadius == null &&
+                            pOwner.getComputedStyle()?.borderRadius == null &&
+                            "gui-tab-item--active" !in entry.cachedAllClassTokens
+                        val parentMaxRadius = if (quickFlatParent) {
+                            0f
+                        } else {
+                            Win32StyledWidgetHelper.resolveCornerRadii(entry, pOwner, pSpec, cw, ch).maxRadius
+                        }
+                        parentCanBeOccludedByOpaqueChild = !pSpec.hasBorder && parentMaxRadius <= 0.5f
+                        parentHasNoOwnChrome = parentCanBeOccludedByOpaqueChild &&
+                            entry.surfaceBackdropResolver == null &&
+                            !pSpec.hasCustomBackground &&
+                            !pSpec.hasBackdropFilter &&
+                            !pSpec.hasFocusRing &&
+                            pSpec.boxShadowColor == null
+                    } else {
+                        parentHasNoOwnChrome = entry.surfaceBackdropResolver == null
+                    }
+                }
+                if (!parentCanBeOccludedByOpaqueChild) return false
+                if (parentHasNoOwnChrome && c.actualWin32ClassName.startsWith("GenericUI")) {
+                    return true
+                }
+                if (!c.isTransparentCtlColor && isChildOpaqueNonRoundedOccluder(c, isDark)) {
+                    return true
+                }
             }
         }
         return false
     }
 
     private fun handleCustomClassPaint(hwnd: HWND, entry: Win32HwndHandle?): LRESULT {
+        if (DesktopNativeWidget.hasPendingOverlayLayout) {
+            Win32LayeredStageHostHwnd.flushPendingRelayouts()
+        }
         withCustomPaintStructs { ps, clipRc, rc ->
             val hdc = BeginPaint(hwnd, ps.ptr)
             try {
@@ -1913,7 +2900,11 @@ object Win32ControlMessageRouter {
                     GetClientRect(hwnd, rc.ptr)
                     val w = (rc.right - rc.left).coerceAtLeast(0)
                     val h = (rc.bottom - rc.top).coerceAtLeast(0)
-                    if (w > 0 && h > 0) {
+                    val dl = maxOf(ps.rcPaint.left, clipRc.left).coerceIn(0, w)
+                    val dt = maxOf(ps.rcPaint.top, clipRc.top).coerceIn(0, h)
+                    val dr = minOf(ps.rcPaint.right, clipRc.right).coerceIn(dl, w)
+                    val db = minOf(ps.rcPaint.bottom, clipRc.bottom).coerceIn(dt, h)
+                    if (dr > dl && db > dt) {
                         val cb = entry?.customPaintCallback
                         if (cb != null) {
                             cb(hwnd, hdc, w, h)
@@ -1924,10 +2915,10 @@ object Win32ControlMessageRouter {
                                 hdc = hdc,
                                 width = w,
                                 height = h,
-                                dirtyLeft = ps.rcPaint.left,
-                                dirtyTop = ps.rcPaint.top,
-                                dirtyRight = ps.rcPaint.right,
-                                dirtyBottom = ps.rcPaint.bottom
+                                dirtyLeft = dl,
+                                dirtyTop = dt,
+                                dirtyRight = dr,
+                                dirtyBottom = db
                             )
                         }
                     }
@@ -1946,7 +2937,7 @@ object Win32ControlMessageRouter {
         val owner = handle.ownerImpl ?: return false
         if (owner is DesktopButtonNativeImpl<*>) return true
         if (owner is DesktopStyledTextInputNativeImpl<*> && owner.getHoverVisuals() != null) return true
-        if (owner.resolveEffectiveStyle()?.hoverStyle != null) return true
+        if (owner.getComputedStyle()?.hoverStyle != null) return true
         return false
     }
 
@@ -1974,20 +2965,29 @@ object Win32ControlMessageRouter {
         val msgInt = msg.toInt()
         when (msgInt) {
             WM_NCDESTROY -> {
-                entriesByHwnd.remove(hwnd.toLong())
-                pendingReentryWmSizeByHwnd.remove(hwnd.toLong())
+                val hwndKey = hwnd.toLong()
+                entriesByHwnd.remove(hwndKey)
+                lastBatchOrderByParent.remove(hwndKey)
+                appliedDarkThemeByHwnd.remove(hwndKey)
+                pendingReentryWmSizeByHwnd.remove(hwndKey)
                 entry?.let {
                     viewportCulledHandles.remove(it)
                     viewportParkedHandles.remove(it)
                     culledBoundsDirtyHandles.remove(it)
+                    invalidateLayoutBatchCacheAncestors(it)
                 }
-                Win32RetainedControlPaintCache.invalidate(hwnd)
+                Win32RetainedControlPaintCache.remove(hwnd)
+                Win32ScrollViewCompositor.invalidateBackbufferForHwnd(hwnd)
+                Win32LayeredStageHostHwnd.unregisterStageHost(hwnd)
                 Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(hwnd)
                 auxHadTabStopByHwnd.remove(hwnd.toLong())
                 if (hoveredEntry === entry) hoveredEntry = null
                 if (activePressEntry === entry) activePressEntry = null
                 if (entry?.hwnd == hwnd) {
                     entry.hwnd = null
+                    entry.parentHwnd = null
+                    entry.lastAppliedX = Int.MIN_VALUE
+                    entry.releaseWin32GdiResources()
                 }
                 if (!isCustomClass) {
                     RemoveWindowSubclass(hwnd, staticCFunction(::win32RetainedSubclassProc), SUBCLASS_ID)
@@ -2003,9 +3003,39 @@ object Win32ControlMessageRouter {
                 return null
             }
 
+            0x0046 /* WM_WINDOWPOSCHANGING */ -> {
+                if (isCustomClass || (batchingHostLayoutDepth > 0 && entry?.actualWin32ClassName == "Static")) return 0L
+                return null
+            }
+
+            0x0083 /* WM_NCCALCSIZE */,
+            0x0085 /* WM_NCPAINT */ -> {
+                if (entry != null &&
+                    (isCustomClass || entry.actualWin32ClassName == "Static") &&
+                    entry.actualWin32ClassName != "GenericUIScrollViewW" &&
+                    (entry.dwStyle and 0x00F40000L) == 0L &&
+                    (entry.dwExStyle and 0x00020301L) == 0L
+                ) {
+                    return 0L
+                }
+                return null
+            }
+
+            0x0047 /* WM_WINDOWPOSCHANGED */ -> {
+                if (batchingHostLayoutDepth > 0) {
+                    val owner = entry?.ownerImpl
+                    if ((isCustomClass && owner !is WindowsScrollViewNativeImpl && owner !is WindowsLazyListNativeImpl) ||
+                        entry?.actualWin32ClassName == "Static"
+                    ) {
+                        return 0L
+                    }
+                }
+                return null
+            }
+
             WM_NCHITTEST -> {
                 if (entry != null &&
-                    (entry.pointerEventsNone || !entry.effectiveVisible || entry.effectiveOpacity <= 0.001f)
+                    (entry.pointerEventsNone || !entry.effectiveVisible || (entry.effectiveOpacity <= 0.001f && entry.attributes["pointerEvents"] != "auto"))
                 ) {
                     return HTTRANSPARENT.toLong()
                 }
@@ -2041,18 +3071,37 @@ object Win32ControlMessageRouter {
 
             0x0318 /* WM_PRINTCLIENT */ -> {
                 if (!isCustomClass) return null
+                if (cachedControlPrintClientActive && entry?.customPaintCallback == null) return 1L
                 val hdc = wParam.toLong().toCPointer<HDC__>() ?: return 0L
                 memScoped {
                     val rc = alloc<RECT>()
                     GetClientRect(hwnd, rc.ptr)
                     val w = (rc.right - rc.left).coerceAtLeast(0)
                     val h = (rc.bottom - rc.top).coerceAtLeast(0)
-                    if (w > 0 && h > 0) {
-                        val cb = entry?.customPaintCallback
-                        if (cb != null) {
-                            cb(hwnd, hdc, w, h)
-                        } else {
-                            Win32StyledWidgetHelper.paintCustomEntry(entry, hwnd, hdc, w, h)
+                    val clipRc = alloc<RECT>()
+                    val clipType = GetClipBox(hdc, clipRc.ptr)
+                    if (w > 0 && h > 0 && clipType != NULLREGION) {
+                        val dl = if (clipType != 0) clipRc.left.coerceIn(0, w) else 0
+                        val dt = if (clipType != 0) clipRc.top.coerceIn(0, h) else 0
+                        val dr = if (clipType != 0) clipRc.right.coerceIn(dl, w) else w
+                        val db = if (clipType != 0) clipRc.bottom.coerceIn(dt, h) else h
+                        if (dr > dl && db > dt) {
+                            val cb = entry?.customPaintCallback
+                            if (cb != null) {
+                                cb(hwnd, hdc, w, h)
+                            } else {
+                                Win32StyledWidgetHelper.paintCustomEntry(
+                                    entry = entry,
+                                    hwnd = hwnd,
+                                    hdc = hdc,
+                                    width = w,
+                                    height = h,
+                                    dirtyLeft = dl,
+                                    dirtyTop = dt,
+                                    dirtyRight = dr,
+                                    dirtyBottom = db
+                                )
+                            }
                         }
                     }
                 }
@@ -2065,11 +3114,17 @@ object Win32ControlMessageRouter {
                         ValidateRect(hwnd, null)
                         return 0L
                     }
+                    val isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
                     val isTransparentStage = entry != null && shouldUseTransparentStageCtlColor(hwnd, entry)
+                    val hasCompositedBackdrop = !isTransparentStage &&
+                        entry != null &&
+                        entry.actualWin32ClassName == "Static" &&
+                        entry.isTransparentCtlColor &&
+                        Win32StyledWidgetHelper.hasNonSolidSurfaceBackdrop(hwnd, isDark)
                     if (entry != null &&
                         entry.actualWin32ClassName == "Static" &&
                         entry.isTransparentCtlColor &&
-                        isTransparentStage
+                        (isTransparentStage || hasCompositedBackdrop)
                     ) {
                         withCustomPaintStructs { ps, clipRc, rc ->
                             val hdc = BeginPaint(hwnd, ps.ptr)
@@ -2083,13 +3138,23 @@ object Win32ControlMessageRouter {
                                     val w = (rc.right - rc.left).coerceAtLeast(0)
                                     val h = (rc.bottom - rc.top).coerceAtLeast(0)
                                     if (w > 0 && h > 0) {
-                                        Win32StyledWidgetHelper.paintStageOverlayTextBackdrop(
-                                            hwnd = hwnd,
-                                            hdc = hdc,
-                                            width = w,
-                                            height = h,
-                                            isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
-                                        )
+                                        if (isTransparentStage) {
+                                            Win32StyledWidgetHelper.paintStageOverlayTextBackdrop(
+                                                hwnd = hwnd,
+                                                hdc = hdc,
+                                                width = w,
+                                                height = h,
+                                                isDark = isDark
+                                            )
+                                        } else {
+                                            Win32StyledWidgetHelper.fillSolidParentBackdrop(
+                                                hwnd = hwnd,
+                                                hdc = hdc,
+                                                width = w,
+                                                height = h,
+                                                isDark = isDark
+                                            )
+                                        }
                                         DefSubclassProc(hwnd, 0x0318u /* WM_PRINTCLIENT */, hdc.toLong().toULong(), 0x00000004L /* PRF_CLIENT */)
                                     }
                                 }
@@ -2104,10 +3169,10 @@ object Win32ControlMessageRouter {
                         Win32RetainedControlPaintCache.tryPaintCachedStandardControl(
                             hwnd = hwnd,
                             entry = entry,
-                            isDark = Win32NativeWindowHost.isEffectivelyDarkTheme(),
+                            isDark = isDark,
                             isTransparentStage = isTransparentStage
                         ) { memDc ->
-                            DefSubclassProc(hwnd, 0x0318u /* WM_PRINTCLIENT */, memDc.toLong().toULong(), 0x00000006L)
+                            DefSubclassProc(hwnd, 0x0318u /* WM_PRINTCLIENT */, memDc.toLong().toULong(), 0x00000004L /* PRF_CLIENT */)
                         }
                     ) {
                         return 0L
@@ -2116,6 +3181,10 @@ object Win32ControlMessageRouter {
                 }
                 val svOwner = entry?.ownerImpl as? WindowsScrollViewNativeImpl
                 if (svOwner != null && Win32ScrollViewCompositor.tryCompositeScrollViewPaint(svOwner, hwnd)) {
+                    return 0L
+                }
+                val lvOwner = entry?.ownerImpl as? WindowsLazyListNativeImpl
+                if (lvOwner != null && Win32ScrollViewCompositor.tryCompositeLazyListPaint(lvOwner, hwnd)) {
                     return 0L
                 }
                 if (isClippedOutByScrollAncestor(entry) || isFullyOccludedByOpaqueChild(entry, hwnd)) {
@@ -2143,7 +3212,11 @@ object Win32ControlMessageRouter {
                                     var curH = newH
                                     var passes = 0
                                     while (passes++ < 4) {
-                                        owner.layoutChildrenInBounds(curW.toFloat(), curH.toFloat())
+                                        if (owner is WindowsLazyListNativeImpl) {
+                                            owner.onWmSize(curW, curH)
+                                        } else {
+                                            owner.layoutChildrenInBounds(curW.toFloat(), curH.toFloat())
+                                        }
                                         val next = pendingReentryWmSizeByHwnd.remove(key) ?: break
                                         if (next.first == curW && next.second == curH) break
                                         curW = next.first
@@ -2159,7 +3232,9 @@ object Win32ControlMessageRouter {
                             }
                         }
                     }
-                    InvalidateRect(hwnd, null, 0)
+                    if (batchingHostLayoutDepth <= 0) {
+                        InvalidateRect(hwnd, null, 0)
+                    }
                     return 0L
                 }
                 return null
@@ -2286,52 +3361,81 @@ object Win32ControlMessageRouter {
                     }
                 }
                 val prevHovered = hoveredEntry
+                var cachedPointerEv: PointerEvent? = null
+                fun obtainPointerEv(): PointerEvent =
+                    cachedPointerEv ?: buildPointerEvent(hwnd, wParam, lParam, 0).also { cachedPointerEv = it }
+
                 if (prevHovered !== entry) {
-                    fun implChainToRoot(leaf: Win32HwndHandle?): List<com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>> {
-                        if (leaf == null) return emptyList()
-                        val chain = ArrayList<com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>>(12)
-                        var cur: com.nexustools.genericui.desktop.core.DesktopNativeWidget? = leaf
+                    fun fillImplChainToRoot(
+                        leaf: Win32HwndHandle?,
+                        out: ArrayList<DesktopBaseNativeImpl<*>>
+                    ) {
+                        out.clear()
+                        var cur: DesktopNativeWidget? = leaf
                         while (cur != null) {
-                            val impl = (cur.attributes["nativeImpl"] as? com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>)
+                            val impl = (cur.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
                                 ?: (cur as? Win32HwndHandle)?.ownerImpl
                             if (impl != null) {
-                                chain.add(impl)
+                                out.add(impl)
                             }
                             cur = cur.parentWidget
                         }
-                        return chain
                     }
-                    val prevChain = implChainToRoot(prevHovered)
-                    val nextChain = implChainToRoot(entry)
-                    val nextSet = nextChain.toHashSet()
-                    var lca: com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>? = null
-                    for (impl in prevChain) {
-                        if (impl in nextSet) {
+                    fillImplChainToRoot(prevHovered, scratchPrevHoverChain)
+                    fillImplChainToRoot(entry, scratchNextHoverChain)
+                    scratchNextHoverSet.clear()
+                    scratchNextHoverSet.addAll(scratchNextHoverChain)
+                    var lca: DesktopBaseNativeImpl<*>? = null
+                    for (impl in scratchPrevHoverChain) {
+                        if (impl in scratchNextHoverSet) {
                             lca = impl
                             break
                         }
                     }
-                    val pointerEv = buildPointerEvent(hwnd, wParam, lParam, 0)
-                    for (impl in prevChain) {
+                    scratchEnterHoverList.clear()
+                    for (impl in scratchNextHoverChain) {
+                        if (impl === lca) break
+                        scratchEnterHoverList.add(impl)
+                    }
+                    var needsEnterLeaveEv = false
+                    for (impl in scratchPrevHoverChain) {
+                        if (impl === lca) break
+                        if (impl.hasPointerLeaveListener()) {
+                            needsEnterLeaveEv = true
+                            break
+                        }
+                    }
+                    if (!needsEnterLeaveEv) {
+                        for (impl in scratchEnterHoverList) {
+                            if (impl.hasPointerEnterListener()) {
+                                needsEnterLeaveEv = true
+                                break
+                            }
+                        }
+                    }
+                    val pointerEv = if (needsEnterLeaveEv) obtainPointerEv() else EMPTY_POINTER_EVENT
+                    for (impl in scratchPrevHoverChain) {
                         if (impl === lca) break
                         impl.dispatchPointerLeave(pointerEv)
                     }
                     hoveredEntry = entry
-                    val enterList = ArrayList<com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>>(nextChain.size)
-                    for (impl in nextChain) {
-                        if (impl === lca) break
-                        enterList.add(impl)
+                    for (i in scratchEnterHoverList.indices.reversed()) {
+                        scratchEnterHoverList[i].dispatchPointerEnter(pointerEv)
                     }
-                    for (i in enterList.indices.reversed()) {
-                        enterList[i].dispatchPointerEnter(pointerEv)
-                    }
+                    scratchPrevHoverChain.clear()
+                    scratchNextHoverChain.clear()
+                    scratchNextHoverSet.clear()
+                    scratchEnterHoverList.clear()
                     val prevHoverVisual = hasHoverVisualEffect(prevHovered)
                     val curHoverVisual = hasHoverVisualEffect(entry)
                     if (prevHoverVisual) {
                         if (prevHovered?.actualWin32ClassName == "Button") {
                             prevHovered.hwnd?.let { Win32RetainedControlPaintCache.invalidate(it) }
                         } else {
-                            prevHovered?.hwnd?.let { InvalidateRect(it, null, 0) }
+                            prevHovered?.hwnd?.let {
+                                InvalidateRect(it, null, 0)
+                                Win32ScrollViewCompositor.invalidateLeafHwnd(it)
+                            }
                         }
                     }
                     if (curHoverVisual) {
@@ -2339,14 +3443,12 @@ object Win32ControlMessageRouter {
                             Win32RetainedControlPaintCache.invalidate(hwnd)
                         } else {
                             InvalidateRect(hwnd, null, 0)
+                            Win32ScrollViewCompositor.invalidateLeafHwnd(hwnd)
                         }
                     }
-                    if (prevHoverVisual || curHoverVisual) {
-                        Win32ScrollViewCompositor.invalidateBackbufferContent()
-                    }
                 }
-                val ev = buildPointerEvent(hwnd, wParam, lParam, 0)
                 if (PointerDragManager.isDragging) {
+                    val ev = obtainPointerEv()
                     val b = entry?.ownerImpl?.getBounds()
                     val dragEv = if (b != null) {
                         val x = (lParam and 0xFFFFL).toShort().toInt()
@@ -2357,12 +3459,35 @@ object Win32ControlMessageRouter {
                     }
                     PointerDragManager.notifyGlobalPointerMove(dragEv, coordinatesAreTargetLocal = false)
                 } else if (isCustomClass && entry != null) {
-                    forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
-                        impl.dispatchPointerMove(localEv)
-                        true
+                    var curWidget: DesktopNativeWidget? = entry
+                    while (curWidget != null) {
+                        val curHandle = curWidget as? Win32HwndHandle ?: break
+                        if (!curHandle.actualWin32ClassName.startsWith("GenericUI")) break
+                        val curImpl = curHandle.ownerImpl ?: break
+                        if (!curImpl.nativeWidget.enabled || curImpl.isPointerInteractionDisabled()) break
+                        if (curImpl.hasPointerMoveListener()) {
+                            val ev = obtainPointerEv()
+                            val targetHwnd = curHandle.hwnd
+                            val localEv = if (targetHwnd != null && targetHwnd != hwnd && IsWindow(targetHwnd) != 0) {
+                                memScoped {
+                                    val pt = alloc<POINT>()
+                                    pt.x = ev.x.roundToInt()
+                                    pt.y = ev.y.roundToInt()
+                                    MapWindowPoints(hwnd, targetHwnd, pt.ptr, 1u)
+                                    ev.copy(x = pt.x.toFloat(), y = pt.y.toFloat())
+                                }
+                            } else {
+                                ev
+                            }
+                            curImpl.dispatchPointerMove(localEv)
+                        }
+                        curWidget = curWidget.parentWidget
                     }
                 } else {
-                    entry?.ownerImpl?.dispatchPointerMove(ev)
+                    val owner = entry?.ownerImpl
+                    if (owner != null && owner.hasPointerMoveListener()) {
+                        owner.dispatchPointerMove(obtainPointerEv())
+                    }
                 }
                 return if (isCustomClass) 0L else null
             }
@@ -2378,12 +3503,18 @@ object Win32ControlMessageRouter {
                             val impl = (cur.attributes["nativeImpl"] as? com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>)
                                 ?: (cur as? Win32HwndHandle)?.ownerImpl
                             impl?.dispatchPointerLeave(leaveEv)
+                            val curHandle = cur as? Win32HwndHandle
+                            if (curHandle != null && hasHoverVisualEffect(curHandle) && curHandle.actualWin32ClassName != "Button") {
+                                curHandle.hwnd?.let { Win32ScrollViewCompositor.invalidateLeafHwnd(it) }
+                            }
                             cur = cur.parentWidget
                         }
-                        Win32ScrollViewCompositor.invalidateBackbufferContent()
                     }
                     if (entry.actualWin32ClassName.startsWith("GenericUI")) {
                         InvalidateRect(hwnd, null, 0)
+                        if (hasHoverVisualEffect(entry)) {
+                            Win32ScrollViewCompositor.invalidateLeafHwnd(hwnd)
+                        }
                     } else if (entry.actualWin32ClassName == "Button") {
                         Win32RetainedControlPaintCache.invalidate(hwnd)
                     }

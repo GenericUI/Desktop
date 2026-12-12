@@ -2,14 +2,22 @@ package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.system.DesktopSystemTraySilhouetteTransformer
+import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageColorSpace
+import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
+import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.jvm.JvmImageSourceResolver
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
+import com.nexustools.genericui.net.GenericUiHttpClient
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlinx.coroutines.Job
+import javax.swing.SwingUtilities
 import java.awt.CheckboxMenuItem
 import java.awt.Color
 import java.awt.Font
@@ -33,7 +41,7 @@ import javax.imageio.ImageIO
  * Java AWT `java.awt.SystemTray` + `java.awt.TrayIcon` implementation of [SystemTrayNativeImpl].
  *
  * When headless or when `SystemTray.isSupported()` is `false`, [isSupported] returns `false` and
- * tray mutation methods throw [UnsupportedOperationException] rather than no-oping silently.
+ * tray mutation methods throw [SystemTrayUnsupportedException] rather than no-oping silently.
  */
 class SwingSystemTrayImpl : SystemTrayNativeImpl {
 
@@ -51,6 +59,7 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
     private var badgeTextVal: String? = null
     private var contextMenuImpl: ContextMenuNativeImpl<*>? = null
     private var clickedListener: (() -> Unit)? = null
+    private var iconLoadJob: Job? = null
 
     init {
         activeImpls.add(this)
@@ -59,8 +68,9 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
     private fun requireTray(): TrayIcon {
         check(!isDisposed) { "SwingSystemTrayImpl has been disposed." }
         if (!isSupported) {
-            throw UnsupportedOperationException(
-                "java.awt.SystemTray is not supported on this platform or headless environment."
+            throw SystemTrayUnsupportedException(
+                backendName = "Swing",
+                message = "java.awt.SystemTray is not supported on this platform or headless environment."
             )
         }
         trayIcon?.let { return it }
@@ -85,16 +95,57 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
     override fun setIcon(iconPathOrUrl: String?) {
         iconPath = iconPathOrUrl
         val icon = requireTray()
-        baseImage = resolveTrayBaseImage(iconPath = iconPath, explicitMacosIconPath = explicitMacosIconPath)
-        icon.image = renderImageWithBadge(baseImage, badgeTextVal)
+        refreshTrayIcon(icon)
     }
 
     override fun setMacosIcon(iconPathOrUrl: String?) {
         explicitMacosIconPath = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() }
         if (!isMacosHost()) return
         val icon = requireTray()
+        refreshTrayIcon(icon)
+    }
+
+    private fun refreshTrayIcon(icon: TrayIcon) {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
+        val useMacosFlow = isMacosHost()
+        val effectivePath = (if (useMacosFlow) (explicitMacosIconPath ?: iconPath) else iconPath)?.trim()
+        val syncLoaded = loadTrayImage(effectivePath)
+        if (syncLoaded != null) {
+            baseImage = if (useMacosFlow && explicitMacosIconPath == null) {
+                convertImageToMacosSilhouette(syncLoaded)
+            } else {
+                syncLoaded
+            }
+            icon.image = renderImageWithBadge(baseImage, badgeTextVal)
+            return
+        }
         baseImage = resolveTrayBaseImage(iconPath = iconPath, explicitMacosIconPath = explicitMacosIconPath)
         icon.image = renderImageWithBadge(baseImage, badgeTextVal)
+        if (effectivePath != null &&
+            (effectivePath.startsWith("http://", ignoreCase = true) || effectivePath.startsWith("https://", ignoreCase = true))
+        ) {
+            iconLoadJob = ImageLoader.launchLoad(
+                source = ImageSource.fromUrl(effectivePath),
+                options = ImageDecodeOptions(targetWidth = 64, targetHeight = 64, antialiasing = true),
+                onLoaded = { buf ->
+                    if (isDisposed) return@launchLoad
+                    val rawImg = SwingControlTintRenderUtil.imageBufferToBufferedImage(buf, BufferedImage.TYPE_INT_ARGB)
+                    val resolvedBase = if (useMacosFlow && explicitMacosIconPath == null) {
+                        convertImageToMacosSilhouette(rawImg)
+                    } else {
+                        rawImg
+                    }
+                    SwingUtilities.invokeLater {
+                        if (!isDisposed) {
+                            baseImage = resolvedBase
+                            trayIcon?.image = renderImageWithBadge(resolvedBase, badgeTextVal)
+                        }
+                    }
+                },
+                onError = {}
+            )
+        }
     }
 
     override fun setTooltip(tooltip: String?) {
@@ -122,6 +173,8 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
 
     override fun dispose() {
         isDisposed = true
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         activeImpls.remove(this)
         val icon = trayIcon
         trayIcon = null
@@ -195,6 +248,15 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
 
         internal fun loadTrayImage(iconPathOrUrl: String?): Image? {
             val trimmed = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                ImageCacheManager.getMemoryCached(trimmed)?.let { cachedBuf ->
+                    return SwingControlTintRenderUtil.imageBufferToBufferedImage(cachedBuf, BufferedImage.TYPE_INT_ARGB)
+                }
+                val freshBytes = GenericUiHttpClient.peekFreshBytes(trimmed) ?: return null
+                return try { ImageIO.read(ByteArrayInputStream(freshBytes)) } catch (_: Throwable) { null }
+            }
             val bytes = JvmImageSourceResolver.fetchUrlOrLocalBytes(trimmed)
             if (bytes != null && bytes.isNotEmpty()) {
                 try { ImageIO.read(ByteArrayInputStream(bytes)) } catch (_: Throwable) { null }?.let { return it }

@@ -52,6 +52,7 @@ class WindowsToolPaletteNativeImpl(
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             paintToolPalette(hwnd, hdc, w, h)
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveToolPaletteSurfaceBg(dark) }
         nativeWidget.customMessageCallback = { _, msg, _, lParam ->
             if (msg.toInt() == WM_LBUTTONUP) {
                 val x = (lParam and 0xFFFFL).toShort().toInt()
@@ -85,6 +86,9 @@ class WindowsToolPaletteNativeImpl(
         }
     }
 
+    private fun resolveToolPaletteSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(36, 38, 44) else RgbaColor(246, 248, 250)
+
     private fun paintToolPalette(hwnd: platform.windows.HWND, hdc: platform.windows.HDC, w: Int, h: Int) {
         val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
         Win32StyledWidgetHelper.renderStyledSpecToHdc(
@@ -93,7 +97,7 @@ class WindowsToolPaletteNativeImpl(
             width = w,
             height = h,
             spec = StyledVisualSpec(
-                backgroundColor = if (dark) RgbaColor(36, 38, 44) else RgbaColor(246, 248, 250),
+                backgroundColor = resolveToolPaletteSurfaceBg(dark),
                 borderColor = if (dark) RgbaColor(62, 66, 74) else RgbaColor(218, 222, 228),
                 borderWidthPx = 1f,
                 borderRadiusPx = 4f

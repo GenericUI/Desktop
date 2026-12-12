@@ -71,6 +71,7 @@ class SwingOverflowScrollSupport(
     private var horizontalBarVisible: Boolean = false
     private var isUpdatingScrollBars: Boolean = false
     private var isRepositioningChildren: Boolean = false
+    private val boundsLock = Any()
     private val childLogicalBounds = IdentityHashMap<Component, Rect>()
 
     private val wheelListener = MouseWheelListener { e: MouseWheelEvent ->
@@ -189,8 +190,10 @@ class SwingOverflowScrollSupport(
         this.scrollWidth = max(effectiveViewportWidth, contentExtentWidth)
         this.scrollHeight = max(effectiveViewportHeight, contentExtentHeight)
 
-        childLogicalBounds.clear()
-        childLogicalBounds.putAll(logicalBounds)
+        synchronized(boundsLock) {
+            childLogicalBounds.clear()
+            childLogicalBounds.putAll(logicalBounds)
+        }
 
         val maxX = maxScrollX()
         val maxY = maxScrollY()
@@ -546,7 +549,10 @@ class SwingOverflowScrollSupport(
         if (isRepositioningChildren) return
         isRepositioningChildren = true
         try {
-            for ((child, baseRect) in childLogicalBounds) {
+            val snapshot = synchronized(boundsLock) {
+                childLogicalBounds.entries.map { it.key to it.value }
+            }
+            for ((child, baseRect) in snapshot) {
                 if (child.parent !== hostPanel || isScrollbarChrome(child)) continue
                 val targetX = baseRect.x - scrollX
                 val targetY = baseRect.y - scrollY

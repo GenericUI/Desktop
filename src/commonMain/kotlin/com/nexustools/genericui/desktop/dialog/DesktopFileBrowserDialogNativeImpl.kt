@@ -2,6 +2,7 @@ package com.nexustools.genericui.desktop.dialog
 
 import com.nexustools.genericui.component.dialog.FileBrowserCallback
 import com.nexustools.genericui.component.dialog.FileBrowserRequest
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.nativeimpl.dialog.FileBrowserDialogNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 
@@ -31,8 +32,10 @@ open class DesktopFileBrowserDialogNativeImpl(
         check(!isDisposed) { "$nativeDialogType has been disposed." }
         lastRequest = request
         val paths = simulatedSelectedPaths
-            ?: throw UnsupportedOperationException(
-                "$nativeDialogType requires a platform OS file browser dialog implementation when no simulatedSelectedPaths are configured."
+            ?: throw UnsupportedBackendCapabilityException(
+                capability = "fileBrowserDialog",
+                backendName = nativeDialogType,
+                message = "$nativeDialogType requires a platform OS file browser dialog implementation when no simulatedSelectedPaths are configured."
             )
         DesktopFileBrowserHelper.dispatchSelectionResult(request, paths, callback = callback)
     }

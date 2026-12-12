@@ -4,14 +4,15 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.NativeFactory
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
-import com.nexustools.genericui.desktop.system.DesktopPermissionManagerNativeImpl
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.system.ClipboardService
 import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.genericui.system.surface.SystemSurfaceHandleDescriptor
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
 import com.nexustools.knode.desktop.windows.Win32DesktopRuntime
 import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
@@ -57,11 +58,13 @@ import com.nexustools.genericui.nativeimpl.surface.StyledComponentNativeImpl
 import com.nexustools.genericui.nativeimpl.system.AnimationNativeImpl
 import com.nexustools.genericui.nativeimpl.system.DatabaseNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
-import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
+import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
+import com.nexustools.genericui.nativeimpl.system.SecureCredentialStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UiTimerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
+import com.nexustools.genericui.system.credential.WindowsSecureCredentialStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
@@ -79,11 +82,17 @@ class WindowsNativeFactory : NativeFactory {
 
     override val backendTarget: BackendTarget = BackendTarget.Windows
 
-    override val backendName: String = "Windows (Win32 / ComCtl32 v6 / Direct2D / ANGLE / Vulkan / VLC)"
+    override val backendName: String = "Windows (Win32 / ComCtl32 v6 / Direct2D)"
 
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     override val supportsWindowStatePersistence: Boolean = true
+
+    override val supportsScreenWakeLock: Boolean = true
+
+    override val supportsClipboardService: Boolean = true
+
+    override val supportsSecureCredentialStore: Boolean = true
 
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         Win32DesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
@@ -100,20 +109,24 @@ class WindowsNativeFactory : NativeFactory {
         Win32WinMain.ensureWindowsControlsInitialized()
         DesktopImageCodecHooks.install(backendName)
         ImageLoader.activeNativeCodec = imageCodec
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { role ->
-            Win32HwndHandle("GenericUIInteractiveSurfaceW").apply {
-                attributes["interactiveSurfaceRole"] = role
-            }
-        }
+        installSurfaceWidgetHook()
     }
 
     override fun createApplication(): ApplicationNativeImpl<*> {
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { role ->
-            Win32HwndHandle("GenericUIInteractiveSurfaceW").apply {
+        installSurfaceWidgetHook()
+        return WindowsApplicationNativeImpl()
+    }
+
+    private fun installSurfaceWidgetHook() {
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            val handle = Win32HwndHandle("GenericUIInteractiveSurfaceW").apply {
                 attributes["interactiveSurfaceRole"] = role
             }
+            SystemSurfaceHandleDescriptor(
+                handle = handle,
+                apiName = "Win32 HWND / Direct2D"
+            )
         }
-        return WindowsApplicationNativeImpl()
     }
 
     override fun createWindow(): WindowNativeImpl<*> = WindowsWindowNativeImpl()
@@ -294,12 +307,18 @@ class WindowsNativeFactory : NativeFactory {
         WindowsAnimationNativeImpl()
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        DesktopPermissionManagerNativeImpl("Windows AppCapability")
+        WindowsPermissionManagerNativeImpl()
+
+    override fun createScreenWakeLock(): ScreenWakeLockNativeImpl =
+        WindowsScreenWakeLockNativeImpl()
+
+    override fun createClipboardService(): ClipboardService =
+        WindowsClipboardService()
+
+    override fun createSecureCredentialStore(serviceName: String): SecureCredentialStoreNativeImpl =
+        WindowsSecureCredentialStoreNativeImpl(serviceName)
 
     override fun createSystemTray(): SystemTrayNativeImpl = WindowsSystemTrayNativeImpl()
-
-    override fun createNotificationManager(): NotificationManagerNativeImpl =
-        WindowsNotificationManagerNativeImpl()
 
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = WindowsNetworkMonitorNativeImpl()
 

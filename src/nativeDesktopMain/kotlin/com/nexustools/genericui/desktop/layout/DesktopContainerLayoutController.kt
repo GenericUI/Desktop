@@ -1,10 +1,10 @@
 package com.nexustools.genericui.desktop.layout
 
+import com.nexustools.genericui.component.layout.LayerAlignment
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.dialog.DesktopDialogWindowNativeImpl
 import com.nexustools.genericui.desktop.dock.DesktopDockWindowNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
@@ -39,6 +39,7 @@ import com.nexustools.genericui.style.layout.LayoutNodeAdapter
 import com.nexustools.genericui.style.layout.LayoutStyleSnapshot
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -69,7 +70,8 @@ class DesktopContainerLayoutController(
         val heightIndependent: Boolean,
         val widthIndependentAbove: Boolean,
         val treeVer: Long,
-        val attrVer: Long,
+        val selfInteriorAttrVer: Long,
+        val childSubAttrVer: Long,
         val size: Size
     )
 
@@ -81,10 +83,56 @@ class DesktopContainerLayoutController(
         val layeredHost: Boolean,
         val singleContainerFill: Boolean,
         val measureMode: Boolean,
+        var attrVer: Long,
+        val structuralAttrVer: Long,
+        val structuralCompStyleVer: Long,
+        var layoutComputedVer: Long,
+        val structuralLayoutComputedVer: Long,
+        val stateBits: Int,
+        var srcBoxW: CssLength?,
+        var srcBoxH: CssLength?,
+        var srcBoxT: CssLength?,
+        var srcBoxR: CssLength?,
+        var srcBoxB: CssLength?,
+        var srcBoxL: CssLength?,
+        var snapshot: LayoutStyleSnapshot
+    )
+
+    private class AbsChildLayoutCache(
+        val snap: LayoutStyleSnapshot,
+        val structAttrVer: Long,
+        val structCompVer: Long,
+        val structCompStyleVer: Long,
         val attrVer: Long,
-        val compStyle: ComponentStyle?,
-        val computed: ComputedStyle?,
-        val snapshot: LayoutStyleSnapshot
+        val stateBits: Int,
+        val childSubtreeVer: Long,
+        val childSubAttrVer: Long,
+        val cbW: Int,
+        val cbH: Int,
+        val cbBoxX: Int,
+        val cbBoxY: Int,
+        val cbBoxW: Int,
+        val cbBoxH: Int,
+        val intrinsicW: Int,
+        val intrinsicH: Int,
+        val marTop: Int,
+        val marRight: Int,
+        val marBottom: Int,
+        val marLeft: Int,
+        val srcBoxW: CssLength?,
+        val srcBoxH: CssLength?,
+        val srcBoxT: CssLength?,
+        val srcBoxR: CssLength?,
+        val srcBoxB: CssLength?,
+        val srcBoxL: CssLength?
+    )
+
+    private class PositionedChildLayoutResult(
+        val box: ComputedLayoutBox,
+        val childSnap: LayoutStyleSnapshot?,
+        val cbW: Int,
+        val cbH: Int,
+        val cbBox: Rect
     )
 
     @kotlin.concurrent.Volatile
@@ -101,8 +149,24 @@ class DesktopContainerLayoutController(
     private var snapshotSlotCursor: Int = 0
     private var lastLayoutW: Int = -1
     private var lastLayoutH: Int = -1
+    private var lastHeightForWidthW: Int = -1
+    private var lastHeightForWidthH: Int = -1
+    private var lastHeightForWidthTreeVer: Long = -1L
+    private var lastHeightForWidthSelfInteriorVer: Long = -1L
+    private var lastHeightForWidthChildSubAttrVer: Long = -1L
     private var lastLayoutSubtreeVer: Long = -1L
-    private var lastLayoutSubtreeAttrVer: Long = -1L
+    private var lastLayoutSelfInteriorAttrVer: Long = -1L
+    private var lastLayoutChildSubAttrVer: Long = -1L
+    private var lastChildCount: Int = -1
+    private var lastLogicalCount: Int = -1
+    private var lastChildRefs: Array<DesktopBaseNativeImpl<*>?> = emptyArray()
+    private var lastChildSubtreeVers: LongArray = LongArray(0)
+    private var lastChildSubtreeAttrVers: LongArray = LongArray(0)
+    private var lastChildSelfAttrVers: LongArray = LongArray(0)
+    private var lastChildWasVisible: BooleanArray = BooleanArray(0)
+    private var lastChildWasAbsolute: BooleanArray = BooleanArray(0)
+    private var lastChildZIndices: IntArray = IntArray(0)
+    private var lastChildAbsCache: Array<AbsChildLayoutCache?> = emptyArray()
     private var cachedHostLayeredFlag: Boolean = false
     private var cachedHostLayeredVer: Long = -1L
 
@@ -171,11 +235,20 @@ class DesktopContainerLayoutController(
 
     fun getLogicalChildren(): List<NativeImpl<*>> = logicalChildrenList
 
+    private fun clearLastChildTracking() {
+        lastChildCount = -1
+        lastLogicalCount = -1
+        lastChildRefs.fill(null)
+        lastChildAbsCache.fill(null)
+    }
+
     fun invalidateZOrder() {
         lastSortedByZOrder = emptyList()
         lastSortedZAttrVer = -1L
         measureCache.fill(null)
         lastLayoutW = -1
+        lastHeightForWidthW = -1
+        clearLastChildTracking()
     }
 
     fun resolveChildrenSortedByZIndex(): List<DesktopBaseNativeImpl<*>> {
@@ -218,6 +291,217 @@ class DesktopContainerLayoutController(
     internal fun measureScrollableContentSize(maxWidth: Float?): Size =
         measurePreferredSizeInternal(maxWidth, maxHeight = null, ignoreRootExplicitHeight = true)
 
+    fun measureHeightAndLayoutForWidth(width: Int, minHeight: Int): Int {
+        val safeW = width.coerceAtLeast(1)
+        val safeMinH = minHeight.coerceAtLeast(1)
+        val subTreeVer = host.nativeWidget.subtreeMutationVersion
+        val selfInteriorVer = host.nativeWidget.selfInteriorLayoutAttrVersion
+        val childSubAttrVer = host.nativeWidget.childSubtreeAttrMutationVersion
+        if (lastHeightForWidthW == safeW &&
+            lastHeightForWidthTreeVer == subTreeVer &&
+            lastHeightForWidthSelfInteriorVer == selfInteriorVer &&
+            lastHeightForWidthChildSubAttrVer == childSubAttrVer
+        ) {
+            val h = lastHeightForWidthH.coerceAtLeast(safeMinH)
+            layoutInBounds(safeW.toFloat(), h.toFloat())
+            return h
+        }
+        for (i in measureCache.indices) {
+            val entry = measureCache[i] ?: continue
+            if (entry.availW == safeW &&
+                entry.hasMaxWidth &&
+                !entry.ignoreRootExplicitHeight &&
+                entry.treeVer == subTreeVer &&
+                entry.selfInteriorAttrVer == selfInteriorVer &&
+                entry.childSubAttrVer == childSubAttrVer &&
+                entry.heightIndependent
+            ) {
+                val h = entry.size.height.coerceAtLeast(safeMinH)
+                layoutInBounds(safeW.toFloat(), h.toFloat())
+                return h
+            }
+        }
+        val rootSnapshot = buildSnapshotFor(
+            impl = host,
+            viewportW = safeW,
+            viewportH = 1,
+            isLayoutRoot = true,
+            measureMode = true
+        )
+        val explicitRootH = resolveRootExplicitHeight(host, rootSnapshot, 0)
+        if (explicitRootH != null) {
+            val clampedExplicit = explicitRootH.coerceAtLeast(0)
+            if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
+                host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+                host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
+            ) {
+                lastHeightForWidthW = safeW
+                lastHeightForWidthH = clampedExplicit
+                lastHeightForWidthTreeVer = subTreeVer
+                lastHeightForWidthSelfInteriorVer = selfInteriorVer
+                lastHeightForWidthChildSubAttrVer = childSubAttrVer
+            }
+            val finalH = clampedExplicit.coerceAtLeast(safeMinH)
+            layoutInBounds(safeW.toFloat(), finalH.toFloat())
+            return finalH
+        }
+        val isColumnFlexRoot = (rootSnapshot.display == CssDisplay.FLEX || rootSnapshot.display == CssDisplay.INLINE_FLEX) &&
+            (rootSnapshot.flexDirection == FlexDirection.COLUMN ||
+                rootSnapshot.flexDirection == FlexDirection.COLUMN_REVERSE)
+        val insetTop = rootSnapshot.padding.top + rootSnapshot.border.top
+        val insetBottom = rootSnapshot.padding.bottom + rootSnapshot.border.bottom
+
+        if (rootSnapshot.flexWrap == FlexWrap.NOWRAP &&
+            !isColumnFlexRoot &&
+            !isEffectivelyLayered(host.nativeWidget) &&
+            !isLayingOut &&
+            logicalChildrenList.isNotEmpty() &&
+            activeMeasuringHosts.add(host)
+        ) {
+            var spMeasuredH = -1
+            var spCanSinglePass = true
+            var handledSinglePass = false
+            isLayingOut = true
+            try {
+                val capturedSnapshots = HashMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>()
+                val engine = createEngine(
+                    root = host,
+                    measureMode = false,
+                    capturedSnapshots = capturedSnapshots
+                )
+                val computeW = resolveRootExplicitWidth(host, rootSnapshot, safeW) ?: safeW
+                val layoutBox = engine.computeLayout(host, Rect(0, 0, computeW, safeMinH))
+                val children = logicalDesktopChildrenOf(host)
+                val childResults = layoutBox.children
+                var maxChildBottom = layoutBox.contentBox.y
+                var maxChildOuterH = 0
+                var visibleCount = 0
+                for (i in children.indices) {
+                    val child = children[i]
+                    if (!child.isVisible()) continue
+                    val cSnap = capturedSnapshots[child]
+                    if (cSnap == null) {
+                        spCanSinglePass = false
+                        break
+                    }
+                    if (cSnap.display == CssDisplay.NONE) continue
+                    if (cSnap.position == CssPosition.ABSOLUTE ||
+                        cSnap.position == CssPosition.FIXED ||
+                        cSnap.layerRole != null ||
+                        child.nativeWidget.hasHeightUtilityClass ||
+                        cSnap.height?.unit.let { it == CssUnit.PERCENT || it == CssUnit.VH } ||
+                        cSnap.minHeight?.unit.let { it == CssUnit.PERCENT || it == CssUnit.VH } ||
+                        cSnap.maxHeight?.unit.let { it == CssUnit.PERCENT || it == CssUnit.VH }
+                    ) {
+                        spCanSinglePass = false
+                        break
+                    }
+                    val box = childResults.getOrNull(i) ?: continue
+                    if (!box.isVisibleInLayout) continue
+                    visibleCount++
+                    maxChildBottom = max(maxChildBottom, box.borderBox.bottom + box.margin.bottom)
+                    maxChildOuterH = max(maxChildOuterH, box.borderBox.height + box.margin.top + box.margin.bottom)
+                }
+                if (spCanSinglePass) {
+                    val contentUsedH = if (visibleCount > 0) {
+                        max(maxChildBottom - layoutBox.contentBox.y, maxChildOuterH).coerceAtLeast(0)
+                    } else {
+                        0
+                    }
+                    spMeasuredH = (contentUsedH + insetTop + insetBottom).coerceAtLeast(1)
+                    if (spMeasuredH <= safeMinH && computeW == safeW) {
+                        if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
+                            host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+                            host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
+                        ) {
+                            lastHeightForWidthW = safeW
+                            lastHeightForWidthH = spMeasuredH
+                            lastHeightForWidthTreeVer = subTreeVer
+                            lastHeightForWidthSelfInteriorVer = selfInteriorVer
+                            lastHeightForWidthChildSubAttrVer = childSubAttrVer
+                        }
+                        applyComputedLayoutResult(
+                            safeW = safeW,
+                            safeH = safeMinH,
+                            result = layoutBox,
+                            capturedSnapshots = capturedSnapshots,
+                            subVer = subTreeVer,
+                            selfInteriorVer = selfInteriorVer,
+                            childSubAttrVer = childSubAttrVer
+                        )
+                        handledSinglePass = true
+                    }
+                }
+            } finally {
+                isLayingOut = false
+                activeMeasuringHosts.remove(host)
+            }
+            if (handledSinglePass) {
+                return safeMinH
+            }
+            if (spCanSinglePass && spMeasuredH > safeMinH) {
+                if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
+                    host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+                    host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
+                ) {
+                    lastHeightForWidthW = safeW
+                    lastHeightForWidthH = spMeasuredH
+                    lastHeightForWidthTreeVer = subTreeVer
+                    lastHeightForWidthSelfInteriorVer = selfInteriorVer
+                    lastHeightForWidthChildSubAttrVer = childSubAttrVer
+                }
+                layoutInBounds(safeW.toFloat(), spMeasuredH.toFloat())
+                return spMeasuredH
+            }
+        }
+
+        val measuredH = if (!activeMeasuringHosts.add(host)) {
+            (resolveExplicitHeightPx(host) ?: host.nativeWidget.bounds.height.takeIf { it > 0 } ?: 1).coerceAtLeast(1)
+        } else {
+            try {
+                val capturedSnapshots = HashMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>()
+                val engine = createEngine(
+                    root = host,
+                    measureMode = true,
+                    capturedSnapshots = capturedSnapshots
+                )
+                val computeW = resolveRootExplicitWidth(host, rootSnapshot, safeW) ?: safeW
+                val prevIndefiniteCol = measureIndefiniteColumnHeight
+                measureIndefiniteColumnHeight = isColumnFlexRoot
+                val layoutBox = try {
+                    engine.computeLayout(host, Rect(0, 0, computeW, 0))
+                } finally {
+                    measureIndefiniteColumnHeight = prevIndefiniteCol
+                }
+                val childResults = layoutBox.children
+                var maxChildBottom = layoutBox.contentBox.y
+                var visibleCount = 0
+                for (box in childResults) {
+                    if (!box.isVisibleInLayout) continue
+                    visibleCount++
+                    maxChildBottom = max(maxChildBottom, box.borderBox.bottom + box.margin.bottom)
+                }
+                val contentUsedH = if (visibleCount > 0) (maxChildBottom - layoutBox.contentBox.y).coerceAtLeast(0) else 0
+                (contentUsedH + insetTop + insetBottom).coerceAtLeast(1)
+            } finally {
+                activeMeasuringHosts.remove(host)
+            }
+        }
+        if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
+            host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+            host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
+        ) {
+            lastHeightForWidthW = safeW
+            lastHeightForWidthH = measuredH
+            lastHeightForWidthTreeVer = subTreeVer
+            lastHeightForWidthSelfInteriorVer = selfInteriorVer
+            lastHeightForWidthChildSubAttrVer = childSubAttrVer
+        }
+        val finalH = measuredH.coerceAtLeast(safeMinH)
+        layoutInBounds(safeW.toFloat(), finalH.toFloat())
+        return finalH
+    }
+
     private fun measurePreferredSizeInternal(
         maxWidth: Float?,
         maxHeight: Float?,
@@ -238,14 +522,16 @@ class DesktopContainerLayoutController(
             val hasMaxW = (maxWidth != null)
             val hasMaxH = (maxHeight != null)
             val subTreeVer = host.nativeWidget.subtreeMutationVersion
-            val subAttrVer = host.nativeWidget.subtreeAttrMutationVersion
+            val selfInteriorVer = host.nativeWidget.selfInteriorLayoutAttrVersion
+            val childSubAttrVer = host.nativeWidget.childSubtreeAttrMutationVersion
             for (i in measureCache.indices) {
                 val entry = measureCache[i] ?: continue
                 if ((entry.availW == safeAvailW || (entry.widthIndependentAbove && safeAvailW >= entry.size.width)) &&
                     entry.hasMaxWidth == hasMaxW &&
                     entry.ignoreRootExplicitHeight == ignoreRootExplicitHeight &&
                     entry.treeVer == subTreeVer &&
-                    entry.attrVer == subAttrVer &&
+                    entry.selfInteriorAttrVer == selfInteriorVer &&
+                    entry.childSubAttrVer == childSubAttrVer &&
                     (entry.heightIndependent || (entry.hasMaxHeight == hasMaxH && entry.availH == safeAvailH))
                 ) {
                     return entry.size
@@ -281,7 +567,8 @@ class DesktopContainerLayoutController(
                     !host.nativeWidget.hasWidthUtilityClass &&
                     !host.nativeWidget.hasResponsiveLayoutClass
                 if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
-                    host.nativeWidget.subtreeAttrMutationVersion == subAttrVer
+                    host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+                    host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
                 ) {
                     measureCache[measureCacheCursor] = MeasureCacheEntry(
                         availW = safeAvailW,
@@ -292,7 +579,8 @@ class DesktopContainerLayoutController(
                         heightIndependent = isHIndep,
                         widthIndependentAbove = isWIndepAbove,
                         treeVer = subTreeVer,
-                        attrVer = subAttrVer,
+                        selfInteriorAttrVer = selfInteriorVer,
+                        childSubAttrVer = childSubAttrVer,
                         size = resultSize
                     )
                     measureCacheCursor = (measureCacheCursor + 1) % measureCache.size
@@ -454,7 +742,8 @@ class DesktopContainerLayoutController(
                         !hasViewportRelativeSpacing(child.getComponentStyle(), child.resolveEffectiveStyle())
                 }
             if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
-                host.nativeWidget.subtreeAttrMutationVersion == subAttrVer
+                host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+                host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
             ) {
                 measureCache[measureCacheCursor] = MeasureCacheEntry(
                     availW = safeAvailW,
@@ -465,7 +754,8 @@ class DesktopContainerLayoutController(
                     heightIndependent = isHeightIndependent,
                     widthIndependentAbove = isWidthIndependentAbove,
                     treeVer = subTreeVer,
-                    attrVer = subAttrVer,
+                    selfInteriorAttrVer = selfInteriorVer,
+                    childSubAttrVer = childSubAttrVer,
                     size = resultSize
                 )
                 measureCacheCursor = (measureCacheCursor + 1) % measureCache.size
@@ -473,6 +763,173 @@ class DesktopContainerLayoutController(
             resultSize
         } finally {
             activeMeasuringHosts.remove(host)
+        }
+    }
+
+    internal fun canRelayoutAbsoluteDescendantsOnly(): Boolean {
+        if (lastLayoutW <= 0 || lastLayoutH <= 0 || isLayingOut) return false
+        if (host.nativeWidget.selfInteriorLayoutAttrVersion != lastLayoutSelfInteriorAttrVer) return false
+        val logical = logicalChildrenList
+        val count = lastChildCount
+        if (count <= 0 || logical.size != count || lastLogicalCount != count) return false
+        val refs = lastChildRefs
+        val subVers = lastChildSubtreeVers
+        val subAttrVers = lastChildSubtreeAttrVers
+        val selfAttrVers = lastChildSelfAttrVers
+        val wasVis = lastChildWasVisible
+        val wasAbs = lastChildWasAbsolute
+        val zArr = lastChildZIndices
+        for (i in 0 until count) {
+            val prevChild = refs[i] ?: return false
+            val curRaw = logical[i]
+            if (curRaw !== prevChild) return false
+            val curVis = prevChild.isVisible() && prevChild.nativeWidget.visible
+            val cw = prevChild.nativeWidget
+            val isSameAbsChild = wasAbs[i] &&
+                resolveRawCssPosition(cw) == CssPosition.ABSOLUTE &&
+                cw.effectiveZIndex() == zArr[i]
+            if (curVis != wasVis[i]) {
+                if (!isSameAbsChild) return false
+                continue
+            }
+            if (cw.subtreeMutationVersion == subVers[i] && cw.subtreeAttrMutationVersion == subAttrVers[i]) {
+                continue
+            }
+            if (isSameAbsChild) {
+                continue
+            }
+            if (!wasAbs[i] &&
+                prevChild is DesktopBaseContainerNativeImpl<*> &&
+                cw.selfAttrMutationVersion == selfAttrVers[i] &&
+                cw.bounds.width > 0 &&
+                cw.bounds.height > 0 &&
+                prevChild.canRelayoutAbsoluteDescendantsOnly()
+            ) {
+                continue
+            }
+            return false
+        }
+        return true
+    }
+
+    private fun tryIncrementalAbsoluteRelayout(safeW: Int, safeH: Int): Boolean {
+        if (safeW != lastLayoutW || safeH != lastLayoutH || !canRelayoutAbsoluteDescendantsOnly()) {
+            return false
+        }
+        val count = lastChildCount
+        val refs = lastChildRefs
+        val subVers = lastChildSubtreeVers
+        val subAttrVers = lastChildSubtreeAttrVers
+        val selfAttrVers = lastChildSelfAttrVers
+        val wasAbs = lastChildWasAbsolute
+        val cb = resolveContainingBlockForPositionedChild(CssPosition.ABSOLUTE)
+        isLayingOut = true
+        return try {
+            val wasVis = lastChildWasVisible
+            for (i in 0 until count) {
+                val child = refs[i] ?: continue
+                val cw = child.nativeWidget
+                val curVis = child.isVisible() && cw.visible
+                if (curVis == wasVis[i] &&
+                    cw.subtreeMutationVersion == subVers[i] &&
+                    cw.subtreeAttrMutationVersion == subAttrVers[i]
+                ) {
+                    continue
+                }
+                if (wasAbs[i]) {
+                    if (curVis) {
+                        var targetRect: Rect? = null
+                        val cbTarget: DesktopBaseNativeImpl<*>
+                        val targetW: Int
+                        val targetH: Int
+                        val offsetX: Int
+                        val offsetY: Int
+                        if (cb != null) {
+                            cbTarget = cb.first
+                            offsetX = cb.second
+                            offsetY = cb.third
+                            targetW = cbTarget.nativeWidget.bounds.width.takeIf { it > 0 }
+                                ?: resolveExplicitWidthPx(cbTarget)
+                                ?: safeW
+                            targetH = cbTarget.nativeWidget.bounds.height.takeIf { it > 0 }
+                                ?: resolveExplicitHeightPx(cbTarget)
+                                ?: safeH
+                        } else {
+                            cbTarget = host
+                            offsetX = 0
+                            offsetY = 0
+                            targetW = safeW
+                            targetH = safeH
+                        }
+                        targetRect = tryFastComputePositionedChildRect(
+                            index = i,
+                            child = child,
+                            cbW = targetW,
+                            cbH = targetH,
+                            offsetX = offsetX,
+                            offsetY = offsetY
+                        )
+                        if (targetRect == null) {
+                            val posRes = computePositionedChildResult(cbTarget, child, targetW, targetH)
+                            if (posRes != null) {
+                                val rawRect = posRes.box.borderBox
+                                targetRect = if (offsetX != 0 || offsetY != 0) {
+                                    Rect(
+                                        x = rawRect.x - offsetX,
+                                        y = rawRect.y - offsetY,
+                                        width = rawRect.width,
+                                        height = rawRect.height
+                                    )
+                                } else {
+                                    rawRect
+                                }
+                                if (i in lastChildAbsCache.indices) {
+                                    lastChildAbsCache[i] = posRes.childSnap?.let { cs ->
+                                        buildAbsChildCache(
+                                            child = child,
+                                            childSnap = cs,
+                                            childBox = posRes.box,
+                                            cbW = posRes.cbW,
+                                            cbH = posRes.cbH,
+                                            cbBox = posRes.cbBox
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        val resolvedTransform = resolveEffectiveTransform(child)
+                        if (targetRect != null) {
+                            val finalRect = if (applyScaleToBounds && resolvedTransform != null) {
+                                applyScaleAroundCenter(targetRect, resolvedTransform)
+                            } else {
+                                targetRect
+                            }
+                            child.setResolvedTransform(resolvedTransform)
+                            child.setBounds(finalRect)
+                            if (child is DesktopBaseContainerNativeImpl<*>) {
+                                child.layoutChildrenInBounds(finalRect.width.toFloat(), finalRect.height.toFloat())
+                            }
+                        } else {
+                            child.setResolvedTransform(resolvedTransform)
+                        }
+                    }
+                    wasVis[i] = curVis
+                } else if (child is DesktopBaseContainerNativeImpl<*>) {
+                    child.layoutChildrenInBounds(cw.bounds.width.toFloat(), cw.bounds.height.toFloat())
+                }
+                subVers[i] = cw.subtreeMutationVersion
+                subAttrVers[i] = cw.subtreeAttrMutationVersion
+                selfAttrVers[i] = cw.selfAttrMutationVersion
+            }
+            val newSubVer = host.nativeWidget.subtreeMutationVersion
+            lastLayoutSubtreeVer = newSubVer
+            lastLayoutSelfInteriorAttrVer = host.nativeWidget.selfInteriorLayoutAttrVersion
+            lastLayoutChildSubAttrVer = host.nativeWidget.childSubtreeAttrMutationVersion
+            lastSortedZAttrVer = host.nativeWidget.subtreeAttrMutationVersion
+            onLayoutCompleted?.invoke(lastSortedByZOrder)
+            true
+        } finally {
+            isLayingOut = false
         }
     }
 
@@ -504,13 +961,18 @@ class DesktopContainerLayoutController(
         val safeH = (h ?: 1).coerceAtLeast(1)
 
         val subVer = host.nativeWidget.subtreeMutationVersion
-        val subAttrVer = host.nativeWidget.subtreeAttrMutationVersion
+        val selfInteriorVer = host.nativeWidget.selfInteriorLayoutAttrVersion
+        val childSubAttrVer = host.nativeWidget.childSubtreeAttrMutationVersion
         if (safeW == lastLayoutW &&
             safeH == lastLayoutH &&
             subVer == lastLayoutSubtreeVer &&
-            subAttrVer == lastLayoutSubtreeAttrVer
+            selfInteriorVer == lastLayoutSelfInteriorAttrVer &&
+            childSubAttrVer == lastLayoutChildSubAttrVer
         ) {
             return false
+        }
+        if (tryIncrementalAbsoluteRelayout(safeW, safeH)) {
+            return true
         }
         if (logicalChildrenList.isEmpty()) {
             if (lastSortedByZOrder.isNotEmpty()) {
@@ -520,7 +982,8 @@ class DesktopContainerLayoutController(
             lastLayoutW = safeW
             lastLayoutH = safeH
             lastLayoutSubtreeVer = subVer
-            lastLayoutSubtreeAttrVer = subAttrVer
+            lastLayoutSelfInteriorAttrVer = selfInteriorVer
+            lastLayoutChildSubAttrVer = childSubAttrVer
             onLayoutCompleted?.invoke(emptyList())
             return false
         }
@@ -530,118 +993,248 @@ class DesktopContainerLayoutController(
             val capturedSnapshots = HashMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>()
             val engine = createEngine(host, measureMode = false, capturedSnapshots = capturedSnapshots)
             val result = engine.computeLayout(host, Rect(0, 0, safeW, safeH))
-            val rootSnap = capturedSnapshots[host]
-                ?: buildSnapshotFor(host, safeW, safeH, isLayoutRoot = true)
-            var maxContentRight = result.paddingBox.x
-            var maxContentBottom = result.paddingBox.y
-            for (cb in result.children) {
-                if (!cb.isVisibleInLayout) continue
-                maxContentRight = max(maxContentRight, cb.borderBox.right + cb.margin.right)
-                maxContentBottom = max(maxContentBottom, cb.borderBox.bottom + cb.margin.bottom)
-            }
-            val contentExtentW = (maxContentRight - result.paddingBox.x + rootSnap.padding.right)
-                .coerceAtLeast(result.paddingBox.width)
-            val contentExtentH = (maxContentBottom - result.paddingBox.y + rootSnap.padding.bottom)
-                .coerceAtLeast(result.paddingBox.height)
-            host.updateOverflowLayoutMetrics(
-                viewportWidth = result.paddingBox.width,
-                viewportHeight = result.paddingBox.height,
-                contentWidth = contentExtentW,
-                contentHeight = contentExtentH
+            applyComputedLayoutResult(
+                safeW = safeW,
+                safeH = safeH,
+                result = result,
+                capturedSnapshots = capturedSnapshots,
+                subVer = subVer,
+                selfInteriorVer = selfInteriorVer,
+                childSubAttrVer = childSubAttrVer
             )
-            val children = logicalDesktopChildrenOf(host)
-            val childBoxes = result.children
-            val zEntries = ArrayList<Triple<DesktopBaseNativeImpl<*>, Int, Int>>(children.size)
-
-            for (i in children.indices) {
-                val child = children[i]
-                val snap = capturedSnapshots[child]
-                    ?: buildSnapshotFor(child, safeW, safeH, isLayoutRoot = false)
-                val rawBox = childBoxes.getOrNull(i)
-                var targetRect = rawBox?.borderBox
-                var effectiveZ = rawBox?.effectiveZIndex ?: snap.zIndex
-                if (effectiveZ == 0) {
-                    val widgetZ = child.nativeWidget.effectiveZIndex()
-                    if (widgetZ != 0) {
-                        effectiveZ = widgetZ
-                    }
-                }
-
-                if (snap.display != CssDisplay.NONE &&
-                    child.isVisible() &&
-                    (snap.position == CssPosition.ABSOLUTE || snap.position == CssPosition.FIXED)
-                ) {
-                    val cb = resolveContainingBlockForPositionedChild(snap.position)
-                    if (cb != null) {
-                        val (ancImpl, offsetX, offsetY) = cb
-                        val ancW = ancImpl.nativeWidget.bounds.width.takeIf { it > 0 }
-                            ?: resolveExplicitWidthPx(ancImpl)
-                            ?: safeW
-                        val ancH = ancImpl.nativeWidget.bounds.height.takeIf { it > 0 }
-                            ?: resolveExplicitHeightPx(ancImpl)
-                            ?: safeH
-                        val ancBox = computePositionedChildBox(ancImpl, child, ancW, ancH)
-                        if (ancBox != null) {
-                            targetRect = Rect(
-                                x = ancBox.borderBox.x - offsetX,
-                                y = ancBox.borderBox.y - offsetY,
-                                width = ancBox.borderBox.width,
-                                height = ancBox.borderBox.height
-                            )
-                            effectiveZ = ancBox.effectiveZIndex
-                        }
-                    }
-                }
-
-                val resolvedTransform = resolveEffectiveTransform(child)
-                if (targetRect != null && snap.display != CssDisplay.NONE && child.isVisible()) {
-                    val finalRect = if (applyScaleToBounds && resolvedTransform != null) {
-                        applyScaleAroundCenter(targetRect, resolvedTransform)
-                    } else {
-                        targetRect
-                    }
-                    child.setResolvedTransform(resolvedTransform)
-                    child.setBounds(finalRect)
-                    if (child is DesktopBaseContainerNativeImpl<*>) {
-                        child.layoutChildrenInBounds(finalRect.width.toFloat(), finalRect.height.toFloat())
-                    }
-                } else {
-                    child.setResolvedTransform(resolvedTransform)
-                }
-
-                zEntries.add(Triple(child, effectiveZ, i))
-            }
-
-            val nextSorted = if (zEntries.size <= 1) {
-                zEntries.map { it.first }
-            } else {
-                zEntries
-                    .sortedWith(compareBy({ it.second }, { it.third }))
-                    .map { it.first }
-            }
-            val prevSorted = lastSortedByZOrder
-            val orderChanged = prevSorted.size != nextSorted.size ||
-                prevSorted.indices.any { prevSorted[it] !== nextSorted[it] }
-            lastSortedByZOrder = nextSorted
-            if (orderChanged) {
-                onZOrderUpdated?.invoke(nextSorted)
-            }
-            onLayoutCompleted?.invoke(nextSorted)
-            if (host.nativeWidget.subtreeMutationVersion == subVer &&
-                host.nativeWidget.subtreeAttrMutationVersion == subAttrVer
-            ) {
-                lastLayoutW = safeW
-                lastLayoutH = safeH
-                lastLayoutSubtreeVer = subVer
-                lastLayoutSubtreeAttrVer = subAttrVer
-                lastSortedZAttrVer = subAttrVer
-            } else {
-                lastLayoutW = -1
-                lastSortedZAttrVer = -1L
-            }
             true
         } finally {
             isLayingOut = false
+        }
+    }
+
+    private fun applyComputedLayoutResult(
+        safeW: Int,
+        safeH: Int,
+        result: ComputedLayoutBox,
+        capturedSnapshots: Map<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>,
+        subVer: Long,
+        selfInteriorVer: Long,
+        childSubAttrVer: Long
+    ) {
+        val rootSnap = capturedSnapshots[host]
+            ?: buildSnapshotFor(host, safeW, safeH, isLayoutRoot = true)
+        var maxContentRight = result.paddingBox.x
+        var maxContentBottom = result.paddingBox.y
+        for (cb in result.children) {
+            if (!cb.isVisibleInLayout) continue
+            maxContentRight = max(maxContentRight, cb.borderBox.right + cb.margin.right)
+            maxContentBottom = max(maxContentBottom, cb.borderBox.bottom + cb.margin.bottom)
+        }
+        val contentExtentW = (maxContentRight - result.paddingBox.x + rootSnap.padding.right)
+            .coerceAtLeast(result.paddingBox.width)
+        val contentExtentH = (maxContentBottom - result.paddingBox.y + rootSnap.padding.bottom)
+            .coerceAtLeast(result.paddingBox.height)
+        host.updateOverflowLayoutMetrics(
+            viewportWidth = result.paddingBox.width,
+            viewportHeight = result.paddingBox.height,
+            contentWidth = contentExtentW,
+            contentHeight = contentExtentH
+        )
+        val children = logicalDesktopChildrenOf(host)
+        val childBoxes = result.children
+        var zArr: IntArray? = null
+        var firstZ = 0
+        var needsZSort = false
+        var positionedResultsByIdx: HashMap<Int, PositionedChildLayoutResult>? = null
+
+        for (i in children.indices) {
+            val child = children[i]
+            val snap = capturedSnapshots[child]
+                ?: buildSnapshotFor(child, safeW, safeH, isLayoutRoot = false)
+            val rawBox = childBoxes.getOrNull(i)
+            var targetRect = rawBox?.borderBox
+            var effectiveZ = rawBox?.effectiveZIndex ?: snap.zIndex
+            if (effectiveZ == 0) {
+                val widgetZ = child.nativeWidget.effectiveZIndex()
+                if (widgetZ != 0) {
+                    effectiveZ = widgetZ
+                }
+            }
+
+            if (snap.display != CssDisplay.NONE &&
+                child.isVisible() &&
+                (snap.position == CssPosition.ABSOLUTE || snap.position == CssPosition.FIXED)
+            ) {
+                val cb = resolveContainingBlockForPositionedChild(snap.position)
+                if (cb != null) {
+                    val (ancImpl, offsetX, offsetY) = cb
+                    val ancW = ancImpl.nativeWidget.bounds.width.takeIf { it > 0 }
+                        ?: resolveExplicitWidthPx(ancImpl)
+                        ?: safeW
+                    val ancH = ancImpl.nativeWidget.bounds.height.takeIf { it > 0 }
+                        ?: resolveExplicitHeightPx(ancImpl)
+                        ?: safeH
+                    val posRes = computePositionedChildResult(ancImpl, child, ancW, ancH)
+                    val ancBox = posRes?.box
+                    if (ancBox != null) {
+                        (positionedResultsByIdx ?: HashMap<Int, PositionedChildLayoutResult>().also {
+                            positionedResultsByIdx = it
+                        })[i] = posRes
+                        targetRect = Rect(
+                            x = ancBox.borderBox.x - offsetX,
+                            y = ancBox.borderBox.y - offsetY,
+                            width = ancBox.borderBox.width,
+                            height = ancBox.borderBox.height
+                        )
+                        effectiveZ = ancBox.effectiveZIndex
+                    }
+                }
+            }
+
+            val resolvedTransform = resolveEffectiveTransform(child)
+            if (targetRect != null && snap.display != CssDisplay.NONE && child.isVisible()) {
+                val finalRect = if (applyScaleToBounds && resolvedTransform != null) {
+                    applyScaleAroundCenter(targetRect, resolvedTransform)
+                } else {
+                    targetRect
+                }
+                child.setResolvedTransform(resolvedTransform)
+                child.setBounds(finalRect)
+                if (child is DesktopBaseContainerNativeImpl<*>) {
+                    child.layoutChildrenInBounds(finalRect.width.toFloat(), finalRect.height.toFloat())
+                }
+            } else {
+                child.setResolvedTransform(resolvedTransform)
+            }
+
+            if (i == 0) {
+                firstZ = effectiveZ
+            } else if (!needsZSort && effectiveZ != firstZ) {
+                needsZSort = true
+                val arr = IntArray(children.size) { firstZ }
+                arr[i] = effectiveZ
+                zArr = arr
+            } else if (needsZSort) {
+                zArr!![i] = effectiveZ
+            }
+        }
+
+        val nextSorted = if (!needsZSort || children.size <= 1) {
+            children
+        } else {
+            val arr = zArr!!
+            children.indices
+                .sortedWith(compareBy({ arr[it] }, { it }))
+                .map { children[it] }
+        }
+        val prevSorted = lastSortedByZOrder
+        val orderChanged = prevSorted.size != nextSorted.size ||
+            prevSorted.indices.any { prevSorted[it] !== nextSorted[it] }
+        lastSortedByZOrder = nextSorted
+        if (orderChanged) {
+            onZOrderUpdated?.invoke(nextSorted)
+        }
+        onLayoutCompleted?.invoke(nextSorted)
+        if (host.nativeWidget.subtreeMutationVersion == subVer &&
+            host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
+            host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
+        ) {
+            lastLayoutW = safeW
+            lastLayoutH = safeH
+            lastLayoutSubtreeVer = subVer
+            lastLayoutSelfInteriorAttrVer = selfInteriorVer
+            lastLayoutChildSubAttrVer = childSubAttrVer
+            lastSortedZAttrVer = host.nativeWidget.subtreeAttrMutationVersion
+            val cSize = children.size
+            lastChildCount = cSize
+            lastLogicalCount = logicalChildrenList.size
+            if (lastChildRefs.size < cSize) {
+                lastChildRefs = arrayOfNulls(cSize)
+                lastChildSubtreeVers = LongArray(cSize)
+                lastChildSubtreeAttrVers = LongArray(cSize)
+                lastChildSelfAttrVers = LongArray(cSize)
+                lastChildWasVisible = BooleanArray(cSize)
+                lastChildWasAbsolute = BooleanArray(cSize)
+                lastChildZIndices = IntArray(cSize)
+                lastChildAbsCache = arrayOfNulls(cSize)
+            } else {
+                for (j in cSize until lastChildAbsCache.size) {
+                    lastChildAbsCache[j] = null
+                }
+            }
+            val layeredContainerHost = isEffectivelyLayered(host.nativeWidget)
+            for (i in 0 until cSize) {
+                val c = children[i]
+                val cw = c.nativeWidget
+                val snap = capturedSnapshots[c]
+                lastChildRefs[i] = c
+                lastChildSubtreeVers[i] = cw.subtreeMutationVersion
+                lastChildSubtreeAttrVers[i] = cw.subtreeAttrMutationVersion
+                lastChildSelfAttrVers[i] = cw.selfAttrMutationVersion
+                val vis = c.isVisible() && cw.visible
+                lastChildWasVisible[i] = vis
+                val explicitAbsInsets = if (snap != null && vis) {
+                    layeredContainerHost ||
+                        ((snap.left != null || snap.right != null || snap.layerLeftPercent != null) &&
+                            (snap.top != null || snap.bottom != null || snap.layerTopPercent != null))
+                } else {
+                    val compS = c.getComponentStyle()
+                    val compC = c.resolveEffectiveStyle()
+                    var hasX = compS?.left != null || compS?.right != null || compC?.left != null || compC?.right != null
+                    var hasY = compS?.top != null || compS?.bottom != null || compC?.top != null || compC?.bottom != null
+                    if (cw.hasAnyLayoutStringAttr) {
+                        if (!hasX) {
+                            hasX = cw.attributes.containsKey("styleLeft") || cw.attributes.containsKey("styleRight") ||
+                                cw.attributes.containsKey("left") || cw.attributes.containsKey("layerLeftPercent")
+                        }
+                        if (!hasY) {
+                            hasY = cw.attributes.containsKey("styleTop") || cw.attributes.containsKey("styleBottom") ||
+                                cw.attributes.containsKey("top") || cw.attributes.containsKey("layerTopPercent")
+                        }
+                    }
+                    layeredContainerHost || (hasX && hasY)
+                }
+                val isNotDisplayNone = if (snap != null && vis) {
+                    snap.display != CssDisplay.NONE && snap.position == CssPosition.ABSOLUTE
+                } else {
+                    c.getComponentStyle()?.display != CssDisplay.NONE &&
+                        c.resolveEffectiveStyle()?.display != CssDisplay.NONE &&
+                        (!cw.hasAnyLayoutStringAttr || cw.attributes["display"] != "none") &&
+                        resolveRawCssPosition(cw) == CssPosition.ABSOLUTE
+                }
+                lastChildWasAbsolute[i] = isNotDisplayNone && explicitAbsInsets
+                lastChildZIndices[i] = cw.effectiveZIndex()
+                if (vis && lastChildWasAbsolute[i] && snap != null) {
+                    val posRes = positionedResultsByIdx?.get(i)
+                    if (posRes != null) {
+                        lastChildAbsCache[i] = buildAbsChildCache(
+                            child = c,
+                            childSnap = posRes.childSnap ?: snap,
+                            childBox = posRes.box,
+                            cbW = posRes.cbW,
+                            cbH = posRes.cbH,
+                            cbBox = posRes.cbBox
+                        )
+                    } else {
+                        val cBox = childBoxes.getOrNull(i)
+                        if (cBox != null && snap.position == CssPosition.ABSOLUTE) {
+                            val cbBox = if (snap.layerRole != null) result.paddingBox else Rect(0, 0, safeW, safeH)
+                            lastChildAbsCache[i] = buildAbsChildCache(
+                                child = c,
+                                childSnap = snap,
+                                childBox = cBox,
+                                cbW = safeW,
+                                cbH = safeH,
+                                cbBox = cbBox
+                            )
+                        } else {
+                            lastChildAbsCache[i] = null
+                        }
+                    }
+                } else {
+                    lastChildAbsCache[i] = null
+                }
+            }
+        } else {
+            lastLayoutW = -1
+            lastSortedZAttrVer = -1L
+            clearLastChildTracking()
         }
     }
 
@@ -650,11 +1243,286 @@ class DesktopContainerLayoutController(
         child: DesktopBaseNativeImpl<*>,
         viewportWidthPx: Int,
         viewportHeightPx: Int
-    ): ComputedLayoutBox? {
+    ): ComputedLayoutBox? =
+        computePositionedChildResult(containingBlock, child, viewportWidthPx, viewportHeightPx)?.box
+
+    private fun computePositionedChildResult(
+        containingBlock: DesktopBaseNativeImpl<*>,
+        child: DesktopBaseNativeImpl<*>,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int
+    ): PositionedChildLayoutResult? {
         val safeW = viewportWidthPx.coerceAtLeast(1)
         val safeH = viewportHeightPx.coerceAtLeast(1)
-        val engine = createEngine(containingBlock, measureMode = false, childSubset = listOf(child))
-        return engine.computeLayout(containingBlock, Rect(0, 0, safeW, safeH)).children.firstOrNull()
+        val captured = HashMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>()
+        val engine = createEngine(
+            containingBlock,
+            measureMode = false,
+            childSubset = listOf(child),
+            capturedSnapshots = captured
+        )
+        val rootResult = engine.computeLayout(containingBlock, Rect(0, 0, safeW, safeH))
+        val childBox = rootResult.children.firstOrNull() ?: return null
+        val childSnap = captured[child]
+        val cbBox = if (childSnap?.layerRole != null && childSnap.position != CssPosition.FIXED) {
+            rootResult.paddingBox
+        } else {
+            Rect(0, 0, safeW, safeH)
+        }
+        return PositionedChildLayoutResult(
+            box = childBox,
+            childSnap = childSnap,
+            cbW = safeW,
+            cbH = safeH,
+            cbBox = cbBox
+        )
+    }
+
+    private fun resolveAbsLengthFloatPx(
+        length: CssLength?,
+        parentSizePx: Int,
+        viewportW: Int,
+        viewportH: Int
+    ): Float? {
+        if (length == null || length.isAuto || length.isNone) return null
+        return length.resolvePx(
+            referencePx = parentSizePx.toFloat(),
+            viewportWidthPx = viewportW.toFloat(),
+            viewportHeightPx = viewportH.toFloat()
+        )
+    }
+
+    private fun clampAbsDimension(
+        value: Int,
+        minLen: CssLength?,
+        maxLen: CssLength?,
+        parentSizePx: Int,
+        viewportW: Int,
+        viewportH: Int
+    ): Int {
+        var result = value.coerceAtLeast(0)
+        val maxPx = resolveAbsLengthFloatPx(maxLen, parentSizePx, viewportW, viewportH)?.roundToInt()
+        if (maxPx != null) {
+            result = min(result, maxPx.coerceAtLeast(0))
+        }
+        val minPx = resolveAbsLengthFloatPx(minLen, parentSizePx, viewportW, viewportH)?.roundToInt()
+        if (minPx != null) {
+            result = max(result, minPx.coerceAtLeast(0))
+        }
+        return result
+    }
+
+    private fun buildAbsChildCache(
+        child: DesktopBaseNativeImpl<*>,
+        childSnap: LayoutStyleSnapshot,
+        childBox: ComputedLayoutBox,
+        cbW: Int,
+        cbH: Int,
+        cbBox: Rect
+    ): AbsChildLayoutCache? {
+        if (childSnap.position != CssPosition.ABSOLUTE || childSnap.display == CssDisplay.NONE || childSnap.layerRole == "fill") {
+            return null
+        }
+        val compStyle = child.getComponentStyle()
+        val computed = child.resolveEffectiveStyle()
+        if (hasViewportRelativeSpacing(compStyle, computed)) return null
+        val marTop = resolveAbsLengthFloatPx(childSnap.marginTop, cbBox.height, cbW, cbH)?.roundToInt() ?: 0
+        val marRight = resolveAbsLengthFloatPx(childSnap.marginRight, cbBox.width, cbW, cbH)?.roundToInt() ?: 0
+        val marBottom = resolveAbsLengthFloatPx(childSnap.marginBottom, cbBox.height, cbW, cbH)?.roundToInt() ?: 0
+        val marLeft = resolveAbsLengthFloatPx(childSnap.marginLeft, cbBox.width, cbW, cbH)?.roundToInt() ?: 0
+        val cw = child.nativeWidget
+        val intrinsicW = if (childSnap.width == null && !(childSnap.left != null && childSnap.right != null)) {
+            childBox.borderBox.width
+        } else {
+            -1
+        }
+        val intrinsicH = if (childSnap.height == null && childSnap.aspectRatio == null && !(childSnap.top != null && childSnap.bottom != null)) {
+            childBox.borderBox.height
+        } else {
+            -1
+        }
+        val stateBits = (if (child.isHoveredState()) 1 else 0) or
+            (if (child.isFocusedState()) 2 else 0) or
+            (if (child.isActivePressedState()) 4 else 0) or
+            (if (child.isEnabled()) 8 else 0)
+        return AbsChildLayoutCache(
+            snap = childSnap,
+            structAttrVer = cw.selfStructuralLayoutAttrVersion,
+            structCompVer = child.structuralLayoutComputedStyleVersion,
+            structCompStyleVer = child.structuralCompStyleVersion,
+            attrVer = cw.selfAttrMutationVersion,
+            stateBits = stateBits,
+            childSubtreeVer = cw.childSubtreeMutationVersion,
+            childSubAttrVer = cw.childSubtreeAttrMutationVersion,
+            cbW = cbW,
+            cbH = cbH,
+            cbBoxX = cbBox.x,
+            cbBoxY = cbBox.y,
+            cbBoxW = cbBox.width,
+            cbBoxH = cbBox.height,
+            intrinsicW = intrinsicW,
+            intrinsicH = intrinsicH,
+            marTop = marTop,
+            marRight = marRight,
+            marBottom = marBottom,
+            marLeft = marLeft,
+            srcBoxW = pickFastBoxLen(CssProperty.WIDTH, compStyle?.width, computed?.width, compStyle, computed),
+            srcBoxH = pickFastBoxLen(CssProperty.HEIGHT, compStyle?.height, computed?.height, compStyle, computed),
+            srcBoxT = pickFastBoxLen(CssProperty.TOP, compStyle?.top, computed?.top, compStyle, computed),
+            srcBoxR = pickFastBoxLen(CssProperty.RIGHT, compStyle?.right, computed?.right, compStyle, computed),
+            srcBoxB = pickFastBoxLen(CssProperty.BOTTOM, compStyle?.bottom, computed?.bottom, compStyle, computed),
+            srcBoxL = pickFastBoxLen(CssProperty.LEFT, compStyle?.left, computed?.left, compStyle, computed)
+        )
+    }
+
+    private fun tryFastComputePositionedChildRect(
+        index: Int,
+        child: DesktopBaseNativeImpl<*>,
+        cbW: Int,
+        cbH: Int,
+        offsetX: Int,
+        offsetY: Int
+    ): Rect? {
+        val cache = if (index in lastChildAbsCache.indices) lastChildAbsCache[index] else null
+        cache ?: return null
+        if (cache.cbW != cbW || cache.cbH != cbH) return null
+        val cw = child.nativeWidget
+        if (cw.selfStructuralLayoutAttrVersion != cache.structAttrVer ||
+            child.structuralLayoutComputedStyleVersion != cache.structCompVer ||
+            child.structuralCompStyleVersion != cache.structCompStyleVer ||
+            cw.childSubtreeMutationVersion != cache.childSubtreeVer ||
+            cw.childSubtreeAttrMutationVersion != cache.childSubAttrVer
+        ) {
+            return null
+        }
+        val compStyle = child.getComponentStyle()
+        val stateBits = (if (child.isHoveredState()) 1 else 0) or
+            (if (child.isFocusedState()) 2 else 0) or
+            (if (child.isActivePressedState()) 4 else 0) or
+            (if (child.isEnabled()) 8 else 0)
+        if (stateBits != cache.stateBits) return null
+
+        val computed = child.resolveEffectiveStyle()
+        val newW = pickFastBoxLen(CssProperty.WIDTH, compStyle?.width, computed?.width, compStyle, computed)
+        val newH = pickFastBoxLen(CssProperty.HEIGHT, compStyle?.height, computed?.height, compStyle, computed)
+        val newT = pickFastBoxLen(CssProperty.TOP, compStyle?.top, computed?.top, compStyle, computed)
+        val newR = pickFastBoxLen(CssProperty.RIGHT, compStyle?.right, computed?.right, compStyle, computed)
+        val newB = pickFastBoxLen(CssProperty.BOTTOM, compStyle?.bottom, computed?.bottom, compStyle, computed)
+        val newL = pickFastBoxLen(CssProperty.LEFT, compStyle?.left, computed?.left, compStyle, computed)
+        if ((newW == null && cache.srcBoxW != null) ||
+            (newH == null && cache.srcBoxH != null) ||
+            (newT == null && cache.srcBoxT != null) ||
+            (newR == null && cache.srcBoxR != null) ||
+            (newB == null && cache.srcBoxB != null) ||
+            (newL == null && cache.srcBoxL != null)
+        ) {
+            return null
+        }
+        if (compStyle == null && computed == null && cw.selfAttrMutationVersion != cache.attrVer) {
+            return null
+        }
+
+        val snap = cache.snap
+        val effW = newW ?: snap.width
+        val effH = newH ?: snap.height
+        val effT = newT ?: snap.top
+        val effR = newR ?: snap.right
+        val effB = newB ?: snap.bottom
+        val effL = newL ?: snap.left
+
+        val isFillLayer = snap.layerRole == "fill" ||
+            (effW?.unit == CssUnit.PERCENT && effW.value == 100f &&
+                effH?.unit == CssUnit.PERCENT && effH.value == 100f &&
+                (effT == null || effT.value == 0f) &&
+                (effL == null || effL.value == 0f) &&
+                effR == null && effB == null)
+        if (isFillLayer) return null
+
+        val leftPx = resolveAbsLengthFloatPx(effL, cache.cbBoxW, cbW, cbH)
+        val rightPx = resolveAbsLengthFloatPx(effR, cache.cbBoxW, cbW, cbH)
+        val topPx = resolveAbsLengthFloatPx(effT, cache.cbBoxH, cbW, cbH)
+        val bottomPx = resolveAbsLengthFloatPx(effB, cache.cbBoxH, cbW, cbH)
+        val explicitW = resolveAbsLengthFloatPx(effW, cache.cbBoxW, cbW, cbH)?.roundToInt()
+        val explicitH = resolveAbsLengthFloatPx(effH, cache.cbBoxH, cbW, cbH)?.roundToInt()
+
+        val rawW = when {
+            explicitW != null -> explicitW
+            leftPx != null && rightPx != null -> (cache.cbBoxW - leftPx - rightPx - cache.marLeft - cache.marRight).roundToInt().coerceAtLeast(0)
+            cache.intrinsicW >= 0 -> cache.intrinsicW
+            else -> return null
+        }
+        val childW = clampAbsDimension(rawW, snap.minWidth, snap.maxWidth, cache.cbBoxW, cbW, cbH)
+
+        val aspectRatio = snap.aspectRatio
+        val rawH = when {
+            explicitH != null -> explicitH
+            aspectRatio != null && aspectRatio > 0f -> (childW / aspectRatio).roundToInt()
+            topPx != null && bottomPx != null -> (cache.cbBoxH - topPx - bottomPx - cache.marTop - cache.marBottom).roundToInt().coerceAtLeast(0)
+            cache.intrinsicH >= 0 -> cache.intrinsicH
+            else -> return null
+        }
+        val childH = clampAbsDimension(rawH, snap.minHeight, snap.maxHeight, cache.cbBoxH, cbW, cbH)
+
+        var extraTranslateXPercent = snap.translateXPercent
+        var extraTranslateYPercent = snap.translateYPercent
+        val baseX: Float = when {
+            leftPx != null -> cache.cbBoxX + leftPx + cache.marLeft
+            rightPx != null -> cache.cbBoxX + cache.cbBoxW - childW - rightPx - cache.marRight
+            else -> {
+                val rawLp = cw.attributes["layerLeftPercent"]
+                val layerLeftPct = (rawLp as? Number)?.toFloat() ?: (rawLp as? String)?.toFloatOrNull()
+                when {
+                    layerLeftPct != null -> cache.cbBoxX + (cache.cbBoxW * (layerLeftPct / 100f)) + snap.layerOffsetXPx
+                    snap.layerRightPx != null -> cache.cbBoxX + cache.cbBoxW - childW - snap.layerRightPx + snap.layerOffsetXPx.toFloat()
+                    snap.layerAlignment != null -> when (snap.layerAlignment) {
+                        LayerAlignment.TOP_CENTER,
+                        LayerAlignment.CENTER,
+                        LayerAlignment.BOTTOM_CENTER -> {
+                            if (extraTranslateXPercent == 0f) extraTranslateXPercent = -50f
+                            cache.cbBoxX + (cache.cbBoxW * 0.5f) + snap.layerOffsetXPx
+                        }
+                        LayerAlignment.TOP_END,
+                        LayerAlignment.CENTER_END,
+                        LayerAlignment.BOTTOM_END -> {
+                            cache.cbBoxX + cache.cbBoxW - childW + snap.layerOffsetXPx.toFloat()
+                        }
+                        else -> cache.cbBoxX + snap.layerOffsetXPx.toFloat()
+                    }
+                    else -> (cache.cbBoxX + cache.marLeft).toFloat()
+                }
+            }
+        }
+        val baseY: Float = when {
+            topPx != null -> cache.cbBoxY + topPx + cache.marTop
+            bottomPx != null -> cache.cbBoxY + cache.cbBoxH - childH - bottomPx - cache.marBottom
+            else -> {
+                val rawTp = cw.attributes["layerTopPercent"]
+                val layerTopPct = (rawTp as? Number)?.toFloat() ?: (rawTp as? String)?.toFloatOrNull()
+                when {
+                    layerTopPct != null -> cache.cbBoxY + (cache.cbBoxH * (layerTopPct / 100f)) + snap.layerOffsetYPx
+                    snap.layerBottomPx != null -> cache.cbBoxY + cache.cbBoxH - childH - snap.layerBottomPx + snap.layerOffsetYPx.toFloat()
+                    snap.layerAlignment != null -> when (snap.layerAlignment) {
+                        LayerAlignment.CENTER_START,
+                        LayerAlignment.CENTER,
+                        LayerAlignment.CENTER_END -> {
+                            if (extraTranslateYPercent == 0f) extraTranslateYPercent = -50f
+                            cache.cbBoxY + (cache.cbBoxH * 0.5f) + snap.layerOffsetYPx
+                        }
+                        LayerAlignment.BOTTOM_START,
+                        LayerAlignment.BOTTOM_CENTER,
+                        LayerAlignment.BOTTOM_END -> {
+                            cache.cbBoxY + cache.cbBoxH - childH + snap.layerOffsetYPx.toFloat()
+                        }
+                        else -> cache.cbBoxY + snap.layerOffsetYPx.toFloat()
+                    }
+                    else -> (cache.cbBoxY + cache.marTop).toFloat()
+                }
+            }
+        }
+
+        val finalX = (baseX + (extraTranslateXPercent / 100f) * childW + snap.translateXPx).roundToInt()
+        val finalY = (baseY + (extraTranslateYPercent / 100f) * childH + snap.translateYPx).roundToInt()
+        return Rect(finalX - offsetX, finalY - offsetY, childW, childH)
     }
 
     private fun resolveContainingBlockForPositionedChild(
@@ -771,10 +1639,7 @@ class DesktopContainerLayoutController(
 
         val measurer = IntrinsicSizeMeasurer<DesktopBaseNativeImpl<*>> { node, availableWidthPx, availableHeightPx ->
             val cachedSnap = capturedSnapshots?.get(node)
-            val normalizedTag = resolveTagName(node)
-                .trim()
-                .lowercase()
-                .removePrefix("genericui:")
+            val normalizedTag = resolveNormalizedTag(node, node.nativeWidget)
             val subtractsChrome = node is DesktopBaseContainerNativeImpl<*> &&
                 node.hasLayoutController() &&
                 normalizedTag !in BORDER_BOX_MEASURED_TAGS
@@ -931,6 +1796,20 @@ class DesktopContainerLayoutController(
         val compStyle = impl.getComponentStyle()
         val computed = impl.resolveEffectiveStyle()
         val viewportIndependent = !hasViewportRelativeSpacing(compStyle, computed)
+        val hasHeightConstraint = measureMode && !isLayoutRoot && viewportH <= 1 && (
+            compStyle?.height?.unit == CssUnit.PERCENT ||
+                compStyle?.minHeight?.unit == CssUnit.PERCENT ||
+                compStyle?.maxHeight?.unit == CssUnit.PERCENT ||
+                computed?.height?.unit == CssUnit.PERCENT ||
+                computed?.minHeight?.unit == CssUnit.PERCENT ||
+                computed?.maxHeight?.unit == CssUnit.PERCENT ||
+                widget.hasHeightUtilityClass ||
+                (widget.attributes["style"] as? String)?.contains('%') == true ||
+                (widget.attributes["styleHeight"] as? String)?.contains('%') == true ||
+                (widget.attributes["styleMinHeight"] as? String)?.contains('%') == true ||
+                (widget.attributes["styleMaxHeight"] as? String)?.contains('%') == true ||
+                (widget.attributes["height"] as? String)?.contains('%') == true
+            )
         val cacheKeyW: Int
         val cacheKeyH: Int
         if (viewportIndependent) {
@@ -939,15 +1818,6 @@ class DesktopContainerLayoutController(
             } else {
                 -1
             }
-            val hasHeightConstraint = measureMode && !isLayoutRoot && viewportH <= 1 && (
-                compStyle?.height?.unit == CssUnit.PERCENT ||
-                    compStyle?.minHeight?.unit == CssUnit.PERCENT ||
-                    compStyle?.maxHeight?.unit == CssUnit.PERCENT ||
-                    computed?.height?.unit == CssUnit.PERCENT ||
-                    computed?.minHeight?.unit == CssUnit.PERCENT ||
-                    computed?.maxHeight?.unit == CssUnit.PERCENT ||
-                    widget.hasHeightUtilityClass
-                )
             cacheKeyH = if (hasHeightConstraint) 0 else 1
         } else {
             cacheKeyW = viewportW
@@ -960,16 +1830,25 @@ class DesktopContainerLayoutController(
             !measureMode &&
             impl is DesktopBaseContainerNativeImpl<*> &&
             isStyledHost &&
-            logicalDesktopChildrenOf(host).size == 1 &&
+            logicalChildrenList.size == 1 &&
+            logicalChildrenList[0] is DesktopBaseNativeImpl<*> &&
             !hasExplicitHostAlignment(host)
         val cacheMeasureMode = measureMode && (
             isLayoutRoot ||
                 flagIndefiniteCol ||
-                viewportH <= 1 ||
+                hasHeightConstraint ||
+                (!viewportIndependent && viewportH <= 1) ||
                 isLikelyFragmentWidget(impl, widget) ||
-                isLikelyAppWidget(impl, widget) ||
-                (isStyledHost && impl is DesktopBaseContainerNativeImpl<*>)
+                isLikelyAppWidget(impl, widget)
             )
+        val layoutCompVer = impl.layoutComputedStyleVersion
+        val structLayoutCompVer = impl.structuralLayoutComputedStyleVersion
+        val structCompStyleVer = impl.structuralCompStyleVersion
+        val structAttrVer = widget.selfStructuralLayoutAttrVersion
+        val stateBits = (if (impl.isHoveredState()) 1 else 0) or
+            (if (impl.isFocusedState()) 2 else 0) or
+            (if (impl.isActivePressedState()) 4 else 0) or
+            (if (impl.isEnabled()) 8 else 0)
         val slots = snapshotCache[impl]
         if (slots != null) {
             for (entry in slots) {
@@ -981,11 +1860,28 @@ class DesktopContainerLayoutController(
                     entry.layeredHost == flagLayeredHost &&
                     entry.singleContainerFill == singleContainerFill &&
                     entry.measureMode == cacheMeasureMode &&
-                    entry.attrVer == nodeAttrVer &&
-                    entry.compStyle === compStyle &&
-                    entry.computed === computed
+                    entry.structuralLayoutComputedVer == structLayoutCompVer &&
+                    entry.structuralCompStyleVer == structCompStyleVer &&
+                    entry.stateBits == stateBits
                 ) {
-                    if (isLayoutRoot && !measureMode && viewportIndependent) {
+                    if (entry.layoutComputedVer == layoutCompVer && entry.attrVer == nodeAttrVer) {
+                        if (isLayoutRoot && !measureMode && viewportIndependent) {
+                            val wLen = CssLength.px(viewportW.toFloat())
+                            val hLen = CssLength.px(viewportH.toFloat())
+                            if (entry.snapshot.width == wLen && entry.snapshot.height == hLen) {
+                                return entry.snapshot
+                            }
+                            return entry.snapshot.copy(width = wLen, height = hLen)
+                        }
+                        return entry.snapshot
+                    }
+                    if (isLayoutRoot &&
+                        !measureMode &&
+                        viewportIndependent &&
+                        entry.structuralAttrVer == structAttrVer
+                    ) {
+                        entry.attrVer = nodeAttrVer
+                        entry.layoutComputedVer = layoutCompVer
                         val wLen = CssLength.px(viewportW.toFloat())
                         val hLen = CssLength.px(viewportH.toFloat())
                         if (entry.snapshot.width == wLen && entry.snapshot.height == hLen) {
@@ -993,48 +1889,155 @@ class DesktopContainerLayoutController(
                         }
                         return entry.snapshot.copy(width = wLen, height = hLen)
                     }
-                    return entry.snapshot
+                    if (!isLayoutRoot &&
+                        viewportIndependent &&
+                        entry.structuralAttrVer == structAttrVer &&
+                        (!measureMode || viewportH > 1)
+                    ) {
+                        val newW = pickFastBoxLen(CssProperty.WIDTH, compStyle?.width, computed?.width, compStyle, computed)
+                        val newH = pickFastBoxLen(CssProperty.HEIGHT, compStyle?.height, computed?.height, compStyle, computed)
+                        val newT = pickFastBoxLen(CssProperty.TOP, compStyle?.top, computed?.top, compStyle, computed)
+                        val newR = pickFastBoxLen(CssProperty.RIGHT, compStyle?.right, computed?.right, compStyle, computed)
+                        val newB = pickFastBoxLen(CssProperty.BOTTOM, compStyle?.bottom, computed?.bottom, compStyle, computed)
+                        val newL = pickFastBoxLen(CssProperty.LEFT, compStyle?.left, computed?.left, compStyle, computed)
+                        val noLengthCleared = (newW != null || entry.srcBoxW == null) &&
+                            (newH != null || entry.srcBoxH == null) &&
+                            (newT != null || entry.srcBoxT == null) &&
+                            (newR != null || entry.srcBoxR == null) &&
+                            (newB != null || entry.srcBoxB == null) &&
+                            (newL != null || entry.srcBoxL == null)
+                        if (noLengthCleared) {
+                            val rawLp = widget.attributes["layerLeftPercent"]
+                            val nextLayerLeft = (rawLp as? Number)?.toFloat() ?: (rawLp as? String)?.toFloatOrNull()
+                            val rawTp = widget.attributes["layerTopPercent"]
+                            val nextLayerTop = (rawTp as? Number)?.toFloat() ?: (rawTp as? String)?.toFloatOrNull()
+                            val updated = entry.snapshot.copy(
+                                width = newW ?: entry.snapshot.width,
+                                height = newH ?: entry.snapshot.height,
+                                top = newT ?: entry.snapshot.top,
+                                right = newR ?: entry.snapshot.right,
+                                bottom = newB ?: entry.snapshot.bottom,
+                                left = newL ?: entry.snapshot.left,
+                                layerLeftPercent = nextLayerLeft,
+                                layerTopPercent = nextLayerTop
+                            )
+                            entry.srcBoxW = newW
+                            entry.srcBoxH = newH
+                            entry.srcBoxT = newT
+                            entry.srcBoxR = newR
+                            entry.srcBoxB = newB
+                            entry.srcBoxL = newL
+                            entry.attrVer = nodeAttrVer
+                            entry.layoutComputedVer = layoutCompVer
+                            entry.snapshot = updated
+                            return updated
+                        }
+                    }
+                }
+            }
+            if (isLayoutRoot && !measureMode && viewportIndependent) {
+                for (entry in slots) {
+                    if (entry != null &&
+                        entry.isLayoutRoot &&
+                        entry.measureMode &&
+                        entry.viewportW == cacheKeyW &&
+                        entry.structuralLayoutComputedVer == structLayoutCompVer &&
+                        entry.structuralCompStyleVer == structCompStyleVer &&
+                        entry.structuralAttrVer == structAttrVer &&
+                        entry.stateBits == stateBits
+                    ) {
+                        val derived = entry.snapshot.copy(
+                            width = CssLength.px(viewportW.toFloat()),
+                            height = CssLength.px(viewportH.toFloat()),
+                            minWidth = null,
+                            minHeight = null,
+                            maxWidth = null,
+                            maxHeight = null
+                        )
+                        if (widget.selfAttrMutationVersion == nodeAttrVer) {
+                            var targetIdx = slots.indexOfFirst { it == null }
+                            if (targetIdx < 0) {
+                                targetIdx = snapshotSlotCursor % slots.size
+                                snapshotSlotCursor++
+                            }
+                            slots[targetIdx] = SnapshotCacheEntry(
+                                viewportW = cacheKeyW,
+                                viewportH = cacheKeyH,
+                                isLayoutRoot = true,
+                                indefiniteCol = false,
+                                layeredHost = false,
+                                singleContainerFill = false,
+                                measureMode = false,
+                                attrVer = nodeAttrVer,
+                                structuralAttrVer = structAttrVer,
+                                structuralCompStyleVer = structCompStyleVer,
+                                layoutComputedVer = layoutCompVer,
+                                structuralLayoutComputedVer = structLayoutCompVer,
+                                stateBits = stateBits,
+                                srcBoxW = pickFastBoxLen(CssProperty.WIDTH, compStyle?.width, computed?.width, compStyle, computed),
+                                srcBoxH = pickFastBoxLen(CssProperty.HEIGHT, compStyle?.height, computed?.height, compStyle, computed),
+                                srcBoxT = pickFastBoxLen(CssProperty.TOP, compStyle?.top, computed?.top, compStyle, computed),
+                                srcBoxR = pickFastBoxLen(CssProperty.RIGHT, compStyle?.right, computed?.right, compStyle, computed),
+                                srcBoxB = pickFastBoxLen(CssProperty.BOTTOM, compStyle?.bottom, computed?.bottom, compStyle, computed),
+                                srcBoxL = pickFastBoxLen(CssProperty.LEFT, compStyle?.left, computed?.left, compStyle, computed),
+                                snapshot = derived
+                            )
+                        }
+                        return derived
+                    }
                 }
             }
         }
 
-        val attrs = widget.snapshotStringAttributesMap()
+        val attrs: Map<String, String> = if (widget.hasAnyLayoutStringAttr) {
+            widget.snapshotStringAttributesMap()
+        } else {
+            emptyMap()
+        }
         val normalizedTag = resolveNormalizedTag(impl, widget, attrs)
         val classes = LinkedHashSet<String>()
         addSpaceSeparatedTokens(impl.componentClassPrefix, classes)
         classes.addAll(impl.getClassTokensSet())
         classes.addAll(widget.cachedAllClassTokens)
-        val styleProps = linkedMapOf<String, String>()
+        var stylePropsMut: LinkedHashMap<String, String>? = null
+        fun ensureStyleProps(): LinkedHashMap<String, String> =
+            stylePropsMut ?: linkedMapOf<String, String>().also { stylePropsMut = it }
+        fun hasStyleProp(k: String): Boolean = stylePropsMut?.containsKey(k) == true
+        fun putStyleIfMissing(k: String, v: String) {
+            ensureStyleProps().putIfMissing(k, v)
+        }
         val snapCompStyle = impl.getComponentStyle()
 
         // Sync attributes written via NativeImpl.setAttribute or Bootstrap/layout sync
-        attrs["display"]?.let { styleProps.putIfMissing("display", it) }
-        attrs["flexDirection"]?.let { styleProps.putIfMissing("flex-direction", it) }
-        attrs["flexWrap"]?.let { styleProps.putIfMissing("flex-wrap", it) }
-        attrs["justifyContent"]?.let { styleProps.putIfMissing("justify-content", it) }
-        attrs["alignItems"]?.let { styleProps.putIfMissing("align-items", it) }
-        attrs["position"]?.let { styleProps.putIfMissing("position", it) }
-        attrs["zIndex"]?.takeIf { safeToIntOrNull(it) != null }?.let { styleProps.putIfMissing("z-index", it) }
-        attrs["aspectRatio"]?.takeIf { it.isNotBlank() }?.let { styleProps.putIfMissing("aspect-ratio", it) }
-        fun putLengthAttrIfMissing(attrKey: String, cssProp: String) {
-            attrs[attrKey]?.takeIf { it.isNotBlank() }?.let { styleProps.putIfMissing(cssProp, it) }
+        if (attrs.isNotEmpty()) {
+            attrs["display"]?.let { putStyleIfMissing("display", it) }
+            attrs["flexDirection"]?.let { putStyleIfMissing("flex-direction", it) }
+            attrs["flexWrap"]?.let { putStyleIfMissing("flex-wrap", it) }
+            attrs["justifyContent"]?.let { putStyleIfMissing("justify-content", it) }
+            attrs["alignItems"]?.let { putStyleIfMissing("align-items", it) }
+            attrs["position"]?.let { putStyleIfMissing("position", it) }
+            attrs["zIndex"]?.takeIf { safeToIntOrNull(it) != null }?.let { putStyleIfMissing("z-index", it) }
+            attrs["aspectRatio"]?.takeIf { it.isNotBlank() }?.let { putStyleIfMissing("aspect-ratio", it) }
+            fun putLengthAttrIfMissing(attrKey: String, cssProp: String) {
+                attrs[attrKey]?.takeIf { it.isNotBlank() }?.let { putStyleIfMissing(cssProp, it) }
+            }
+            putLengthAttrIfMissing("styleWidth", "width")
+            putLengthAttrIfMissing("styleHeight", "height")
+            putLengthAttrIfMissing("styleMinWidth", "min-width")
+            putLengthAttrIfMissing("styleMinHeight", "min-height")
+            putLengthAttrIfMissing("styleMaxWidth", "max-width")
+            putLengthAttrIfMissing("styleMaxHeight", "max-height")
+            putLengthAttrIfMissing("styleTop", "top")
+            putLengthAttrIfMissing("styleRight", "right")
+            putLengthAttrIfMissing("styleBottom", "bottom")
+            putLengthAttrIfMissing("styleLeft", "left")
+            attrs["flexGrow"]?.takeIf { safeToFloatOrNull(it) != null }?.let { putStyleIfMissing("flex-grow", it) }
+            attrs["flexShrink"]?.takeIf { safeToFloatOrNull(it) != null }?.let { putStyleIfMissing("flex-shrink", it) }
+            putLengthAttrIfMissing("flexBasis", "flex-basis")
+            safeToFloatOrNull(attrs["gapPx"])?.roundToInt()?.let { putStyleIfMissing("gap", pxStr(it)) }
+            safeToFloatOrNull(attrs["rowGapPx"])?.roundToInt()?.let { putStyleIfMissing("row-gap", pxStr(it)) }
+            safeToFloatOrNull(attrs["columnGapPx"])?.roundToInt()?.let { putStyleIfMissing("column-gap", pxStr(it)) }
         }
-        putLengthAttrIfMissing("styleWidth", "width")
-        putLengthAttrIfMissing("styleHeight", "height")
-        putLengthAttrIfMissing("styleMinWidth", "min-width")
-        putLengthAttrIfMissing("styleMinHeight", "min-height")
-        putLengthAttrIfMissing("styleMaxWidth", "max-width")
-        putLengthAttrIfMissing("styleMaxHeight", "max-height")
-        putLengthAttrIfMissing("styleTop", "top")
-        putLengthAttrIfMissing("styleRight", "right")
-        putLengthAttrIfMissing("styleBottom", "bottom")
-        putLengthAttrIfMissing("styleLeft", "left")
-        attrs["flexGrow"]?.takeIf { safeToFloatOrNull(it) != null }?.let { styleProps.putIfMissing("flex-grow", it) }
-        attrs["flexShrink"]?.takeIf { safeToFloatOrNull(it) != null }?.let { styleProps.putIfMissing("flex-shrink", it) }
-        putLengthAttrIfMissing("flexBasis", "flex-basis")
-        safeToFloatOrNull(attrs["gapPx"])?.roundToInt()?.let { styleProps.putIfMissing("gap", "${it}px") }
-        safeToFloatOrNull(attrs["rowGapPx"])?.roundToInt()?.let { styleProps.putIfMissing("row-gap", "${it}px") }
-        safeToFloatOrNull(attrs["columnGapPx"])?.roundToInt()?.let { styleProps.putIfMissing("column-gap", "${it}px") }
 
         val hasDisplaySpec = (snapCompStyle?.display ?: computed?.display) != null ||
             impl.getStyleSnapshot().display != null
@@ -1045,32 +2048,36 @@ class DesktopContainerLayoutController(
         val hasColGapSpec = (snapCompStyle?.columnGap ?: computed?.columnGap) != null
 
         if (isLayoutRoot) {
-            if (defaultDisplay != null && !hasDisplaySpec && "display" !in styleProps && classes.none { it.startsWith("d-") }) {
-                styleProps["display"] = defaultDisplay.name.lowercase().replace('_', '-')
+            if (defaultDisplay != null && !hasDisplaySpec && !hasStyleProp("display") && classes.none { it.startsWith("d-") }) {
+                ensureStyleProps()["display"] = defaultDisplay.name.lowercase().replace('_', '-')
             }
-            if (defaultFlexDirection != null && !hasFlexDirSpec && "flex-direction" !in styleProps &&
+            if (defaultFlexDirection != null && !hasFlexDirSpec && !hasStyleProp("flex-direction") &&
                 classes.none { it.startsWith("flex-row") || it.startsWith("flex-column") }
             ) {
-                styleProps["flex-direction"] = defaultFlexDirection.name.lowercase().replace('_', '-')
+                ensureStyleProps()["flex-direction"] = defaultFlexDirection.name.lowercase().replace('_', '-')
             }
             if (defaultGapPx > 0 && !hasGapSpec && !hasRowGapSpec && !hasColGapSpec &&
-                "gap" !in styleProps && "row-gap" !in styleProps && "column-gap" !in styleProps
+                !hasStyleProp("gap") && !hasStyleProp("row-gap") && !hasStyleProp("column-gap")
             ) {
-                styleProps["gap"] = "${defaultGapPx}px"
+                ensureStyleProps()["gap"] = pxStr(defaultGapPx)
             }
         }
 
-        val dataGenericUiTag = attrs["data-genericui-tag"]?.trim()?.lowercase()?.removePrefix("genericui:")
+        val dataGenericUiTag = if (attrs.isNotEmpty()) {
+            attrs["data-genericui-tag"]?.trim()?.lowercase()?.removePrefix("genericui:")
+        } else {
+            null
+        }
         if (normalizedTag == "card" || "card" in classes) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
-                styleProps["display"] = "flex"
-                styleProps.putIfMissing("flex-direction", "column")
+            if (!hasStyleProp("display") && classes.none { it.startsWith("d-") }) {
+                ensureStyleProps()["display"] = "flex"
+                putStyleIfMissing("flex-direction", "column")
             }
         } else if (normalizedTag == "alert" || "alert" in classes) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
-                styleProps["display"] = "flex"
-                styleProps.putIfMissing("flex-direction", "row")
-                styleProps.putIfMissing("align-items", "center")
+            if (!hasStyleProp("display") && classes.none { it.startsWith("d-") }) {
+                ensureStyleProps()["display"] = "flex"
+                putStyleIfMissing("flex-direction", "row")
+                putStyleIfMissing("align-items", "center")
             }
         } else if (
             normalizedTag == "fragment-container" ||
@@ -1081,107 +2088,105 @@ class DesktopContainerLayoutController(
             "fragment-stage" in classes ||
             "fragment" in classes
         ) {
-            if ("display" !in styleProps && classes.none { it.startsWith("d-") }) {
-                styleProps["display"] = "flex"
-                styleProps.putIfMissing("flex-direction", "column")
+            if (!hasStyleProp("display") && classes.none { it.startsWith("d-") }) {
+                ensureStyleProps()["display"] = "flex"
+                putStyleIfMissing("flex-direction", "column")
             }
             if (!isLayoutRoot) {
-                styleProps.putIfMissing("width", "100%")
-                styleProps.putIfMissing("flex-grow", "1")
-                styleProps.putIfMissing("min-height", "0px")
+                putStyleIfMissing("width", "100%")
+                putStyleIfMissing("flex-grow", "1")
+                putStyleIfMissing("min-height", "0px")
                 if (!measureMode) {
-                    styleProps.putIfMissing("height", "100%")
+                    putStyleIfMissing("height", "100%")
                 }
             }
         } else if (normalizedTag == "app" || dataGenericUiTag == "app") {
             if (!isLayoutRoot) {
                 if (!hasWidthUtilityClass(classes) && resolveExplicitWidthPx(impl) == null) {
-                    styleProps.putIfMissing("width", "100%")
+                    putStyleIfMissing("width", "100%")
                 }
-                styleProps.putIfMissing("flex-grow", "1")
-                styleProps.putIfMissing("min-height", "0px")
+                putStyleIfMissing("flex-grow", "1")
+                putStyleIfMissing("min-height", "0px")
                 if (!measureMode &&
-                    "max-height" !in styleProps &&
-                    "aspect-ratio" !in styleProps &&
+                    !hasStyleProp("max-height") &&
+                    !hasStyleProp("aspect-ratio") &&
                     !hasHeightUtilityClass(classes) &&
                     resolveExplicitHeightPx(impl) == null
                 ) {
-                    styleProps.putIfMissing("height", "100%")
+                    putStyleIfMissing("height", "100%")
                 }
             }
         }
         if (singleContainerFill &&
-            "height" !in styleProps &&
-            "max-height" !in styleProps &&
-            "aspect-ratio" !in styleProps &&
+            !hasStyleProp("height") &&
+            !hasStyleProp("max-height") &&
+            !hasStyleProp("aspect-ratio") &&
             !hasHeightUtilityClass(classes) &&
             resolveExplicitHeightPx(impl) == null
         ) {
-            styleProps.putIfMissing("min-height", "0px")
-            styleProps.putIfMissing("height", "100%")
+            putStyleIfMissing("min-height", "0px")
+            putStyleIfMissing("height", "100%")
         }
 
-        val overlayRole = attrs[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE]?.trim()?.lowercase()
-        if (overlayRole == DesktopStageOverlaySpec.ROLE_CENTER_ZONE) {
-            styleProps.putIfMissing("justify-content", "center")
-            styleProps.putIfMissing("align-items", "center")
-        }
-
-        val spacerFill = attrs["spacerFill"]?.equals("true", ignoreCase = true) == true
-        val spacerWeight = safeToFloatOrNull(attrs["spacerWeight"])
-        if (spacerFill || (spacerWeight != null && spacerWeight > 0f)) {
-            styleProps.putIfMissing("flex-grow", (spacerWeight ?: 1f).toString())
-            styleProps.putIfMissing("flex-basis", "0px")
-        }
-        safeToIntOrNull(attrs["spacerWidthPx"])?.takeIf { it > 0 }?.let {
-            styleProps.putIfMissing("width", "${it}px")
-        }
-        safeToIntOrNull(attrs["spacerHeightPx"])?.takeIf { it > 0 }?.let {
-            styleProps.putIfMissing("height", "${it}px")
-        }
-        safeToFloatOrNull(attrs["data-stack-weight"])?.takeIf { it > 0f }?.let { weight ->
-            styleProps.putIfMissing("flex-grow", weight.toString())
-            styleProps.putIfMissing("flex-basis", "0px")
-        }
-        safeToFloatOrNull(attrs["data-stack-aspect-ratio"])?.takeIf { it > 0f }?.let { ar ->
-            styleProps.putIfMissing("aspect-ratio", ar.toString())
-        }
-        if (attrs["data-stack-shrink-cross"]?.equals("true", ignoreCase = true) == true) {
-            styleProps.putIfMissing("flex-shrink", "1")
+        if (attrs.isNotEmpty()) {
+            val spacerFill = attrs["spacerFill"]?.equals("true", ignoreCase = true) == true
+            val spacerWeight = safeToFloatOrNull(attrs["spacerWeight"])
+            if (spacerFill || (spacerWeight != null && spacerWeight > 0f)) {
+                putStyleIfMissing("flex-grow", (spacerWeight ?: 1f).toString())
+                putStyleIfMissing("flex-basis", "0px")
+            }
+            safeToIntOrNull(attrs["spacerWidthPx"])?.takeIf { it > 0 }?.let {
+                putStyleIfMissing("width", pxStr(it))
+            }
+            safeToIntOrNull(attrs["spacerHeightPx"])?.takeIf { it > 0 }?.let {
+                putStyleIfMissing("height", pxStr(it))
+            }
+            safeToFloatOrNull(attrs["data-stack-weight"])?.takeIf { it > 0f }?.let { weight ->
+                putStyleIfMissing("flex-grow", weight.toString())
+                putStyleIfMissing("flex-basis", "0px")
+            }
+            safeToFloatOrNull(attrs["data-stack-aspect-ratio"])?.takeIf { it > 0f }?.let { ar ->
+                putStyleIfMissing("aspect-ratio", ar.toString())
+            }
+            if (attrs["data-stack-shrink-cross"]?.equals("true", ignoreCase = true) == true) {
+                putStyleIfMissing("flex-shrink", "1")
+            }
         }
 
         val expW = resolveExplicitWidthPx(impl)?.takeIf { it > 0 }
         val expH = resolveExplicitHeightPx(impl)?.takeIf { it > 0 }
-        if (expW != null && "width" !in styleProps && !hasWidthUtilityClass(classes)) {
-            styleProps["width"] = "${expW}px"
+        if (expW != null && !hasStyleProp("width") && !hasWidthUtilityClass(classes)) {
+            ensureStyleProps()["width"] = pxStr(expW)
         }
-        if (expH != null && "height" !in styleProps && !hasHeightUtilityClass(classes)) {
-            styleProps["height"] = "${expH}px"
+        if (expH != null && !hasStyleProp("height") && !hasHeightUtilityClass(classes)) {
+            ensureStyleProps()["height"] = pxStr(expH)
         }
 
         if (measureMode && !isLayoutRoot) {
             if (measureIndefiniteColumnHeight) {
-                styleProps["flex-shrink"] = "0"
-                styleProps["flex-grow"] = "0"
+                val sp = ensureStyleProps()
+                sp["flex-shrink"] = "0"
+                sp["flex-grow"] = "0"
             }
-            if (viewportH <= 1) {
+            if (viewportH <= 1 && (stylePropsMut != null || widget.hasHeightUtilityClass)) {
                 stripPercentConstraintsAndClasses(
-                    styleProps = styleProps,
+                    styleProps = stylePropsMut,
                     classes = classes,
                     props = INDEFINITE_HEIGHT_PERCENT_PROPS,
-                    classNames = INDEFINITE_HEIGHT_UTILITY_CLASSES
+                    classNames = INDEFINITE_HEIGHT_UTILITY_CLASSES,
+                    stripClasses = widget.hasHeightUtilityClass
                 )
             }
         }
 
-        if (!isLayoutRoot && isEffectivelyLayered(widget) && "position" !in styleProps) {
-            styleProps["position"] = "relative"
+        if (!isLayoutRoot && isEffectivelyLayered(widget) && !hasStyleProp("position")) {
+            ensureStyleProps()["position"] = "relative"
         }
 
         if (!isLayoutRoot && isEffectivelyLayered(host.nativeWidget)) {
             val hasLayerClass = "gui-layer-fill" in classes || "gui-layer-float" in classes
-            val hasLayerSizing = !attrs["layerSizingMode"].isNullOrBlank() || !attrs["layerRole"].isNullOrBlank()
-            val explicitPos = styleProps["position"]?.lowercase()
+            val hasLayerSizing = attrs.isNotEmpty() && (!attrs["layerSizingMode"].isNullOrBlank() || !attrs["layerRole"].isNullOrBlank())
+            val explicitPos = stylePropsMut?.get("position")?.lowercase()
             if (!hasLayerClass && !hasLayerSizing && explicitPos != "absolute" && explicitPos != "fixed") {
                 classes.add("gui-layer-fill")
             }
@@ -1189,23 +2194,26 @@ class DesktopContainerLayoutController(
 
         var margin = impl.getEffectiveMarginInsets(viewportW.toFloat(), viewportH.toFloat())
         if (isLayoutRoot) {
-            styleProps.remove("position")
-            styleProps.remove("top")
-            styleProps.remove("right")
-            styleProps.remove("bottom")
-            styleProps.remove("left")
-            styleProps.remove("transform")
-            styleProps.remove("margin")
-            styleProps.remove("margin-top")
-            styleProps.remove("margin-right")
-            styleProps.remove("margin-bottom")
-            styleProps.remove("margin-left")
+            stylePropsMut?.let { sp ->
+                sp.remove("position")
+                sp.remove("top")
+                sp.remove("right")
+                sp.remove("bottom")
+                sp.remove("left")
+                sp.remove("transform")
+                sp.remove("margin")
+                sp.remove("margin-top")
+                sp.remove("margin-right")
+                sp.remove("margin-bottom")
+                sp.remove("margin-left")
+            }
             margin = EdgeInsets.ZERO
             if (!measureMode) {
-                styleProps["width"] = "${viewportW}px"
-                styleProps["height"] = "${viewportH}px"
+                val sp = ensureStyleProps()
+                sp["width"] = pxStr(viewportW)
+                sp["height"] = pxStr(viewportH)
                 for (prop in ROOT_CONSTRAINT_PROPS) {
-                    styleProps.remove(prop)
+                    sp.remove(prop)
                 }
                 if (widget.hasRootConstraintUtilityClass) {
                     classes.removeAll { cls ->
@@ -1213,48 +2221,127 @@ class DesktopContainerLayoutController(
                     }
                 }
             } else {
-                stripPercentConstraintsAndClasses(
-                    styleProps = styleProps,
-                    classes = classes,
-                    props = ROOT_CONSTRAINT_PROPS,
-                    classNames = ROOT_CONSTRAINT_UTILITY_CLASSES
-                )
-                if (viewportH <= 1) {
+                if (stylePropsMut != null || widget.hasRootConstraintUtilityClass) {
                     stripPercentConstraintsAndClasses(
-                        styleProps = styleProps,
+                        styleProps = stylePropsMut,
+                        classes = classes,
+                        props = ROOT_CONSTRAINT_PROPS,
+                        classNames = ROOT_CONSTRAINT_UTILITY_CLASSES,
+                        stripClasses = widget.hasRootConstraintUtilityClass
+                    )
+                }
+                if (viewportH <= 1 && (stylePropsMut != null || widget.hasHeightUtilityClass)) {
+                    stripPercentConstraintsAndClasses(
+                        styleProps = stylePropsMut,
                         classes = classes,
                         props = INDEFINITE_HEIGHT_PERCENT_PROPS,
-                        classNames = INDEFINITE_HEIGHT_UTILITY_CLASSES
+                        classNames = INDEFINITE_HEIGHT_UTILITY_CLASSES,
+                        stripClasses = widget.hasHeightUtilityClass
                     )
                 }
             }
         }
 
         var padding = impl.getEffectivePaddingInsets(viewportW.toFloat(), viewportH.toFloat())
-        if (isLayoutRoot && padding == EdgeInsets.ZERO && defaultPadding != EdgeInsets.ZERO && "padding" !in styleProps) {
+        if (isLayoutRoot && padding == EdgeInsets.ZERO && defaultPadding != EdgeInsets.ZERO && !hasStyleProp("padding")) {
             padding = defaultPadding
         }
 
-        val borderPx = safeToFloatOrNull(attrs["borderWidthPx"])?.roundToInt()
+        val borderPx = (if (attrs.isNotEmpty()) safeToFloatOrNull(attrs["borderWidthPx"])?.roundToInt() else null)
             ?: snapCompStyle?.borderWidth?.top?.resolvePx()?.roundToInt()
             ?: computed?.borderWidth?.top?.resolvePx()?.roundToInt()
             ?: 0
-        if (borderPx > 0 && "border-width" !in styleProps && "border" !in styleProps) {
-            styleProps["border-width"] = "${borderPx}px"
+        if (borderPx > 0 && !hasStyleProp("border-width") && !hasStyleProp("border")) {
+            ensureStyleProps()["border-width"] = pxStr(borderPx)
         }
 
-        val baseSnap = LayoutStyleSnapshot.fromAttributesAndStyles(
+        var hasVpDepStyle = false
+        val spValues = stylePropsMut?.values
+        if (spValues != null) {
+            for (v in spValues) {
+                if (v.length >= 2 && (v.indexOf('v') >= 0 || v.indexOf('V') >= 0)) {
+                    if (v.contains("vw", ignoreCase = true) ||
+                        v.contains("vh", ignoreCase = true) ||
+                        v.contains("vmin", ignoreCase = true) ||
+                        v.contains("vmax", ignoreCase = true)
+                    ) {
+                        hasVpDepStyle = true
+                        break
+                    }
+                }
+            }
+        }
+        val baseVpWKey = if (hasVpDepStyle) viewportW else if (widget.hasResponsiveLayoutClass) responsiveBreakpointTier(viewportW) else -1
+        val baseVpHKey = if (hasVpDepStyle) viewportH else -1
+        val extraAttrs: List<String?>? = if (attrs.isNotEmpty()) {
+            val aLayered = attrs["isLayeredHost"]?.equals("true", ignoreCase = true) == true
+            val a0 = attrs["layerSizingMode"]
+            val a1 = attrs["layerRole"]
+            val a2 = attrs["layerAlignment"]
+            val a3 = attrs["layerOffsetXPx"]
+            val a4 = attrs["offsetXPx"]
+            val a5 = attrs["layerOffsetYPx"]
+            val a6 = attrs["offsetYPx"]
+            val a7 = attrs["layerLeftPercent"]
+            val a8 = attrs["leftPercent"]
+            val a9 = attrs["layerTopPercent"]
+            val a10 = attrs["topPercent"]
+            val a11 = attrs["layerRightPx"]
+            val a12 = attrs["rightPx"]
+            val a13 = attrs["layerBottomPx"]
+            val a14 = attrs["bottomPx"]
+            val a15 = attrs["flexGrow"]
+            val a16 = attrs["flexShrink"]
+            val a17 = attrs["flexBasis"]
+            val a18 = attrs["gapPx"]
+            val a19 = attrs["aspectRatio"]
+            val a20 = attrs["layerZIndex"]
+            val a21 = attrs["zIndex"]
+            if (aLayered || a0 != null || a1 != null || a2 != null || a3 != null ||
+                a4 != null || a5 != null || a6 != null || a7 != null || a8 != null || a9 != null || a10 != null ||
+                a11 != null || a12 != null || a13 != null || a14 != null || a15 != null || a16 != null ||
+                a17 != null || a18 != null || a19 != null || a20 != null || a21 != null
+            ) {
+                listOf(
+                    if (aLayered) "1" else null, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10,
+                    a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val finalStyleProps: Map<String, String> = stylePropsMut ?: emptyMap()
+        val baseKey = BaseSnapCacheKey(
+            tag = normalizedTag,
+            classes = classes,
+            styleProps = finalStyleProps,
+            expW = expW ?: 0,
+            expH = expH ?: 0,
+            padding = padding,
+            margin = margin,
+            vpW = baseVpWKey,
+            vpH = baseVpHKey,
+            extraAttrs = extraAttrs
+        )
+        val baseSnap = baseSnapSharedCache[baseKey] ?: LayoutStyleSnapshot.fromAttributesAndStyles(
             tagName = normalizedTag,
             classes = classes,
             attributes = attrs,
-            styleProps = styleProps,
+            styleProps = finalStyleProps,
             explicitBounds = Rect(0, 0, expW ?: 0, expH ?: 0),
             padding = padding,
             margin = margin,
             visible = impl.isVisible() && widget.visible,
             viewportWidthPx = viewportW,
             viewportHeightPx = viewportH
-        )
+        ).also { computedSnap ->
+            if (baseSnapSharedCache.size >= 2048) {
+                baseSnapSharedCache.clear()
+            }
+            baseSnapSharedCache[baseKey] = computedSnap
+        }
         val snapResult = overlayTypedStylesOntoSnapshot(
             base = baseSnap,
             impl = impl,
@@ -1282,12 +2369,33 @@ class DesktopContainerLayoutController(
                 singleContainerFill = singleContainerFill,
                 measureMode = cacheMeasureMode,
                 attrVer = nodeAttrVer,
-                compStyle = compStyle,
-                computed = computed,
+                structuralAttrVer = structAttrVer,
+                structuralCompStyleVer = structCompStyleVer,
+                layoutComputedVer = layoutCompVer,
+                structuralLayoutComputedVer = structLayoutCompVer,
+                stateBits = stateBits,
+                srcBoxW = pickFastBoxLen(CssProperty.WIDTH, compStyle?.width, computed?.width, compStyle, computed),
+                srcBoxH = pickFastBoxLen(CssProperty.HEIGHT, compStyle?.height, computed?.height, compStyle, computed),
+                srcBoxT = pickFastBoxLen(CssProperty.TOP, compStyle?.top, computed?.top, compStyle, computed),
+                srcBoxR = pickFastBoxLen(CssProperty.RIGHT, compStyle?.right, computed?.right, compStyle, computed),
+                srcBoxB = pickFastBoxLen(CssProperty.BOTTOM, compStyle?.bottom, computed?.bottom, compStyle, computed),
+                srcBoxL = pickFastBoxLen(CssProperty.LEFT, compStyle?.left, computed?.left, compStyle, computed),
                 snapshot = snapResult
             )
         }
         return snapResult
+    }
+
+    private fun pickFastBoxLen(
+        prop: CssProperty,
+        compVal: CssLength?,
+        sheetVal: CssLength?,
+        compStyle: ComponentStyle?,
+        computed: ComputedStyle?
+    ): CssLength? = if (sheetVal != null && computed?.isImportant(prop) == true && compStyle?.isImportant(prop) != true) {
+        sheetVal
+    } else {
+        compVal ?: sheetVal
     }
 
     private fun resolveTagNameFromStringAttrs(
@@ -1492,17 +2600,28 @@ class DesktopContainerLayoutController(
     }
 
     private fun stripPercentConstraintsAndClasses(
-        styleProps: MutableMap<String, String>,
+        styleProps: MutableMap<String, String>?,
         classes: MutableSet<String>,
         props: List<String>,
-        classNames: Set<String>
+        classNames: Set<String>,
+        stripClasses: Boolean = true
     ) {
-        for (prop in props) {
-            if (styleProps[prop]?.trim()?.endsWith("%") == true) {
-                styleProps.remove(prop)
+        if (styleProps != null && styleProps.isNotEmpty()) {
+            for (prop in props) {
+                if (styleProps[prop]?.trim()?.endsWith("%") == true) {
+                    styleProps.remove(prop)
+                }
             }
         }
-        classes.removeAll { cls -> classNames.any { it.equals(cls, ignoreCase = true) } }
+        if (stripClasses && classes.isNotEmpty()) {
+            val it = classes.iterator()
+            while (it.hasNext()) {
+                val cls = it.next()
+                if (cls in classNames || cls.lowercase() in classNames) {
+                    it.remove()
+                }
+            }
+        }
     }
 
     private fun isLikelyFragmentWidget(impl: DesktopBaseNativeImpl<*>, widget: DesktopNativeWidget): Boolean {
@@ -1547,9 +2666,8 @@ class DesktopContainerLayoutController(
         val attrAi = (attrs["alignItems"] as? String)?.trim()?.lowercase()
         if (!attrAi.isNullOrBlank() && attrAi != "stretch" && attrAi != "normal") return true
         for (cls in hostImpl.nativeWidget.cachedAllClassTokens) {
-            val lower = cls.lowercase()
-            if ((lower.startsWith("justify-content-") && lower != "justify-content-start") ||
-                (lower.startsWith("align-items-") && lower != "align-items-stretch")
+            if ((cls.startsWith("justify-content-", ignoreCase = true) && !cls.equals("justify-content-start", ignoreCase = true)) ||
+                (cls.startsWith("align-items-", ignoreCase = true) && !cls.equals("align-items-stretch", ignoreCase = true))
             ) {
                 return true
             }
@@ -1701,8 +2819,8 @@ class DesktopContainerLayoutController(
 
         val rawOx = comp?.overflowX ?: comp?.overflow ?: sheet?.overflowX ?: sheet?.overflow ?: snap.overflow ?: base.overflowX
         val rawOy = comp?.overflowY ?: comp?.overflow ?: sheet?.overflowY ?: sheet?.overflow ?: snap.overflow ?: base.overflowY
-        val (effOx, effOy) = ComputedStyle.EMPTY.copy(overflow = null, overflowX = rawOx, overflowY = rawOy)
-            .resolveEffectiveOverflowAxes(base.overflowX)
+        val effOx = coerceOverflowAxis(rawOx, rawOy)
+        val effOy = coerceOverflowAxis(rawOy, rawOx)
 
         val tf = if (isLayoutRoot) null else (comp?.transform ?: sheet?.transform)
         var txPct = base.translateXPercent
@@ -1801,7 +2919,65 @@ class DesktopContainerLayoutController(
         return s.toIntOrNull()
     }
 
+    private fun coerceOverflowAxis(axis: OverflowBehavior, other: OverflowBehavior): OverflowBehavior {
+        if (axis != OverflowBehavior.VISIBLE) return axis
+        return when (other) {
+            OverflowBehavior.CLIP -> OverflowBehavior.CLIP
+            OverflowBehavior.AUTO, OverflowBehavior.SCROLL, OverflowBehavior.HIDDEN -> OverflowBehavior.AUTO
+            OverflowBehavior.VISIBLE -> OverflowBehavior.VISIBLE
+        }
+    }
+
     companion object {
+        private class BaseSnapCacheKey(
+            val tag: String,
+            val classes: Set<String>,
+            val styleProps: Map<String, String>,
+            val expW: Int,
+            val expH: Int,
+            val padding: EdgeInsets,
+            val margin: EdgeInsets,
+            val vpW: Int,
+            val vpH: Int,
+            val extraAttrs: List<String?>?
+        ) {
+            private val cachedHash: Int = run {
+                var h = tag.hashCode()
+                h = 31 * h + expW
+                h = 31 * h + expH
+                h = 31 * h + vpW
+                h = 31 * h + vpH
+                h = 31 * h + padding.hashCode()
+                h = 31 * h + margin.hashCode()
+                h = 31 * h + classes.hashCode()
+                h = 31 * h + styleProps.hashCode()
+                h = 31 * h + (extraAttrs?.hashCode() ?: 0)
+                h
+            }
+
+            override fun hashCode(): Int = cachedHash
+
+            override fun equals(other: Any?): Boolean {
+                if (this === other) return true
+                if (other !is BaseSnapCacheKey) return false
+                if (cachedHash != other.cachedHash) return false
+                return expW == other.expW &&
+                    expH == other.expH &&
+                    vpW == other.vpW &&
+                    vpH == other.vpH &&
+                    tag == other.tag &&
+                    padding == other.padding &&
+                    margin == other.margin &&
+                    classes == other.classes &&
+                    styleProps == other.styleProps &&
+                    extraAttrs == other.extraAttrs
+            }
+        }
+
+        private val PX_STRINGS = Array(129) { "${it}px" }
+        private fun pxStr(px: Int): String = if (px in 0..128) PX_STRINGS[px] else "${px}px"
+
+        private val baseSnapSharedCache = HashMap<BaseSnapCacheKey, LayoutStyleSnapshot>(512)
         private val INDEFINITE_HEIGHT_PERCENT_PROPS = listOf("height", "min-height", "max-height")
         private val INDEFINITE_HEIGHT_UTILITY_CLASSES = setOf("h-100", "h-75", "h-50", "h-25", "mh-100")
         private val ROOT_CONSTRAINT_PROPS = listOf("min-width", "max-width", "min-height", "max-height")

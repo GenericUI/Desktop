@@ -1,5 +1,6 @@
 package com.nexustools.genericui.desktop.system
 
+import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import kotlin.jvm.JvmName
@@ -31,27 +32,27 @@ open class DesktopSystemTrayNativeImpl(
     protected var onClickedListener: (() -> Unit)? = null
 
     override fun setIcon(iconPathOrUrl: String?) {
-        if (!isSupported) throw UnsupportedOperationException("Desktop system tray requires a platform tray backend implementation.")
+        if (!isSupported) throw SystemTrayUnsupportedException("Desktop", "Desktop system tray requires a platform tray backend implementation.")
         iconPath = iconPathOrUrl
     }
 
     override fun setTooltip(tooltip: String?) {
-        if (!isSupported) throw UnsupportedOperationException("Desktop system tray requires a platform tray backend implementation.")
+        if (!isSupported) throw SystemTrayUnsupportedException("Desktop", "Desktop system tray requires a platform tray backend implementation.")
         tooltipText = tooltip
     }
 
     override fun setBadgeText(badge: String?) {
-        if (!isSupported) throw UnsupportedOperationException("Desktop system tray requires a platform tray backend implementation.")
+        if (!isSupported) throw SystemTrayUnsupportedException("Desktop", "Desktop system tray requires a platform tray backend implementation.")
         badgeText = badge
     }
 
     override fun setContextMenu(menuImpl: ContextMenuNativeImpl<*>?) {
-        if (!isSupported) throw UnsupportedOperationException("Desktop system tray requires a platform tray backend implementation.")
+        if (!isSupported) throw SystemTrayUnsupportedException("Desktop", "Desktop system tray requires a platform tray backend implementation.")
         contextMenu = menuImpl
     }
 
     override fun setOnTrayIconClicked(listener: (() -> Unit)?) {
-        if (!isSupported) throw UnsupportedOperationException("Desktop system tray requires a platform tray backend implementation.")
+        if (!isSupported) throw SystemTrayUnsupportedException("Desktop", "Desktop system tray requires a platform tray backend implementation.")
         onClickedListener = listener
     }
 

@@ -1,13 +1,34 @@
 package com.nexustools.genericui.swing
 
+import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.enums.system.PermissionStatus
-import com.nexustools.genericui.enums.system.PermissionType
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
+import com.nexustools.genericui.permission.PermissionId
 import java.awt.GraphicsEnvironment
 import java.io.File
 import java.nio.file.Files
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
+
+internal interface SwingPermissionHost {
+    fun isHeadless(): Boolean = GraphicsEnvironment.isHeadless()
+    fun isSystemTraySupported(): Boolean = SwingSystemTrayImpl.checkSystemTraySupported()
+    fun isReadable(file: File): Boolean = Files.isReadable(file.toPath())
+    fun isWritable(file: File): Boolean = Files.isWritable(file.toPath())
+    fun isEventDispatchThread(): Boolean = SwingUtilities.isEventDispatchThread()
+    fun invokeLater(block: () -> Unit) = SwingUtilities.invokeLater(block)
+    fun showConfirmDialog(message: String, title: String): Int =
+        JOptionPane.showConfirmDialog(
+            null,
+            message,
+            title,
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.QUESTION_MESSAGE
+        )
+}
+
+private object DefaultSwingPermissionHost : SwingPermissionHost
 
 /**
  * Java Swing / JVM desktop implementation of [PermissionManagerNativeImpl].
@@ -17,60 +38,72 @@ import javax.swing.SwingUtilities
  * through [runtimePermissionHandler] or an interactive Swing confirmation dialog rather than blindly
  * approving all permissions.
  */
-class SwingPermissionManagerImpl : PermissionManagerNativeImpl {
+class SwingPermissionManagerImpl internal constructor(
+    private val host: SwingPermissionHost
+) : PermissionManagerNativeImpl {
+
+    constructor() : this(DefaultSwingPermissionHost)
 
     override var isDisposed: Boolean = false
         private set
 
-    private val decidedRuntimeStatuses = mutableMapOf<PermissionType, PermissionStatus>()
+    private val decidedRuntimeStatuses = mutableMapOf<PermissionId, PermissionStatus>()
 
-    var runtimePermissionHandler: ((PermissionType, (PermissionStatus) -> Unit) -> Unit)? = null
+    var runtimePermissionHandler: ((PermissionId, (PermissionStatus) -> Unit) -> Unit)? = null
 
-    override fun checkPermission(permission: PermissionType): PermissionStatus {
+    override fun checkPermission(permission: PermissionId): PermissionStatus {
         check(!isDisposed) { "SwingPermissionManagerImpl has been disposed." }
         decidedRuntimeStatuses[permission]?.let { return it }
         return when (permission) {
-            PermissionType.NOTIFICATIONS,
-            PermissionType.SYSTEM_TRAY ->
-                if (SwingSystemTrayImpl.checkSystemTraySupported()) {
+            PermissionId.SYSTEM_TRAY ->
+                if (host.isSystemTraySupported()) {
                     PermissionStatus.GRANTED
                 } else {
                     PermissionStatus.NOT_APPLICABLE
                 }
 
-            PermissionType.READ_MEDIA_STORAGE ->
-                if (Files.isReadable(resolveStorageRoot().toPath())) {
+            PermissionId.STORAGE_READ ->
+                if (host.isReadable(resolveStorageRoot())) {
                     PermissionStatus.GRANTED
                 } else {
                     PermissionStatus.DENIED
                 }
 
-            PermissionType.WRITE_MEDIA_STORAGE ->
-                if (Files.isWritable(resolveStorageRoot().toPath())) {
+            PermissionId.STORAGE_WRITE ->
+                if (host.isWritable(resolveStorageRoot())) {
                     PermissionStatus.GRANTED
                 } else {
                     PermissionStatus.DENIED
                 }
 
-            PermissionType.CAMERA,
-            PermissionType.MICROPHONE,
-            PermissionType.LOCATION ->
-                if (GraphicsEnvironment.isHeadless() && runtimePermissionHandler == null) {
-                    PermissionStatus.NOT_APPLICABLE
-                } else {
-                    PermissionStatus.PROMPT_REQUIRED
-                }
+            else -> when (permission.id.lowercase()) {
+                "notifications" ->
+                    if (host.isSystemTraySupported()) {
+                        PermissionStatus.GRANTED
+                    } else {
+                        PermissionStatus.NOT_APPLICABLE
+                    }
+
+                "camera", "microphone", "location" ->
+                    if (host.isHeadless() && runtimePermissionHandler == null) {
+                        PermissionStatus.NOT_APPLICABLE
+                    } else {
+                        PermissionStatus.PROMPT_REQUIRED
+                    }
+
+                else -> throw UnsupportedBackendCapabilityException(
+                    capability = "permission.${permission.id}",
+                    backendName = BackendTarget.Swing.id,
+                    message = "Swing backend does not support permission check for '${permission.id}'."
+                )
+            }
         }
     }
 
-    override fun requestPermission(permission: PermissionType, onResult: (PermissionStatus) -> Unit) {
+    override fun requestPermission(permission: PermissionId, onResult: (PermissionStatus) -> Unit) {
         check(!isDisposed) { "SwingPermissionManagerImpl has been disposed." }
-        val current = checkPermission(permission)
-        if (current == PermissionStatus.GRANTED ||
-            current == PermissionStatus.PERMANENTLY_DENIED ||
-            current == PermissionStatus.NOT_APPLICABLE
-        ) {
-            onResult(current)
+        decidedRuntimeStatuses[permission]?.let {
+            onResult(it)
             return
         }
 
@@ -83,19 +116,25 @@ class SwingPermissionManagerImpl : PermissionManagerNativeImpl {
             return
         }
 
-        if (GraphicsEnvironment.isHeadless()) {
+        val current = checkPermission(permission)
+        if (current == PermissionStatus.GRANTED ||
+            current == PermissionStatus.PERMANENTLY_DENIED ||
+            current == PermissionStatus.NOT_APPLICABLE
+        ) {
+            onResult(current)
+            return
+        }
+
+        if (host.isHeadless()) {
             decidedRuntimeStatuses[permission] = PermissionStatus.DENIED
             onResult(PermissionStatus.DENIED)
             return
         }
 
         val prompt = {
-            val answer = JOptionPane.showConfirmDialog(
-                null,
-                "Allow desktop access for ${permission.name.lowercase().replace('_', ' ')}?",
-                "Permission Request",
-                JOptionPane.YES_NO_OPTION,
-                JOptionPane.QUESTION_MESSAGE
+            val answer = host.showConfirmDialog(
+                "Allow desktop access for ${permission.id.replace('_', ' ')}?",
+                "Permission Request"
             )
             val resolved = if (answer == JOptionPane.YES_OPTION) {
                 PermissionStatus.GRANTED
@@ -105,10 +144,10 @@ class SwingPermissionManagerImpl : PermissionManagerNativeImpl {
             decidedRuntimeStatuses[permission] = resolved
             onResult(resolved)
         }
-        if (SwingUtilities.isEventDispatchThread()) {
+        if (host.isEventDispatchThread()) {
             prompt()
         } else {
-            SwingUtilities.invokeLater { prompt() }
+            host.invokeLater { prompt() }
         }
     }
 

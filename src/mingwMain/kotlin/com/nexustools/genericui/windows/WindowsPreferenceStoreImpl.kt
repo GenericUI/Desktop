@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 
 package com.nexustools.genericui.windows
 
@@ -8,6 +8,7 @@ import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.util.ConfigDirectory
 import com.nexustools.knode.codecs.BinaryJson
 import com.nexustools.knode.codecs.BinaryValue
+import kotlin.concurrent.atomics.AtomicInt
 
 /**
  * Windows (`:desktop:windows`) implementation of [PreferenceStoreNativeImpl] backed by [ConfigDirectory]
@@ -39,6 +40,18 @@ class WindowsPreferenceStoreImpl(
     private val memoryCache = LinkedHashMap<String, ByteArray>()
     private val dirtyKeys = LinkedHashSet<String>()
     private val listeners = mutableListOf<PreferenceChangeListener>()
+    private val stateLock = AtomicInt(0)
+
+    private inline fun <T> withStateLock(block: () -> T): T {
+        while (!stateLock.compareAndSet(0, 1)) {
+            // Short lock strictly around in-memory cache/dirtyKeys/listeners state.
+        }
+        return try {
+            block()
+        } finally {
+            stateLock.store(0)
+        }
+    }
 
     init {
         configDir.ensureExists()
@@ -89,11 +102,13 @@ class WindowsPreferenceStoreImpl(
             bytes = encoded,
             validator = ::isValidBsonBytes
         )
-        memoryCache[key] = encoded
-        if (written) {
-            dirtyKeys.remove(key)
-        } else {
-            dirtyKeys.add(key)
+        withStateLock {
+            memoryCache[key] = encoded
+            if (written) {
+                dirtyKeys.remove(key)
+            } else {
+                dirtyKeys.add(key)
+            }
         }
         notifyListeners(key, value.toPlainValue())
     }
@@ -111,20 +126,23 @@ class WindowsPreferenceStoreImpl(
                 validator = ::isValidBsonBytes
             )
             if (recoveredBytes == null) {
-                memoryCache.remove(key)
+                withStateLock { memoryCache.remove(key) }
                 return null
             }
             val decoded = BinaryJson.decodeValueOrNull(recoveredBytes) ?: return null
-            memoryCache[key] = recoveredBytes
+            withStateLock { memoryCache[key] = recoveredBytes }
             return decoded
         }
 
-        if (key in dirtyKeys) {
-            val cached = memoryCache[key] ?: return null
-            return BinaryJson.decodeValueOrNull(cached)
-        }
-        memoryCache.remove(key)
-        return null
+        val cached = withStateLock {
+            if (key in dirtyKeys) {
+                memoryCache[key]
+            } else {
+                memoryCache.remove(key)
+                null
+            }
+        } ?: return null
+        return BinaryJson.decodeValueOrNull(cached)
     }
 
     override fun contains(key: String): Boolean {
@@ -137,15 +155,18 @@ class WindowsPreferenceStoreImpl(
         if (backupBytes != null && isValidBsonBytes(backupBytes)) {
             return true
         }
-        return key in dirtyKeys && memoryCache.containsKey(key)
+        return withStateLock { key in dirtyKeys && memoryCache.containsKey(key) }
     }
 
     override fun keys(): Set<String> {
         if (isDisposed) return emptySet()
-        val out = LinkedHashSet<String>()
-        out.addAll(scanDiskKeys())
-        out.addAll(dirtyKeys)
-        return out.sorted().toCollection(LinkedHashSet())
+        val diskKeys = scanDiskKeys()
+        return withStateLock {
+            val out = LinkedHashSet<String>()
+            out.addAll(diskKeys)
+            out.addAll(dirtyKeys)
+            out.sorted().toCollection(LinkedHashSet())
+        }
     }
 
     override fun remove(key: String) {
@@ -155,8 +176,10 @@ class WindowsPreferenceStoreImpl(
         val existed = contains(key) ||
             DesktopConfigDirectoryHelper.fileExists(primaryPath) ||
             DesktopConfigDirectoryHelper.fileExists(backupPath)
-        memoryCache.remove(key)
-        dirtyKeys.remove(key)
+        withStateLock {
+            memoryCache.remove(key)
+            dirtyKeys.remove(key)
+        }
         DesktopConfigDirectoryHelper.deleteFile(primaryPath)
         DesktopConfigDirectoryHelper.deleteFile(backupPath)
         if (existed) {
@@ -185,8 +208,10 @@ class WindowsPreferenceStoreImpl(
         DesktopConfigDirectoryHelper.deleteFile("$base\\.preference_keys")
         DesktopConfigDirectoryHelper.deleteFile("$base\\.user_dir_manifest")
         val hadAny = snapshotKeys.isNotEmpty() || deletedAny
-        memoryCache.clear()
-        dirtyKeys.clear()
+        withStateLock {
+            memoryCache.clear()
+            dirtyKeys.clear()
+        }
         if (hadAny) {
             notifyListeners(null, null)
         }
@@ -195,38 +220,54 @@ class WindowsPreferenceStoreImpl(
     override fun flush(): Boolean {
         if (isDisposed) return false
         configDir.ensureExists()
-        for (k in dirtyKeys.toList()) {
-            val bytes = memoryCache[k] ?: continue
+        val pending = withStateLock {
+            dirtyKeys.mapNotNull { k -> memoryCache[k]?.let { k to it } }
+        }
+        val flushedKeys = ArrayList<String>(pending.size)
+        for ((k, bytes) in pending) {
             val flushed = DesktopConfigDirectoryHelper.writeBytesWithOldBackup(
                 filePath = filePathForKey(k),
                 bytes = bytes,
                 validator = ::isValidBsonBytes
             )
             if (flushed) {
-                dirtyKeys.remove(k)
+                flushedKeys.add(k)
             }
         }
-        return dirtyKeys.isEmpty()
+        return withStateLock {
+            for (k in flushedKeys) {
+                dirtyKeys.remove(k)
+            }
+            dirtyKeys.isEmpty()
+        }
     }
 
     override fun addChangeListener(listener: PreferenceChangeListener) {
-        if (listener !in listeners) {
-            listeners.add(listener)
+        withStateLock {
+            if (listener !in listeners) {
+                listeners.add(listener)
+            }
         }
     }
 
     override fun removeChangeListener(listener: PreferenceChangeListener) {
-        listeners.remove(listener)
+        withStateLock {
+            listeners.remove(listener)
+        }
     }
 
     override fun dispose() {
         isDisposed = true
-        listeners.clear()
+        withStateLock {
+            listeners.clear()
+            memoryCache.clear()
+            dirtyKeys.clear()
+        }
         configDir.dispose()
     }
 
     private fun notifyListeners(key: String?, newValue: Any?) {
-        val snapshot = listeners.toList()
+        val snapshot = withStateLock { listeners.toList() }
         for (listener in snapshot) {
             listener.onPreferenceChanged(appName, key, newValue)
         }

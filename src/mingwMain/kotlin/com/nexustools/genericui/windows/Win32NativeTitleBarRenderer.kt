@@ -20,10 +20,10 @@ import kotlin.math.roundToInt
 
 /**
  * Unified native Windows titlebar renderer and non-client hit-test coordinator shared across:
- * - Main top-level [`Window`](file:///D:/IdeaProjects/GenericUI/common/src/commonMain/kotlin/com/nexustools/genericui/component/shell/Window.kt) (`WindowsWindowNativeImpl`)
- * - Tool-modal [`PanelWindow`](file:///D:/IdeaProjects/GenericUI/common/src/commonMain/kotlin/com/nexustools/genericui/component/dock/PanelWindow.kt) (`DesktopDockPanelNativeImpl` & tool-modal `WindowsWindowNativeImpl`)
- * - Floating [`WindowsDockWindowNativeImpl`](file:///D:/IdeaProjects/GenericUI/desktop/windows/src/commonMain/kotlin/com/nexustools/genericui/windows/WindowsDockWindowNativeImpl.kt)
- * - In-window [`DialogWindow`](file:///D:/IdeaProjects/GenericUI/common/src/commonMain/kotlin/com/nexustools/genericui/component/dialog/DialogWindow.kt) (`DesktopDialogWindowNativeImpl`)
+ * - Main top-level [`Window`](file:///D:/Projects/GenericUI/common/src/commonMain/kotlin/com/nexustools/genericui/component/shell/Window.kt) (`WindowsWindowNativeImpl`)
+ * - Tool-modal [`PanelWindow`](file:///D:/Projects/GenericUI/common/src/commonMain/kotlin/com/nexustools/genericui/component/dock/PanelWindow.kt) (`DesktopDockPanelNativeImpl` & tool-modal `WindowsWindowNativeImpl`)
+ * - Floating [`WindowsDockWindowNativeImpl`](file:///D:/Projects/GenericUI/desktop/windows/src/commonMain/kotlin/com/nexustools/genericui/windows/WindowsDockWindowNativeImpl.kt)
+ * - In-window [`DialogWindow`](file:///D:/Projects/GenericUI/common/src/commonMain/kotlin/com/nexustools/genericui/component/dialog/DialogWindow.kt) (`DesktopDialogWindowNativeImpl`)
  *
  * Renders into a 32-bit premultiplied ARGB DIB section (`CreateDIBSection`) so transparent background
  * pixels (`0x00000000`) allow DWM Aero Glass (Vista/7) and Windows 11 Mica backdrops to shine through,

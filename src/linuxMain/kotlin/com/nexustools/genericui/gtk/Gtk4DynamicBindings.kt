@@ -1504,6 +1504,13 @@ internal object Gtk4DynamicBindings {
         }
     }
     fun gdkClipboardSetText(clipboard: COpaquePointer, text: String) = memScoped { fnGdkClipboardSetText?.invoke(clipboard, text.cstr.ptr) }
+
+    fun trySetDefaultClipboardText(text: String) {
+        if (!ensureGtkInitialized()) return
+        val dpy = fnGdkDisplayGetDefault?.invoke() ?: return
+        val clipboard = gdkDisplayGetClipboard(dpy) ?: return
+        gdkClipboardSetText(clipboard, text)
+    }
     fun gdkClipboardReadTextAsync(clipboard: COpaquePointer, callback: COpaquePointer, userData: COpaquePointer?) {
         fnGdkClipboardReadTextAsync?.invoke(clipboard, null, callback, userData)
     }

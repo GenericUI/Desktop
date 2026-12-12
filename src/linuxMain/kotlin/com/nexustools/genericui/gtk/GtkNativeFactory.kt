@@ -6,12 +6,18 @@ import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.geometry.Rect
+import com.nexustools.genericui.linux.LinuxClipboardService
+import com.nexustools.genericui.linux.LinuxScreenWakeLockNativeImpl
 import com.nexustools.genericui.linux.LinuxX11WindowHintsBridge
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
-import com.nexustools.genericui.desktop.system.DesktopPermissionManagerNativeImpl
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.system.ClipboardService
+import com.nexustools.genericui.system.surface.SystemSurfaceHandleDescriptor
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
+import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
+import com.nexustools.genericui.nativeimpl.system.SecureCredentialStoreNativeImpl
+import com.nexustools.genericui.system.credential.LinuxSecretSecureCredentialStoreNativeImpl
 import com.nexustools.genericui.gtk.impl.GtkBookContainerNativeImpl
 import com.nexustools.genericui.gtk.impl.GtkBottomNavigationBarNativeImpl
 import com.nexustools.genericui.gtk.impl.GtkCheckboxNativeImpl
@@ -47,9 +53,9 @@ import com.nexustools.genericui.gtk.widget.GtkRetainedContainerSupport
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
 import com.nexustools.genericui.window.TitleCapabilities
-import com.nexustools.genericui.linux.LinuxDbusNotificationManagerNativeImpl
 import com.nexustools.genericui.linux.LinuxGdkPixbufImageCodecNativeImpl
 import com.nexustools.genericui.linux.LinuxGioNetworkMonitorNativeImpl
+import com.nexustools.genericui.linux.LinuxPermissionManagerNativeImpl
 import com.nexustools.genericui.linux.LinuxResourceResolverImpl
 import com.nexustools.genericui.linux.LinuxSqliteDatabaseNativeImpl
 import com.nexustools.genericui.linux.LinuxXdgCacheDirectoryImpl
@@ -99,7 +105,6 @@ import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.nativeimpl.system.AnimationNativeImpl
 import com.nexustools.genericui.nativeimpl.system.DatabaseNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
-import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
@@ -131,6 +136,12 @@ class GtkNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsScreenWakeLock: Boolean = true
+
+    override val supportsClipboardService: Boolean = true
+
+    override val supportsSecureCredentialStore: Boolean = true
+
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         LinuxDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
         SystemKNodeBootstrap.ensureDefaultModulesRegistered()
@@ -141,8 +152,10 @@ class GtkNativeFactory : NativeFactory {
 
     val imageCodec: LinuxGdkPixbufImageCodecNativeImpl = LinuxGdkPixbufImageCodecNativeImpl()
 
-    private fun createCanvas2DWidgetAndApiName(): Pair<GtkWidgetHandle, String> {
-        val handle = GtkWidgetHandle("GtkDrawingArea")
+    private fun createInteractiveSurfaceDescriptor(role: String): SystemSurfaceHandleDescriptor {
+        val handle = GtkWidgetHandle("GtkDrawingArea").apply {
+            attributes["interactiveSurfaceRole"] = role
+        }
         handle.onDrawSurfaceCairo = { cr, w, h ->
             com.nexustools.genericui.gtk.widget.GtkInteractiveSurfaceWidget.paintInteractiveSurface(handle, cr, w, h)
         }
@@ -163,26 +176,23 @@ class GtkNativeFactory : NativeFactory {
             }
             da
         }
-        return handle to "Cairo 2D (cairo_t) + Pango"
+        return SystemSurfaceHandleDescriptor(
+            handle = handle,
+            apiName = "Cairo 2D (cairo_t) + Pango"
+        )
     }
 
     init {
         DesktopImageCodecHooks.install(backendName)
         ImageLoader.activeNativeCodec = imageCodec
-        DesktopCanvasWidgetHooks.createCanvas2DWidgetAndApiName = {
-            createCanvas2DWidgetAndApiName()
-        }
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { _ ->
-            createCanvas2DWidgetAndApiName().first
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            createInteractiveSurfaceDescriptor(role)
         }
     }
 
     override fun createApplication(): ApplicationNativeImpl<*> {
-        DesktopCanvasWidgetHooks.createCanvas2DWidgetAndApiName = {
-            createCanvas2DWidgetAndApiName()
-        }
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { _ ->
-            createCanvas2DWidgetAndApiName().first
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            createInteractiveSurfaceDescriptor(role)
         }
         return GtkApplicationNativeImpl()
     }
@@ -348,12 +358,22 @@ class GtkNativeFactory : NativeFactory {
         GtkAnimationNativeImpl()
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        DesktopPermissionManagerNativeImpl("XDG Desktop Portal PermissionStore")
+        LinuxPermissionManagerNativeImpl()
 
     override fun createSystemTray(): SystemTrayNativeImpl = GtkSystemTrayNativeImpl()
 
-    override fun createNotificationManager(): NotificationManagerNativeImpl =
-        LinuxDbusNotificationManagerNativeImpl(appName = GenericUI.applicationName)
+    override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = LinuxScreenWakeLockNativeImpl()
+
+    override fun createClipboardService(): ClipboardService = LinuxClipboardService(
+        onToolkitSetText = { text ->
+            if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
+                Gtk4DynamicBindings.trySetDefaultClipboardText(text)
+            }
+        }
+    )
+
+    override fun createSecureCredentialStore(serviceName: String): SecureCredentialStoreNativeImpl =
+        LinuxSecretSecureCredentialStoreNativeImpl(serviceName)
 
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = LinuxGioNetworkMonitorNativeImpl()
 

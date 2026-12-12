@@ -19,7 +19,11 @@ import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.image.codec.LibWebpCodec
 import com.nexustools.genericui.res.DataUrlCodec
 import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.resources.ResourceType
 import com.nexustools.knode.KNode
+import com.nexustools.knode.runtime.KNodeModuleId
+import com.nexustools.knode.runtime.KNodeModuleRegistry
 import kotlinx.coroutines.runBlocking
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -205,19 +209,7 @@ open class LinuxGdkPixbufImageCodecNativeImpl(
         }
         resolveDrawableBytes(uri)?.let { return it }
         if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
-            return runBlocking {
-                try {
-                    val resp = KNode.fetch.fetch(uri).await()
-                    if (resp.ok) {
-                        val bytes = resp.bytes().await().toByteArray()
-                        if (bytes.isNotEmpty()) bytes else null
-                    } else {
-                        null
-                    }
-                } catch (_: Throwable) {
-                    null
-                }
-            }
+            return ImageCacheManager.fetchAndCacheBytes(uri)
         }
         val path = if (uri.startsWith("file://", ignoreCase = true)) {
             uri.removePrefix("file://").removePrefix("FILE://")
@@ -227,30 +219,32 @@ open class LinuxGdkPixbufImageCodecNativeImpl(
         return LinuxPosixPaths.readAllBytes(path) ?: super.decode(source, ImageDecodeOptions())?.toRgba8888()?.bytes
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     private fun resolveDrawableBytes(uriOrName: String): ByteArray? {
         val clean = uriOrName.substringBefore('?').substringBefore('#').trim()
         if (clean.isEmpty()) return null
-        val stripped = clean.removePrefix("res://").removePrefix("res/").trimStart('/')
+        val stripped = clean
+            .removePrefix("res://")
+            .removePrefix("qrc://")
+            .removePrefix("qrc:/")
+            .removePrefix("resource://")
+            .removePrefix("res/")
+            .trimStart('/')
         val shortName = stripped.substringAfterLast('/').substringBeforeLast('.')
-        val drawable = Resources.getDrawable(clean)
-            ?: Resources.getDrawable(stripped)
-            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.getDrawable(it) }
+        val resId = Resources.activeTable.findResourceId(clean)
+            ?: Resources.activeTable.findResourceId(stripped)
+            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.activeTable.findResourceId(ResourceType.DRAWABLE, it) }
+            ?: Resources.getDrawable(clean)?.resId
+            ?: Resources.getDrawable(stripped)?.resId
+            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.getDrawable(it)?.resId }
             ?: return null
-        drawable.svgSource?.takeIf { it.isNotBlank() }?.let { return it.encodeToByteArray() }
-        drawable.base64Data?.takeIf { it.isNotBlank() }?.let { b64 ->
+        ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
+        return LinuxResourceResolverImpl().let { resolver ->
             try {
-                return Base64.decode(b64.trim())
-            } catch (_: Throwable) {
+                resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }
+            } finally {
+                resolver.dispose()
             }
         }
-        if (drawable.svgPathDataList.isNotEmpty()) {
-            val vbW = drawable.viewBoxWidth.takeIf { it > 0f } ?: 24f
-            val vbH = drawable.viewBoxHeight.takeIf { it > 0f } ?: 24f
-            val paths = drawable.svgPathDataList.joinToString("") { d -> "<path fill=\"#000000\" d=\"$d\"/>" }
-            return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $vbW $vbH\">$paths</svg>".encodeToByteArray()
-        }
-        return null
     }
 
     private fun isIcoHeader(bytes: ByteArray, format: ImageFormat): Boolean {

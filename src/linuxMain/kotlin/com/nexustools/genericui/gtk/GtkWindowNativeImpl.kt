@@ -19,6 +19,7 @@ import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.style.transition.CssTransitionSpec
+import com.nexustools.genericui.system.input.WindowInputHooks
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
 import com.nexustools.genericui.window.WindowAspectRatioHelper
@@ -31,7 +32,6 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
     supportsMultiWindow = true
 ) {
     private var suppressHostSync = false
-    private val mediaKeyHooks = mutableListOf<(KeyEvent) -> Boolean>()
     var gtkCustomTitleBarActive: Boolean = false
         private set
 
@@ -291,24 +291,9 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
         }
     }
 
-    fun addMediaKeyHook(hook: (KeyEvent) -> Boolean) {
-        if (hook !in mediaKeyHooks) {
-            mediaKeyHooks.add(hook)
-        }
-    }
-
-    fun removeMediaKeyHook(hook: (KeyEvent) -> Boolean) {
-        mediaKeyHooks.remove(hook)
-    }
-
     internal fun dispatchWindowKeyDown(event: KeyEvent): Boolean {
-        if (nativeWidget.enabled && !event.isRepeat) {
-            for (hook in mediaKeyHooks.toList()) {
-                if (hook(event)) return true
-            }
-            for (hook in globalMediaKeyHooks.toList()) {
-                if (hook(this, event)) return true
-            }
+        if (nativeWidget.enabled && !event.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(event)) {
+            return true
         }
         super.dispatchKeyDown(event)
         return false
@@ -322,7 +307,6 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
         val wasDisposed = isDisposed
         super.closeWindow()
         if (isDisposed) {
-            mediaKeyHooks.clear()
             activeWindows.remove(this)
             if (!wasDisposed && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
                 GtkNativeWindowHost.onWindowClosed(this)
@@ -332,7 +316,6 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
 
     override fun dispose() {
         val alreadyDisposed = isDisposed
-        mediaKeyHooks.clear()
         super.dispose()
         activeWindows.remove(this)
         if (!alreadyDisposed && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
@@ -491,16 +474,5 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
 
     companion object {
         internal val activeWindows = mutableListOf<GtkWindowNativeImpl>()
-        private val globalMediaKeyHooks = mutableListOf<(GtkWindowNativeImpl, KeyEvent) -> Boolean>()
-
-        fun addGlobalMediaKeyHook(hook: (GtkWindowNativeImpl, KeyEvent) -> Boolean) {
-            if (hook !in globalMediaKeyHooks) {
-                globalMediaKeyHooks.add(hook)
-            }
-        }
-
-        fun removeGlobalMediaKeyHook(hook: (GtkWindowNativeImpl, KeyEvent) -> Boolean) {
-            globalMediaKeyHooks.remove(hook)
-        }
     }
 }

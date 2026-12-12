@@ -7,6 +7,7 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.css.ComponentStyle
@@ -194,11 +195,12 @@ class MacosButtonNativeImpl(
             }
         }
 
+        val resId = getIconResource()
         val icon = buttonIcon?.takeIf { it.isNotBlank() }
-        val img = if (icon != null) {
-            MacosAppKitAppearance.resolveNsImage(icon, desiredPx = 16, templateIfMonochrome = true)
-        } else {
-            null
+        val img = when {
+            resId != null -> MacosAppKitAppearance.resolveNsImage(resId, desiredPx = 16, templateIfMonochrome = true)
+            icon != null -> MacosAppKitAppearance.resolveNsImage(icon, desiredPx = 16, templateIfMonochrome = true)
+            else -> null
         }
         if (img != null) {
             btn.setTitle(buttonText)
@@ -206,7 +208,8 @@ class MacosButtonNativeImpl(
             btn.setImagePosition(if (buttonText.isNotEmpty()) NSImageLeading else NSImageOnly)
         } else {
             val displayTitle = when {
-                icon != null && !icon.startsWith("res://") && !icon.startsWith("drawable://") && !icon.startsWith("http") ->
+                resId == null && icon != null && !icon.startsWith("res://") && !icon.startsWith("drawable://") &&
+                    !icon.startsWith("http") && !icon.startsWith("file://") && !icon.contains('/') && !icon.contains(':') ->
                     if (buttonText.isNotEmpty()) "$icon $buttonText" else icon
                 else -> buttonText
             }
@@ -343,6 +346,11 @@ class MacosButtonNativeImpl(
 
     override fun setIcon(icon: String?) {
         super.setIcon(icon)
+        syncActiveViewState()
+    }
+
+    override fun setIconResource(resId: ResourceID?) {
+        super.setIconResource(resId)
         syncActiveViewState()
     }
 

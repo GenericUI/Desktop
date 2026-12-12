@@ -16,6 +16,9 @@ open class DesktopLazyGridNativeImpl<out W : DesktopNativeWidget>(
     protected var itemFactoryFn: ((Int) -> NativeImpl<*>)? = null
     protected val materializedItems: MutableMap<Int, NativeImpl<*>> = linkedMapOf()
     var firstVisibleDataRow: Int = 0
+    protected var explicitViewportWindowProvided: Boolean = false
+    protected var explicitFirstActiveIndex: Int = 0
+    protected var explicitLastActiveIndex: Int = -1
 
     fun getTotalCellCount(): Int = viewportEngine.totalItemCount
 
@@ -27,13 +30,47 @@ open class DesktopLazyGridNativeImpl<out W : DesktopNativeWidget>(
         return if (cells <= 0) 0 else (cells + cols - 1) / cols
     }
 
+    override fun setEstimatedRowExtent(rowHeightPx: Float, overscanRows: Int) {
+        viewportEngine.estimatedItemExtentPx = rowHeightPx.coerceAtLeast(1f)
+        viewportEngine.overscanItems = overscanRows.coerceAtLeast(0)
+        rematerializeVisibleWindow()
+    }
+
+    override fun updateViewportMetrics(
+        scrollOffsetPx: Float,
+        viewportExtentPx: Float,
+        firstActiveIndex: Int,
+        lastActiveIndex: Int,
+        leadingSpacerPx: Float,
+        trailingSpacerPx: Float,
+        totalContentExtentPx: Float
+    ) {
+        viewportEngine.scrollOffsetPx = scrollOffsetPx.coerceAtLeast(0f)
+        viewportEngine.viewportExtentPx = viewportExtentPx.coerceAtLeast(viewportEngine.estimatedItemExtentPx)
+        explicitViewportWindowProvided = firstActiveIndex <= lastActiveIndex && viewportEngine.totalItemCount > 0
+        explicitFirstActiveIndex = firstActiveIndex.coerceAtLeast(0)
+        explicitLastActiveIndex = lastActiveIndex.coerceAtLeast(-1)
+        super.updateViewportMetrics(
+            scrollOffsetPx = scrollOffsetPx,
+            viewportExtentPx = viewportExtentPx,
+            firstActiveIndex = firstActiveIndex,
+            lastActiveIndex = lastActiveIndex,
+            leadingSpacerPx = leadingSpacerPx,
+            trailingSpacerPx = trailingSpacerPx,
+            totalContentExtentPx = totalContentExtentPx
+        )
+        rematerializeVisibleWindow()
+    }
+
     override fun setColumns(columns: Int) {
+        explicitViewportWindowProvided = false
         viewportEngine.columns = columns.coerceAtLeast(1)
         clearMaterializedItems()
         rematerializeVisibleWindow()
     }
 
     override fun setItemCount(count: Int, itemFactory: (index: Int) -> NativeImpl<*>) {
+        explicitViewportWindowProvided = false
         clearMaterializedItems()
         viewportEngine.itemCount = count.coerceAtLeast(0)
         itemFactoryFn = itemFactory
@@ -45,6 +82,7 @@ open class DesktopLazyGridNativeImpl<out W : DesktopNativeWidget>(
     }
 
     override fun scrollToIndex(index: Int) {
+        explicitViewportWindowProvided = false
         viewportEngine.scrollOffsetPx = viewportEngine.computeScrollOffsetForIndex(index)
         val cols = getColumnCount()
         val row = if (index <= 0) 0 else (index / cols)
@@ -94,7 +132,14 @@ open class DesktopLazyGridNativeImpl<out W : DesktopNativeWidget>(
         beginViewportScrollScope()
         try {
             val factory = itemFactoryFn ?: return
-            val visibleRange = viewportEngine.computeVisibleRange()
+            val total = viewportEngine.totalItemCount
+            val visibleRange = if (explicitViewportWindowProvided && total > 0 && explicitFirstActiveIndex <= explicitLastActiveIndex) {
+                val lo = explicitFirstActiveIndex.coerceIn(0, total - 1)
+                val hi = explicitLastActiveIndex.coerceIn(lo, total - 1)
+                lo..hi
+            } else {
+                viewportEngine.computeVisibleRange()
+            }
             val toEvict = materializedItems.keys.filter { it !in visibleRange }
             for (idx in toEvict) {
                 materializedItems.remove(idx)?.let { removeChildNative(it) }

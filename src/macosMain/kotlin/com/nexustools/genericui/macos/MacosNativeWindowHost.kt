@@ -8,7 +8,6 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.dialog.DesktopDialogWindowNativeImpl
 import com.nexustools.genericui.desktop.dock.DesktopDockWindowNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
@@ -28,6 +27,8 @@ import com.nexustools.genericui.image.ImageDecodeOptions
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
+import com.nexustools.genericui.system.input.WindowInputHooks
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.MenuNativeImpl
 import com.nexustools.genericui.res.DrawableResource
@@ -1255,14 +1256,14 @@ object MacosNativeWindowHost {
             for (child in container.getLogicalChildren()) {
                 if (child !is DesktopBaseNativeImpl<*> || child.isDisposed) continue
                 val w = child.nativeWidget
-                val role = (w.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)?.trim()?.lowercase()
+                val role = (w.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
                 val nativeControls = w.attributes["data-native-titlebar-controls"]
                     ?.toString()
                     ?.equals("true", ignoreCase = true) == true
                 val enabledByAttr = w.attributes["data-titlebar-enabled"]
                     ?.toString()
                     ?.equals("false", ignoreCase = true) != true
-                if (role == DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR &&
+                if (role == WindowChromeRole.TITLE_BAR.attributeValue &&
                     nativeControls &&
                     enabledByAttr
                 ) {
@@ -1929,7 +1930,7 @@ object MacosNativeWindowHost {
         session.layoutWindowTree(force = true)
     }
 
-    internal fun syncMacApplicationMenu(menuImpl: MenuNativeImpl<*>?, appTitle: String? = null) = MacosAppKitDispatch.onMainOrDefer {
+    internal fun syncSystemApplicationMenu(menuImpl: MenuNativeImpl<*>?, appTitle: String? = null) = MacosAppKitDispatch.onMainOrDefer {
         activeApplicationMenuImpl = menuImpl
         if (!appTitle.isNullOrBlank()) {
             activeApplicationTitle = appTitle
@@ -3270,8 +3271,20 @@ object MacosNativeWindowHost {
             val (w, h) = bounds.useContents { size.width to size.height }
             if (w <= 0.0 || h <= 0.0) return
             val ctx = NSGraphicsContext.currentContext?.CGContext ?: return
-            platform.CoreGraphics.CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0)
-            platform.CoreGraphics.CGContextFillRect(ctx, CGRectMake(0.0, 0.0, w, h))
+            val resolvedBg = spec?.resolveBackdropColor()
+            if (resolvedBg != null) {
+                platform.CoreGraphics.CGContextSetRGBFillColor(
+                    ctx,
+                    resolvedBg.r / 255.0,
+                    resolvedBg.g / 255.0,
+                    resolvedBg.b / 255.0,
+                    resolvedBg.a / 255.0
+                )
+                platform.CoreGraphics.CGContextFillRect(ctx, CGRectMake(0.0, 0.0, w, h))
+            } else if (spec == null) {
+                platform.CoreGraphics.CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0)
+                platform.CoreGraphics.CGContextFillRect(ctx, CGRectMake(0.0, 0.0, w, h))
+            }
             val img = cgImage ?: return
             val imgW = platform.CoreGraphics.CGImageGetWidth(img).toDouble()
             val imgH = platform.CoreGraphics.CGImageGetHeight(img).toDouble()
@@ -3930,6 +3943,9 @@ object MacosNativeWindowHost {
             metaKey = (mod and NSEventModifierFlagCommand) != 0uL,
             isRepeat = event.isARepeat()
         )
+        if (isDown && !ke.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
+            return true
+        }
         val win = session.windowImpl ?: return false
         if (isDown) win.dispatchKeyDown(ke) else win.dispatchKeyUp(ke)
         return true

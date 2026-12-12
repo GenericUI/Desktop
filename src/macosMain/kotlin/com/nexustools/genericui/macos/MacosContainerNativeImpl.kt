@@ -5,8 +5,8 @@ package com.nexustools.genericui.macos
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.desktop.widget.DesktopContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
@@ -81,7 +81,10 @@ internal class MacosContainerView(
             if (hit == this || MacosFocusSupport.shouldPassThroughPointerHit(hit, this)) {
                 return null
             }
-        } else if (isPassiveOverlaySpacerZone() && hit == this) {
+        } else if (
+            owner.nativeWidget.attributes["hitTestEmptySpace"]?.toString()?.equals("pass-through", ignoreCase = true) == true &&
+            hit == this
+        ) {
             return null
         }
         return hit
@@ -135,13 +138,6 @@ internal class MacosContainerView(
         if (!interactionController.handleScrollWheel(event)) {
             super.scrollWheel(event)
         }
-    }
-
-    private fun isPassiveOverlaySpacerZone(): Boolean {
-        val role = (owner.nativeWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)
-            ?.trim()
-            ?.lowercase()
-        return role == DesktopStageOverlaySpec.ROLE_CENTER_ZONE
     }
 }
 
@@ -302,11 +298,16 @@ open class MacosContainerNativeImpl(
             ?: getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
 
     private fun isOverlayRootOrTitleBar(): Boolean {
-        if (nativeWidget.attributes["data-overlay-root"] == "true") return true
-        val role = (nativeWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)
+        if (nativeWidget.attributes["data-stacking-mode"] == "layered" ||
+            nativeWidget.attributes["isLayeredHost"] == "true" ||
+            nativeWidget.attributes["isLayeredHost"] == true
+        ) {
+            return true
+        }
+        val chromeRole = (nativeWidget.attributes["data-window-chrome-role"] as? String)
             ?.trim()
             ?.lowercase()
-        return role == DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR
+        return chromeRole == WindowChromeRole.TITLE_BAR.attributeValue
     }
 
     internal fun resyncChildZOrderOnWindowAttach() {

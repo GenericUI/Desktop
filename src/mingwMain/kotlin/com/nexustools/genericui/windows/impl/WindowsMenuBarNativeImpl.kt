@@ -65,6 +65,7 @@ class WindowsMenuBarNativeImpl(
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             paintMenuBarStrip(hwnd, hdc, w, h)
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveMenuBarSurfaceBg(dark) }
         nativeWidget.customMessageCallback = { hwnd, msg, _, lParam ->
             if (msg.toInt() == WM_LBUTTONUP) {
                 val x = (lParam and 0xFFFFL).toShort().toInt()
@@ -102,9 +103,12 @@ class WindowsMenuBarNativeImpl(
         return out
     }
 
+    private fun resolveMenuBarSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(32, 34, 40) else RgbaColor(246, 248, 250)
+
     private fun paintMenuBarStrip(hwnd: platform.windows.HWND, hdc: platform.windows.HDC, w: Int, h: Int) {
         val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
-        val bg = if (dark) RgbaColor(32, 34, 40) else RgbaColor(246, 248, 250)
+        val bg = resolveMenuBarSurfaceBg(dark)
         Win32StyledWidgetHelper.renderStyledSpecToHdc(
             hwnd = hwnd,
             hdc = hdc,

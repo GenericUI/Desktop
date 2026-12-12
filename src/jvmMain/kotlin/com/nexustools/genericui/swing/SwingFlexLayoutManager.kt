@@ -93,6 +93,8 @@ internal class SwingFlexLayoutManager(
         return measurePreferredSize(parent, availW, availH, shrinkWrapWidth = true)
     }
 
+    internal fun isActivelyMeasuring(node: Component): Boolean = node in activeMeasuringNodes
+
     fun measurePreferredSize(
         parent: Container,
         availableWidthPx: Int,
@@ -107,249 +109,264 @@ internal class SwingFlexLayoutManager(
         return try {
             val safeAvailW = availableWidthPx.coerceAtLeast(1)
             val safeAvailH = availableHeightPx.coerceAtLeast(0)
-            val engine = createEngine(parent, measureMode = true)
-            // Use viewport height 0 when container height is auto so BrowserLayoutEngine computes tight maxBottom
-            val rootSnapshot = buildSnapshotFor(parent, safeAvailW, safeAvailH.coerceAtLeast(1), isLayoutRoot = true, measureMode = true)
-            val explicitRootW = resolveRootExplicitWidth(parent, rootSnapshot, safeAvailW)
-            val explicitRootH = resolveRootExplicitHeight(parent, rootSnapshot, safeAvailH)
-
-            val computeW = explicitRootW ?: safeAvailW
-            val computeH = explicitRootH ?: 0
-
-            val isColumnFlexRoot = (rootSnapshot.display == CssDisplay.FLEX || rootSnapshot.display == CssDisplay.INLINE_FLEX) &&
-                (rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN ||
-                    rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN_REVERSE)
-            val prevIndefiniteCol = measureIndefiniteColumnHeight
-            measureIndefiniteColumnHeight = (explicitRootH == null && isColumnFlexRoot)
-            val layoutBox = try {
-                engine.computeLayout(parent, Rect(0, 0, computeW, computeH))
-            } finally {
-                measureIndefiniteColumnHeight = prevIndefiniteCol
+            val cacheKey = (safeAvailW.toLong() shl 32) or
+                ((safeAvailH.toLong() and 0x7FFFFFFFL) shl 1) or
+                (if (shrinkWrapWidth) 1L else 0L)
+            activeLayoutPassCache.get()?.preferredSizeCache?.get(parent)?.get(cacheKey)?.let { cached ->
+                return Dimension(cached.width, cached.height)
             }
-            val children = logicalChildrenOf(parent)
-            val childResults = layoutBox.children
+            withLayoutPassCache {
+                val engine = createEngine(parent, measureMode = true)
+                // Use viewport height 0 when container height is auto so BrowserLayoutEngine computes tight maxBottom
+                val rootSnapshot = buildSnapshotFor(parent, safeAvailW, safeAvailH.coerceAtLeast(1), isLayoutRoot = true, measureMode = true)
+                val explicitRootW = resolveRootExplicitWidth(parent, rootSnapshot, safeAvailW)
+                val explicitRootH = resolveRootExplicitHeight(parent, rootSnapshot, safeAvailH)
 
-            var maxChildRight = layoutBox.contentBox.x
-            var maxChildBottom = layoutBox.contentBox.y
-            var visibleCount = 0
-            for (i in children.indices) {
-                val box = childResults.getOrNull(i) ?: continue
-                if (!box.isVisibleInLayout) continue
-                visibleCount++
-                maxChildRight = max(maxChildRight, box.borderBox.right + box.margin.right)
-                maxChildBottom = max(maxChildBottom, box.borderBox.bottom + box.margin.bottom)
-            }
+                val computeW = explicitRootW ?: safeAvailW
+                val computeH = explicitRootH ?: 0
 
-            val insets = resolveEffectiveInsets(parent, rootSnapshot)
-            val contentUsedW = if (visibleCount > 0) (maxChildRight - layoutBox.contentBox.x).coerceAtLeast(0) else 0
-            val contentUsedH = if (visibleCount > 0) (maxChildBottom - layoutBox.contentBox.y).coerceAtLeast(0) else 0
-
-            val outW = when {
-                explicitRootW != null -> explicitRootW
-                !shrinkWrapWidth -> computeW
-                else -> {
-                    // For vertical/block containers inside shrink-wrap contexts, ask each visible flow child its natural width
-                    val isColumnOrBlock = rootSnapshot.display == CssDisplay.BLOCK ||
-                        rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN ||
-                        rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN_REVERSE
-                    if (isColumnOrBlock && !isEffectivelyLayered(parent, rootSnapshot)) {
-                        var widest = contentUsedW
-                        val innerAvailW = (computeW - insets.left - insets.right).coerceAtLeast(1)
-                        for (child in children) {
-                            if (!child.isVisible) continue
-                            val cSnap = buildSnapshotFor(child, innerAvailW, safeAvailH.coerceAtLeast(1), isLayoutRoot = false)
-                            if (cSnap.display == CssDisplay.NONE) continue
-                            val intrinsic = SwingIntrinsicSizeMeasurer.measureIntrinsicSize(child, innerAvailW, safeAvailH.coerceAtLeast(1))
-                            val wSpec = cSnap.width?.resolvePx(referencePx = innerAvailW.toFloat(), viewportWidthPx = computeW.toFloat(), viewportHeightPx = safeAvailH.coerceAtLeast(1).toFloat())?.roundToInt()
-                            val mL = cSnap.marginLeft?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
-                            val mR = cSnap.marginRight?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
-                            val cW = max(wSpec ?: intrinsic.width, 0) + mL + mR
-                            if (cW > widest) widest = cW
-                        }
-                        widest + insets.left + insets.right
-                    } else if (
-                        (rootSnapshot.display == CssDisplay.FLEX || rootSnapshot.display == CssDisplay.INLINE_FLEX) &&
-                        !isEffectivelyLayered(parent, rootSnapshot)
-                    ) {
-                        val innerAvailW = (computeW - insets.left - insets.right).coerceAtLeast(1)
-                        var hasFlexGrowChild = false
-                        var flowChildCount = 0
-                        var naturalRowW = insets.left + insets.right
-                        for (child in children) {
-                            if (!child.isVisible) continue
-                            val cSnap = buildSnapshotFor(child, innerAvailW, safeAvailH.coerceAtLeast(1), isLayoutRoot = false)
-                            if (cSnap.display == CssDisplay.NONE) continue
-                            if (cSnap.position == CssPosition.ABSOLUTE || cSnap.position == CssPosition.FIXED) continue
-                            flowChildCount++
-                            if (cSnap.flexGrow > 0f) hasFlexGrowChild = true
-                            val intrinsic = SwingIntrinsicSizeMeasurer.measureIntrinsicSize(
-                                child,
-                                innerAvailW,
-                                safeAvailH.coerceAtLeast(1)
-                            )
-                            val wSpec = cSnap.width?.resolvePx(
-                                referencePx = innerAvailW.toFloat(),
-                                viewportWidthPx = computeW.toFloat(),
-                                viewportHeightPx = safeAvailH.coerceAtLeast(1).toFloat()
-                            )?.roundToInt()
-                            val minW = cSnap.minWidth?.resolvePx(
-                                referencePx = innerAvailW.toFloat(),
-                                viewportWidthPx = computeW.toFloat(),
-                                viewportHeightPx = safeAvailH.coerceAtLeast(1).toFloat()
-                            )?.roundToInt() ?: 0
-                            val mL = cSnap.marginLeft?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
-                            val mR = cSnap.marginRight?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
-                            naturalRowW += max(wSpec ?: intrinsic.width, minW).coerceAtLeast(0) + mL + mR
-                        }
-                        if (flowChildCount > 1) {
-                            naturalRowW += (flowChildCount - 1) * rootSnapshot.columnGapPx
-                        }
-                        val measuredUsedW = max(contentUsedW + insets.left + insets.right, insets.left + insets.right)
-                        if (hasFlexGrowChild) {
-                            max(minOf(measuredUsedW, naturalRowW), insets.left + insets.right)
-                        } else {
-                            measuredUsedW
-                        }
-                    } else {
-                        max(contentUsedW + insets.left + insets.right, insets.left + insets.right)
-                    }
+                val isColumnFlexRoot = (rootSnapshot.display == CssDisplay.FLEX || rootSnapshot.display == CssDisplay.INLINE_FLEX) &&
+                    (rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN ||
+                        rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN_REVERSE)
+                val prevIndefiniteCol = measureIndefiniteColumnHeight
+                measureIndefiniteColumnHeight = (explicitRootH == null && isColumnFlexRoot)
+                val layoutBox = try {
+                    engine.computeLayout(parent, Rect(0, 0, computeW, computeH))
+                } finally {
+                    measureIndefiniteColumnHeight = prevIndefiniteCol
                 }
-            }.coerceAtLeast(1)
+                val children = logicalChildrenOf(parent)
+                val childResults = layoutBox.children
 
-            val outH = (explicitRootH ?: (contentUsedH + insets.top + insets.bottom)).coerceAtLeast(1)
-            Dimension(outW, outH)
+                var maxChildRight = layoutBox.contentBox.x
+                var maxChildBottom = layoutBox.contentBox.y
+                var visibleCount = 0
+                for (i in children.indices) {
+                    val box = childResults.getOrNull(i) ?: continue
+                    if (!box.isVisibleInLayout) continue
+                    visibleCount++
+                    maxChildRight = max(maxChildRight, box.borderBox.right + box.margin.right)
+                    maxChildBottom = max(maxChildBottom, box.borderBox.bottom + box.margin.bottom)
+                }
+
+                val insets = resolveEffectiveInsets(parent, rootSnapshot)
+                val contentUsedW = if (visibleCount > 0) (maxChildRight - layoutBox.contentBox.x).coerceAtLeast(0) else 0
+                val contentUsedH = if (visibleCount > 0) (maxChildBottom - layoutBox.contentBox.y).coerceAtLeast(0) else 0
+
+                val outW = when {
+                    explicitRootW != null -> explicitRootW
+                    !shrinkWrapWidth -> computeW
+                    else -> {
+                        // For vertical/block containers inside shrink-wrap contexts, ask each visible flow child its natural width
+                        val isColumnOrBlock = rootSnapshot.display == CssDisplay.BLOCK ||
+                            rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN ||
+                            rootSnapshot.flexDirection == com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN_REVERSE
+                        if (isColumnOrBlock && !isEffectivelyLayered(parent, rootSnapshot)) {
+                            var widest = contentUsedW
+                            val innerAvailW = (computeW - insets.left - insets.right).coerceAtLeast(1)
+                            for (child in children) {
+                                if (!child.isVisible) continue
+                                val cSnap = buildSnapshotFor(child, innerAvailW, safeAvailH.coerceAtLeast(1), isLayoutRoot = false)
+                                if (cSnap.display == CssDisplay.NONE) continue
+                                val intrinsic = SwingIntrinsicSizeMeasurer.measureIntrinsicSize(child, innerAvailW, safeAvailH.coerceAtLeast(1))
+                                val wSpec = cSnap.width?.resolvePx(referencePx = innerAvailW.toFloat(), viewportWidthPx = computeW.toFloat(), viewportHeightPx = safeAvailH.coerceAtLeast(1).toFloat())?.roundToInt()
+                                val mL = cSnap.marginLeft?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
+                                val mR = cSnap.marginRight?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
+                                val cW = max(wSpec ?: intrinsic.width, 0) + mL + mR
+                                if (cW > widest) widest = cW
+                            }
+                            widest + insets.left + insets.right
+                        } else if (
+                            (rootSnapshot.display == CssDisplay.FLEX || rootSnapshot.display == CssDisplay.INLINE_FLEX) &&
+                            !isEffectivelyLayered(parent, rootSnapshot)
+                        ) {
+                            val innerAvailW = (computeW - insets.left - insets.right).coerceAtLeast(1)
+                            var hasFlexGrowChild = false
+                            var flowChildCount = 0
+                            var naturalRowW = insets.left + insets.right
+                            for (child in children) {
+                                if (!child.isVisible) continue
+                                val cSnap = buildSnapshotFor(child, innerAvailW, safeAvailH.coerceAtLeast(1), isLayoutRoot = false)
+                                if (cSnap.display == CssDisplay.NONE) continue
+                                if (cSnap.position == CssPosition.ABSOLUTE || cSnap.position == CssPosition.FIXED) continue
+                                flowChildCount++
+                                if (cSnap.flexGrow > 0f) hasFlexGrowChild = true
+                                val intrinsic = SwingIntrinsicSizeMeasurer.measureIntrinsicSize(
+                                    child,
+                                    innerAvailW,
+                                    safeAvailH.coerceAtLeast(1)
+                                )
+                                val wSpec = cSnap.width?.resolvePx(
+                                    referencePx = innerAvailW.toFloat(),
+                                    viewportWidthPx = computeW.toFloat(),
+                                    viewportHeightPx = safeAvailH.coerceAtLeast(1).toFloat()
+                                )?.roundToInt()
+                                val minW = cSnap.minWidth?.resolvePx(
+                                    referencePx = innerAvailW.toFloat(),
+                                    viewportWidthPx = computeW.toFloat(),
+                                    viewportHeightPx = safeAvailH.coerceAtLeast(1).toFloat()
+                                )?.roundToInt() ?: 0
+                                val mL = cSnap.marginLeft?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
+                                val mR = cSnap.marginRight?.resolvePx(referencePx = innerAvailW.toFloat())?.roundToInt() ?: 0
+                                naturalRowW += max(wSpec ?: intrinsic.width, minW).coerceAtLeast(0) + mL + mR
+                            }
+                            if (flowChildCount > 1) {
+                                naturalRowW += (flowChildCount - 1) * rootSnapshot.columnGapPx
+                            }
+                            val measuredUsedW = max(contentUsedW + insets.left + insets.right, insets.left + insets.right)
+                            if (hasFlexGrowChild) {
+                                max(minOf(measuredUsedW, naturalRowW), insets.left + insets.right)
+                            } else {
+                                measuredUsedW
+                            }
+                        } else {
+                            max(contentUsedW + insets.left + insets.right, insets.left + insets.right)
+                        }
+                    }
+                }.coerceAtLeast(1)
+
+                val outH = (explicitRootH ?: (contentUsedH + insets.top + insets.bottom)).coerceAtLeast(1)
+                activeLayoutPassCache.get()?.preferredSizeCache
+                    ?.getOrPut(parent) { HashMap(4) }
+                    ?.set(cacheKey, Dimension(outW, outH))
+                Dimension(outW, outH)
+            }
         } finally {
             activeMeasuringNodes.remove(parent)
         }
     }
 
     override fun layoutContainer(parent: Container) {
-        val w = parent.width.takeIf { it > 0 } ?: resolveExplicitWidth(parent) ?: parent.preferredSize?.width ?: 0
-        val h = parent.height.takeIf { it > 0 } ?: resolveExplicitHeight(parent) ?: parent.preferredSize?.height ?: 0
-        if (w <= 0 && h <= 0) return
-        val safeW = w.coerceAtLeast(1)
-        val safeH = h.coerceAtLeast(1)
+        withLayoutPassCache {
+            val w = parent.width.takeIf { it > 0 } ?: resolveExplicitWidth(parent) ?: parent.preferredSize?.width ?: 0
+            val h = parent.height.takeIf { it > 0 } ?: resolveExplicitHeight(parent) ?: parent.preferredSize?.height ?: 0
+            if (w <= 0 && h <= 0) return@withLayoutPassCache
+            val safeW = w.coerceAtLeast(1)
+            val safeH = h.coerceAtLeast(1)
 
-        val hostContainer = (parent as? JComponent)
-            ?.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseContainerNativeImpl
-        val engine = createEngine(parent, measureMode = false)
-        var result = engine.computeLayout(parent, Rect(0, 0, safeW, safeH))
-        val children = logicalChildrenOf(parent)
-        var rootSnapshot = buildSnapshotFor(parent, safeW, safeH, isLayoutRoot = true)
+            val hostContainer = (parent as? JComponent)
+                ?.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseContainerNativeImpl
+            val engine = createEngine(parent, measureMode = false)
+            var result = engine.computeLayout(parent, Rect(0, 0, safeW, safeH))
+            val children = logicalChildrenOf(parent)
+            var rootSnapshot = buildSnapshotFor(parent, safeW, safeH, isLayoutRoot = true)
 
-        fun computeContentExtents(box: ComputedLayoutBox, pad: EdgeInsets): Pair<Int, Int> {
-            var maxRight = box.paddingBox.x
-            var maxBottom = box.paddingBox.y
-            for (cb in box.children) {
-                if (!cb.isVisibleInLayout) continue
-                maxRight = max(maxRight, cb.borderBox.right + cb.margin.right)
-                maxBottom = max(maxBottom, cb.borderBox.bottom + cb.margin.bottom)
+            fun computeContentExtents(box: ComputedLayoutBox, pad: EdgeInsets): Pair<Int, Int> {
+                var maxRight = box.paddingBox.x
+                var maxBottom = box.paddingBox.y
+                for (cb in box.children) {
+                    if (!cb.isVisibleInLayout) continue
+                    maxRight = max(maxRight, cb.borderBox.right + cb.margin.right)
+                    maxBottom = max(maxBottom, cb.borderBox.bottom + cb.margin.bottom)
+                }
+                val extW = (maxRight - box.paddingBox.x + pad.right).coerceAtLeast(0)
+                val extH = (maxBottom - box.paddingBox.y + pad.bottom).coerceAtLeast(0)
+                return extW to extH
             }
-            val extW = (maxRight - box.paddingBox.x + pad.right).coerceAtLeast(0)
-            val extH = (maxBottom - box.paddingBox.y + pad.bottom).coerceAtLeast(0)
-            return extW to extH
-        }
 
-        var layoutAvailW = safeW
-        var layoutAvailH = safeH
-        var (contentExtentW, contentExtentH) = computeContentExtents(result, rootSnapshot.padding)
-        if (hostContainer != null) {
-            val (vGutter, hGutter) = hostContainer.overflowScrollSupport.computeScrollbarGutter(
-                availWidth = result.paddingBox.width,
-                availHeight = result.paddingBox.height,
-                contentWidth = contentExtentW,
-                contentHeight = contentExtentH
-            )
-            if ((vGutter > 0 || hGutter > 0) && safeW - vGutter > 0 && safeH - hGutter > 0) {
-                layoutAvailW = (safeW - vGutter).coerceAtLeast(1)
-                layoutAvailH = (safeH - hGutter).coerceAtLeast(1)
-                result = engine.computeLayout(parent, Rect(0, 0, layoutAvailW, layoutAvailH))
-                rootSnapshot = buildSnapshotFor(parent, layoutAvailW, layoutAvailH, isLayoutRoot = true)
-                val updatedExt = computeContentExtents(result, rootSnapshot.padding)
-                contentExtentW = updatedExt.first
-                contentExtentH = updatedExt.second
-            }
-        }
-
-        val childBoxes = result.children
-        val zEntries = ArrayList<Triple<Component, Int, Int>>(children.size)
-        val logicalRects = LinkedHashMap<Component, Rect>(children.size)
-        val changedContainers = ArrayList<Container>(children.size)
-
-        for (i in children.indices) {
-            val child = children[i]
-            val snap = buildSnapshotFor(child, layoutAvailW, layoutAvailH, isLayoutRoot = false)
-            val rawBox = childBoxes.getOrNull(i)
-            var targetRect = rawBox?.borderBox
-            var effectiveZ = rawBox?.effectiveZIndex ?: snap.zIndex
-            if (snap.display != CssDisplay.NONE &&
-                child.isVisible &&
-                (snap.position == CssPosition.ABSOLUTE || snap.position == CssPosition.FIXED)
-            ) {
-                val cb = resolveContainingBlockForPositionedChild(parent, rootSnapshot, snap.position)
-                if (cb != null) {
-                    val (anc, offset) = cb
-                    val ancBox = computePositionedChildBox(anc, child, anc.width, anc.height)
-                    if (ancBox != null) {
-                        targetRect = Rect(
-                            ancBox.borderBox.x - offset.x,
-                            ancBox.borderBox.y - offset.y,
-                            ancBox.borderBox.width,
-                            ancBox.borderBox.height
-                        )
-                        effectiveZ = ancBox.effectiveZIndex
-                    }
+            var layoutAvailW = safeW
+            var layoutAvailH = safeH
+            var (contentExtentW, contentExtentH) = computeContentExtents(result, rootSnapshot.padding)
+            if (hostContainer != null) {
+                val (vGutter, hGutter) = hostContainer.overflowScrollSupport.computeScrollbarGutter(
+                    availWidth = result.paddingBox.width,
+                    availHeight = result.paddingBox.height,
+                    contentWidth = contentExtentW,
+                    contentHeight = contentExtentH
+                )
+                if ((vGutter > 0 || hGutter > 0) && safeW - vGutter > 0 && safeH - hGutter > 0) {
+                    layoutAvailW = (safeW - vGutter).coerceAtLeast(1)
+                    layoutAvailH = (safeH - hGutter).coerceAtLeast(1)
+                    result = engine.computeLayout(parent, Rect(0, 0, layoutAvailW, layoutAvailH))
+                    rootSnapshot = buildSnapshotFor(parent, layoutAvailW, layoutAvailH, isLayoutRoot = true)
+                    val updatedExt = computeContentExtents(result, rootSnapshot.padding)
+                    contentExtentW = updatedExt.first
+                    contentExtentH = updatedExt.second
                 }
             }
-            if (targetRect != null && snap.display != CssDisplay.NONE && child.isVisible) {
-                val targetX = targetRect.x
-                val targetY = targetRect.y
-                val targetW = targetRect.width.coerceAtLeast(0)
-                val targetH = targetRect.height.coerceAtLeast(0)
-                logicalRects[child] = Rect(targetX, targetY, targetW, targetH)
-                if (hostContainer == null) {
-                    val boundsChanged =
-                        child.x != targetX || child.y != targetY || child.width != targetW || child.height != targetH
-                    if (boundsChanged) {
-                        child.setBounds(targetX, targetY, targetW, targetH)
-                    }
-                    if (child is Container && (boundsChanged || !child.isValid)) {
-                        changedContainers.add(child)
-                    }
-                    (child as? JComponent)?.let { jc ->
-                        (jc.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl)
-                            ?.updateLogicalBoundsFromAwt(targetX, targetY, targetW, targetH)
-                    }
-                } else {
-                    val scrollX = hostContainer.overflowScrollSupport.scrollX
-                    val scrollY = hostContainer.overflowScrollSupport.scrollY
-                    val boundsChanged =
-                        child.x != (targetX - scrollX) || child.y != (targetY - scrollY) ||
-                            child.width != targetW || child.height != targetH
-                    if (child is Container && (boundsChanged || !child.isValid)) {
-                        changedContainers.add(child)
+
+            val childBoxes = result.children
+            val zEntries = ArrayList<Triple<Component, Int, Int>>(children.size)
+            val logicalRects = LinkedHashMap<Component, Rect>(children.size)
+            val changedContainers = ArrayList<Container>(children.size)
+
+            for (i in children.indices) {
+                val child = children[i]
+                val snap = buildSnapshotFor(child, layoutAvailW, layoutAvailH, isLayoutRoot = false)
+                val rawBox = childBoxes.getOrNull(i)
+                var targetRect = rawBox?.borderBox
+                var effectiveZ = rawBox?.effectiveZIndex ?: snap.zIndex
+                if (snap.display != CssDisplay.NONE &&
+                    child.isVisible &&
+                    (snap.position == CssPosition.ABSOLUTE || snap.position == CssPosition.FIXED)
+                ) {
+                    val cb = resolveContainingBlockForPositionedChild(parent, rootSnapshot, snap.position)
+                    if (cb != null) {
+                        val (anc, offset) = cb
+                        val ancBox = computePositionedChildBox(anc, child, anc.width, anc.height)
+                        if (ancBox != null) {
+                            targetRect = Rect(
+                                ancBox.borderBox.x - offset.x,
+                                ancBox.borderBox.y - offset.y,
+                                ancBox.borderBox.width,
+                                ancBox.borderBox.height
+                            )
+                            effectiveZ = ancBox.effectiveZIndex
+                        }
                     }
                 }
+                if (targetRect != null && snap.display != CssDisplay.NONE && child.isVisible) {
+                    val targetX = targetRect.x
+                    val targetY = targetRect.y
+                    val targetW = targetRect.width.coerceAtLeast(0)
+                    val targetH = targetRect.height.coerceAtLeast(0)
+                    logicalRects[child] = Rect(targetX, targetY, targetW, targetH)
+                    if (hostContainer == null) {
+                        val boundsChanged =
+                            child.x != targetX || child.y != targetY || child.width != targetW || child.height != targetH
+                        if (boundsChanged) {
+                            child.setBounds(targetX, targetY, targetW, targetH)
+                        }
+                        if (child is Container && (boundsChanged || !child.isValid)) {
+                            changedContainers.add(child)
+                        }
+                        (child as? JComponent)?.let { jc ->
+                            (jc.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl)
+                                ?.updateLogicalBoundsFromAwt(targetX, targetY, targetW, targetH)
+                        }
+                    } else {
+                        val scrollX = hostContainer.overflowScrollSupport.scrollX
+                        val scrollY = hostContainer.overflowScrollSupport.scrollY
+                        val boundsChanged =
+                            child.x != (targetX - scrollX) || child.y != (targetY - scrollY) ||
+                                child.width != targetW || child.height != targetH
+                        if (child is Container && (boundsChanged || !child.isValid)) {
+                            changedContainers.add(child)
+                        }
+                    }
+                }
+                zEntries.add(Triple(child, effectiveZ, i))
             }
-            zEntries.add(Triple(child, effectiveZ, i))
-        }
 
-        if (hostContainer != null) {
-            hostContainer.overflowScrollSupport.updateLayoutResult(
-                hostWidth = safeW,
-                hostHeight = safeH,
-                paddingBox = result.paddingBox,
-                contentExtentWidth = contentExtentW,
-                contentExtentHeight = contentExtentH,
-                logicalBounds = logicalRects
-            )
-        }
-        for (c in changedContainers) {
-            c.invalidate()
-            c.doLayout()
-        }
+            if (hostContainer != null) {
+                hostContainer.overflowScrollSupport.updateLayoutResult(
+                    hostWidth = safeW,
+                    hostHeight = safeH,
+                    paddingBox = result.paddingBox,
+                    contentExtentWidth = contentExtentW,
+                    contentExtentHeight = contentExtentH,
+                    logicalBounds = logicalRects
+                )
+            }
+            if (!isInsideLayoutTreeNow()) {
+                for (c in changedContainers) {
+                    c.invalidate()
+                    c.doLayout()
+                }
+            }
 
-        applySwingZOrderIfNeeded(parent, zEntries)
+            applySwingZOrderIfNeeded(parent, zEntries)
+        }
     }
 
     private fun isWindowViewportHost(comp: Component): Boolean =
@@ -538,6 +555,10 @@ internal class SwingFlexLayoutManager(
                     styleProps["height"] = "${viewportH}px"
                 }
             }
+            if (measureMode && !isLayoutRoot && measureIndefiniteColumnHeight) {
+                styleProps["flex-shrink"] = "0"
+                styleProps["flex-grow"] = "0"
+            }
             val insets = (comp as? Container)?.insets
             val pad = if (isLayoutRoot && defaultPadding != EdgeInsets.ZERO) {
                 defaultPadding
@@ -557,6 +578,20 @@ internal class SwingFlexLayoutManager(
                 viewportWidthPx = viewportW,
                 viewportHeightPx = viewportH
             )
+        }
+
+        val isLayeredRoot = !isLayoutRoot &&
+            activeRootContainer != null &&
+            (isLayeredHost || isRootTagLayered(activeRootContainer))
+        val snapFlags = (if (isLayoutRoot) 1L else 0L) or
+            (if (measureMode) 2L else 0L) or
+            (if (measureMode && !isLayoutRoot && measureIndefiniteColumnHeight) 4L else 0L) or
+            (if (isLayeredRoot) 8L else 0L)
+        val snapKey = (viewportW.toLong() shl 32) or
+            ((viewportH.toLong() and 0x0FFFFFFFL) shl 4) or
+            snapFlags
+        activeLayoutPassCache.get()?.snapshotCache?.get(comp)?.get(snapKey)?.let { cached ->
+            return cached
         }
 
         val input = impl.buildLayoutStyleInput()
@@ -796,7 +831,7 @@ internal class SwingFlexLayoutManager(
             viewportWidthPx = viewportW,
             viewportHeightPx = viewportH
         )
-        return overlayTypedStylesOntoSnapshot(
+        val computedSnapshot = overlayTypedStylesOntoSnapshot(
             base = baseSnap,
             input = input,
             viewportW = viewportW,
@@ -805,6 +840,10 @@ internal class SwingFlexLayoutManager(
             measureMode = measureMode,
             defaultPadding = padding
         )
+        activeLayoutPassCache.get()?.snapshotCache
+            ?.getOrPut(comp) { HashMap(4) }
+            ?.set(snapKey, computedSnapshot)
+        return computedSnapshot
     }
 
     private fun overlayTypedStylesOntoSnapshot(
@@ -1117,21 +1156,70 @@ internal class SwingFlexLayoutManager(
         private val ROOT_CONSTRAINT_PROPS = listOf("min-width", "max-width", "min-height", "max-height")
         private val ROOT_CONSTRAINT_UTILITY_CLASSES = setOf("mw-100", "mh-100")
 
+        private class LayoutPassCache {
+            val preferredSizeCache = java.util.IdentityHashMap<Component, HashMap<Long, Dimension>>()
+            val intrinsicSizeCache = java.util.IdentityHashMap<Component, HashMap<Long, Size>>()
+            val snapshotCache = java.util.IdentityHashMap<Component, HashMap<Long, LayoutStyleSnapshot>>()
+        }
+
+        private val activeLayoutPassCache = ThreadLocal<LayoutPassCache?>()
+        private val layoutTreeNowDepth = ThreadLocal<Int>()
+
+        internal fun isInsideLayoutTreeNow(): Boolean = (layoutTreeNowDepth.get() ?: 0) > 0
+
+        internal fun <T> withLayoutPassCache(block: () -> T): T {
+            val existing = activeLayoutPassCache.get()
+            if (existing != null) return block()
+            val created = LayoutPassCache()
+            activeLayoutPassCache.set(created)
+            return try {
+                block()
+            } finally {
+                activeLayoutPassCache.remove()
+            }
+        }
+
+        internal fun getCachedIntrinsicSize(node: Component, availW: Int, availH: Int): Size? {
+            val key = (availW.toLong() shl 32) or (availH.toLong() and 0xFFFFFFFFL)
+            return activeLayoutPassCache.get()?.intrinsicSizeCache?.get(node)?.get(key)
+        }
+
+        internal fun putCachedIntrinsicSize(node: Component, availW: Int, availH: Int, size: Size) {
+            val key = (availW.toLong() shl 32) or (availH.toLong() and 0xFFFFFFFFL)
+            activeLayoutPassCache.get()?.intrinsicSizeCache
+                ?.getOrPut(node) { HashMap(4) }
+                ?.set(key, size)
+        }
+
         /**
          * Synchronously lays out [root] and all nested containers/widgets, even when [root]
          * is non-displayable (e.g. headless mode where `jFrame == null` or offscreen renders).
          */
         fun layoutTreeNow(root: Component, forceRootLayout: Boolean = true) {
+            withLayoutPassCache {
+                val prevDepth = layoutTreeNowDepth.get() ?: 0
+                layoutTreeNowDepth.set(prevDepth + 1)
+                try {
+                    layoutTreeNowInternal(root, forceRootLayout)
+                } finally {
+                    if (prevDepth == 0) {
+                        layoutTreeNowDepth.remove()
+                    } else {
+                        layoutTreeNowDepth.set(prevDepth)
+                    }
+                }
+            }
+        }
+
+        private fun layoutTreeNowInternal(root: Component, forceRootLayout: Boolean) {
             if (!forceRootLayout && !root.isVisible) return
             if (root is Container) {
                 root.invalidate()
                 root.doLayout()
                 val snapshot = root.components.copyOf()
                 for (child in snapshot) {
-                    layoutTreeNow(child, forceRootLayout = false)
+                    layoutTreeNowInternal(child, forceRootLayout = false)
                 }
-                root.invalidate()
-                root.doLayout()
             }
         }
 
@@ -1158,6 +1246,12 @@ internal object SwingIntrinsicSizeMeasurer : IntrinsicSizeMeasurer<Component> {
     override fun measureIntrinsicSize(node: Component, availableWidthPx: Int, availableHeightPx: Int): Size {
         val availW = availableWidthPx.coerceAtLeast(1)
         val availH = availableHeightPx.coerceAtLeast(1)
+        val cacheH = availableHeightPx.coerceAtLeast(0)
+        val flexLm = (node as? Container)?.layout as? SwingFlexLayoutManager
+        val isCycle = flexLm?.isActivelyMeasuring(node) == true
+        if (!isCycle) {
+            SwingFlexLayoutManager.getCachedIntrinsicSize(node, availW, cacheH)?.let { return it }
+        }
         val jc = node as? JComponent
         val impl = jc?.getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
 
@@ -1166,13 +1260,12 @@ internal object SwingIntrinsicSizeMeasurer : IntrinsicSizeMeasurer<Component> {
 
         val measured: Size = when {
             impl is SwingScrollViewImpl -> impl.measurePreferredScrollSize(expW ?: availW, expH ?: availH)
-            node is Container && node.layout is SwingFlexLayoutManager -> {
-                val lm = node.layout as SwingFlexLayoutManager
+            node is Container && flexLm != null -> {
                 val targetW = expW ?: availW
-                val dim = lm.measurePreferredSize(
+                val dim = flexLm.measurePreferredSize(
                     parent = node,
                     availableWidthPx = targetW,
-                    availableHeightPx = availableHeightPx.coerceAtLeast(0),
+                    availableHeightPx = cacheH,
                     shrinkWrapWidth = (expW == null)
                 )
                 Size(dim.width.coerceAtLeast(1), dim.height.coerceAtLeast(1))
@@ -1205,7 +1298,11 @@ internal object SwingIntrinsicSizeMeasurer : IntrinsicSizeMeasurer<Component> {
 
         val finalW = expW ?: measured.width.coerceAtLeast(1)
         val finalH = expH ?: measured.height.coerceAtLeast(1)
-        return Size(finalW, finalH)
+        val finalSize = Size(finalW, finalH)
+        if (!isCycle) {
+            SwingFlexLayoutManager.putCachedIntrinsicSize(node, availW, cacheH, finalSize)
+        }
+        return finalSize
     }
 
     private fun Component.uiPreferredSizeFallback(): Dimension {

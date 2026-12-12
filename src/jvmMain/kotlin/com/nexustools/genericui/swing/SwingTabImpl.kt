@@ -4,6 +4,8 @@ import com.nexustools.genericui.component.tabs.TabIconPlacement
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.style.color.RgbaColor
 import java.awt.Component
 import java.awt.FlowLayout
@@ -14,7 +16,6 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.io.File
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.JButton
@@ -60,6 +61,8 @@ class SwingTabImpl(
     var titleVal: String = ""
         private set
     var iconVal: String? = null
+        private set
+    var iconResourceIdVal: ResourceID? = null
         private set
     var iconSizePxVal: Int = 20
         private set
@@ -198,8 +201,18 @@ class SwingTabImpl(
     }
 
     override fun setIconNative(icon: String?) {
+        iconResourceIdVal = null
         iconVal = icon
+        headerPanel.putClientProperty("iconResourceId", null)
         headerPanel.putClientProperty("icon", icon)
+        syncSwingTabIcon()
+    }
+
+    override fun setIconResourceNative(resId: ResourceID?) {
+        iconResourceIdVal = resId
+        iconVal = resId?.let { ResourceResolver.getUrl(it).takeIf { u -> u.isNotBlank() } }
+        headerPanel.putClientProperty("iconResourceId", resId)
+        headerPanel.putClientProperty("icon", iconVal)
         syncSwingTabIcon()
     }
 
@@ -222,7 +235,7 @@ class SwingTabImpl(
     }
 
     private fun syncHeaderLayout() {
-        val hasIcon = !iconVal.isNullOrBlank()
+        val hasIcon = iconResourceIdVal != null || !iconVal.isNullOrBlank()
         if (hasIcon && iconPlacementVal == TabIconPlacement.TOP) {
             headerPanel.layout = BoxLayout(headerPanel, BoxLayout.Y_AXIS)
             iconLabel.alignmentX = Component.CENTER_ALIGNMENT
@@ -241,32 +254,19 @@ class SwingTabImpl(
         headerPanel.parent?.repaint()
     }
 
-    private fun looksLikeImageOrVectorSpec(raw: String): Boolean {
-        if (raw.contains("://") || raw.contains('/') || raw.contains('\\')) return true
-        if (raw.startsWith("<svg", ignoreCase = true) || raw.startsWith("data:", ignoreCase = true)) return true
-        val lower = raw.substringBefore('?').substringBefore('#').lowercase()
-        if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-            lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".bmp") ||
-            lower.endsWith(".ico") || lower.endsWith(".svg")
-        ) {
-            return true
-        }
-        if (Resources.getDrawable(raw) != null) return true
-        return File(raw).isFile
-    }
-
     private fun syncSwingTabIcon() {
         activeIconLoadJob?.cancel()
         activeIconLoadJob = null
+        val targetResId = iconResourceIdVal
         val rawIcon = iconVal?.trim().orEmpty()
-        if (rawIcon.isEmpty()) {
+        if (targetResId == null && rawIcon.isEmpty()) {
             iconLabel.icon = null
             iconLabel.text = ""
             iconLabel.isVisible = false
             syncHeaderLayout()
             return
         }
-        if (!looksLikeImageOrVectorSpec(rawIcon)) {
+        if (targetResId == null && !SwingControlTintRenderUtil.looksLikeImageOrVectorSpec(rawIcon)) {
             iconLabel.icon = null
             iconLabel.text = rawIcon
             iconLabel.isVisible = true
@@ -279,19 +279,32 @@ class SwingTabImpl(
         val fg = titleLabel.foreground
         val tintRgba = RgbaColor(fg.red, fg.green, fg.blue, fg.alpha)
         val isDark = SwingControlTintRenderUtil.resolveIsDark(closeButton)
-        activeIconLoadJob = SwingControlTintRenderUtil.loadScaledIconAsync(
-            iconSpec = rawIcon,
-            targetSizePx = iconSizePxVal,
-            tintToTheme = tintImageToThemeVal,
-            tintColor = tintRgba,
-            isDarkTheme = isDark
-        ) { icon ->
+        val onLoaded: (javax.swing.ImageIcon) -> Unit = { icon ->
             iconLabel.icon = icon
             iconLabel.revalidate()
             headerPanel.revalidate()
             headerPanel.repaint()
             headerPanel.parent?.revalidate()
             headerPanel.parent?.repaint()
+        }
+        activeIconLoadJob = if (targetResId != null) {
+            SwingControlTintRenderUtil.loadScaledIconResourceAsync(
+                resId = targetResId,
+                targetSizePx = iconSizePxVal,
+                tintToTheme = tintImageToThemeVal,
+                tintColor = tintRgba,
+                isDarkTheme = isDark,
+                onLoaded = onLoaded
+            )
+        } else {
+            SwingControlTintRenderUtil.loadScaledIconAsync(
+                iconSpec = rawIcon,
+                targetSizePx = iconSizePxVal,
+                tintToTheme = tintImageToThemeVal,
+                tintColor = tintRgba,
+                isDarkTheme = isDark,
+                onLoaded = onLoaded
+            )
         }
     }
 

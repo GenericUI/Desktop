@@ -13,11 +13,17 @@ import com.nexustools.genericui.gtk.widget.GtkCustomLayoutManager
 import com.nexustools.genericui.gtk.widget.GtkSurfaceRenderHelper
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
 import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
+import com.nexustools.genericui.linux.LinuxTabIconHelper
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
 
 /**
@@ -117,6 +123,56 @@ class GtkImageNativeImpl(
         if (texture != null) {
             Gtk4DynamicBindings.gtkPictureSetPaintable(pic, texture)
             LinuxGlibGioBindings.objectUnref(texture)
+        }
+    }
+
+    private fun startImageLoad(source: ImageSource) {
+        val gen = loadGeneration
+        LinuxTabIconHelper.ensureLinuxImageCodec()
+        markLoading(true)
+        activeLoadJob = ImageLoader.launchLoad(
+            source = source,
+            options = ImageDecodeOptions(antialiasing = antialiasingState),
+            onLoaded = { buf ->
+                GenericUiThreading.runOnUi {
+                    if (gen == loadGeneration && !isDisposed) {
+                        lastBuffer = buf
+                        notifyAsyncLoadSucceeded(buf)
+                        pushBufferToPicture()
+                        GtkWidgetLifecycleBridge.requestParentRelayout(this)
+                    }
+                }
+            },
+            onError = {
+                GenericUiThreading.runOnUi {
+                    if (gen == loadGeneration && !isDisposed) {
+                        notifyAsyncLoadFailed()
+                    }
+                }
+            }
+        )
+    }
+
+    override fun setSourceUrl(url: String?) {
+        super.setSourceUrl(url)
+        if (loadedImageBuffer == null) {
+            lastBuffer = null
+            pushBufferToPicture()
+            val trimmed = url?.trim()
+            if (!trimmed.isNullOrEmpty()) {
+                startImageLoad(ImageSource.fromUrl(trimmed))
+            }
+        }
+    }
+
+    override fun setSourceResource(resId: ResourceID?) {
+        super.setSourceResource(resId)
+        if (loadedImageBuffer == null) {
+            lastBuffer = null
+            pushBufferToPicture()
+            if (resId != null) {
+                startImageLoad(ImageSource.fromResource(resId))
+            }
         }
     }
 

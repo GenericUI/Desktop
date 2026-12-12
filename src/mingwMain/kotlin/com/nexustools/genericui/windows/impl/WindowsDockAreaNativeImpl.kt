@@ -42,15 +42,19 @@ class WindowsDockAreaNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = if (dark) RgbaColor(30, 32, 38) else RgbaColor(244, 246, 249),
+                    backgroundColor = resolveDockAreaSurfaceBg(dark),
                     borderColor = if (dark) RgbaColor(58, 62, 70) else RgbaColor(218, 222, 228),
                     borderWidthPx = 1f
                 ),
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveDockAreaSurfaceBg(dark) }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveDockAreaSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(30, 32, 38) else RgbaColor(244, 246, 249)
 
     override fun setPosition(position: DockPosition) {
         super.setPosition(position)

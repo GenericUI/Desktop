@@ -48,7 +48,7 @@ class WindowsCollapsibleSectionNativeImpl(
         )
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
-            val bg = if (dark) RgbaColor(37, 40, 48) else RgbaColor(248, 249, 250)
+            val bg = resolveSectionSurfaceBg(dark)
             val border = if (dark) RgbaColor(65, 69, 78) else RgbaColor(222, 226, 230)
             val fg = if (dark) RgbaColor(236, 239, 244) else RgbaColor(33, 37, 41)
             val expanded = isSectionExpanded()
@@ -75,6 +75,7 @@ class WindowsCollapsibleSectionNativeImpl(
                 alignLeft = true
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveSectionSurfaceBg(dark) }
         nativeWidget.customMessageCallback = { hwnd, msg, _, lParam ->
             if (msg.toInt() == WM_LBUTTONUP) {
                 val y = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
@@ -88,6 +89,9 @@ class WindowsCollapsibleSectionNativeImpl(
         }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveSectionSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(37, 40, 48) else RgbaColor(248, 249, 250)
 
     private fun isSectionExpanded(): Boolean {
         val attr = nativeWidget.attributes["expanded"] as? Boolean
@@ -111,9 +115,11 @@ class WindowsCollapsibleSectionNativeImpl(
     private fun syncChildExpansionVisibility() {
         val expanded = isSectionExpanded()
         for ((idx, child) in childImpls.withIndex()) {
-            val h = (child.nativeWidget as? Win32HwndHandle)?.hwnd ?: continue
+            val childHandle = child.nativeWidget as? Win32HwndHandle ?: continue
+            val h = childHandle.hwnd ?: continue
             val visible = (idx == 0 || expanded) && (child as? DesktopBaseNativeImpl<*>)?.isVisible() != false
             ShowWindow(h, if (visible) SW_SHOWNOACTIVATE else SW_HIDE)
+            Win32ControlMessageRouter.syncCachedVisibleBit(childHandle, visible)
         }
     }
 

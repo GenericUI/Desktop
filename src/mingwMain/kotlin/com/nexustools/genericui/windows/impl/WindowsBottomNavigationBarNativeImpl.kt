@@ -62,6 +62,7 @@ class WindowsBottomNavigationBarNativeImpl(
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             paintSegments(hwnd, hdc, w, h)
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveSurfaceBgColor(dark) }
         nativeWidget.customMessageCallback = { _, msg, wParam, lParam ->
             when (msg.toInt()) {
                 WM_LBUTTONUP -> {
@@ -90,9 +91,12 @@ class WindowsBottomNavigationBarNativeImpl(
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
 
+    private fun resolveSurfaceBgColor(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(30, 33, 40) else RgbaColor(247, 248, 250)
+
     private fun paintSegments(hwnd: platform.windows.HWND, hdc: platform.windows.HDC, w: Int, h: Int) {
         val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
-        val bg = if (dark) RgbaColor(30, 33, 40) else RgbaColor(247, 248, 250)
+        val bg = resolveSurfaceBgColor(dark)
         val border = if (dark) RgbaColor(58, 62, 70) else RgbaColor(218, 222, 228)
         Win32StyledWidgetHelper.renderStyledSpecToHdc(
             hwnd = hwnd,

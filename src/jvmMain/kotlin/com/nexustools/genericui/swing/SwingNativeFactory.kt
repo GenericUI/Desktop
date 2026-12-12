@@ -4,6 +4,7 @@ import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
 import com.nexustools.genericui.geometry.Rect
+import com.nexustools.genericui.system.ClipboardService
 import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.window.MainWindowSavedState
 import com.nexustools.genericui.window.TitleCapabilities
@@ -63,6 +64,8 @@ class SwingNativeFactory : NativeFactory {
         get() = SwingWindowImpl.DEFAULT_TITLE_CAPABILITIES
     override val supportsSystemTray: Boolean
         get() = SwingSystemTrayImpl.checkSystemTraySupported()
+    override val supportsScreenWakeLock: Boolean = true
+    override val supportsClipboardService: Boolean = true
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     override val supportsWindowStatePersistence: Boolean = true
@@ -182,7 +185,8 @@ class SwingNativeFactory : NativeFactory {
     override fun createAnimationScheduler(): AnimationNativeImpl = SwingAnimationNativeImpl()
     override fun createPermissionManager(): PermissionManagerNativeImpl = SwingPermissionManagerImpl()
     override fun createSystemTray(): SystemTrayNativeImpl = SwingSystemTrayImpl()
-    override fun createNotificationManager(): NotificationManagerNativeImpl = SwingNotificationManagerImpl()
+    override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = SwingScreenWakeLockNativeImpl()
+    override fun createClipboardService(): ClipboardService = SwingClipboardService()
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = SwingNetworkMonitorImpl()
     override fun createPreferenceStore(appName: String): PreferenceStoreNativeImpl = SwingPreferenceStoreImpl(appName)
     override fun createConfigDirectory(appName: String, subdirectory: String): UserDirectoryNativeImpl =

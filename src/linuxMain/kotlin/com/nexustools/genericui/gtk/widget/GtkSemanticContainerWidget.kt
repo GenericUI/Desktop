@@ -3,9 +3,9 @@
 package com.nexustools.genericui.gtk.widget
 
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopContainerNativeImpl
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.gtk.GtkWidgetHandle
 import com.nexustools.genericui.linux.style.LinuxBackdropFilterController
 import com.nexustools.genericui.linux.style.LinuxStyledSurfaceHelper
@@ -17,7 +17,7 @@ import kotlinx.cinterop.COpaquePointer
 /**
  * Retained surface painter for semantic Bootstrap containers (`Card`, `Alert`, `Banner`, `Toast`,
  * `ListGroup`, `Jumbotron`, `Well`, `MdiWindow`) powered by [DesktopContainerNativeImpl.resolveSemanticSurfaceSpec],
- * as well as Linux overlay window titlebars ([DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR]).
+ * as well as Linux client-chrome window titlebars ([WindowChromeRole.TITLE_BAR]).
  * Plain unstyled containers stay transparent.
  */
 object GtkSemanticContainerWidget {
@@ -34,10 +34,10 @@ object GtkSemanticContainerWidget {
                 return
             }
         }
-        val role = (host.nativeWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)
+        val role = (host.nativeWidget.attributes["data-window-chrome-role"] as? String)
             ?.trim()
             ?.lowercase()
-        if (role == DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR) {
+        if (role == WindowChromeRole.TITLE_BAR.attributeValue) {
             paintOverlayWindowTitleBar(host, cr, width, height)
             return
         }

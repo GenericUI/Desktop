@@ -7,6 +7,7 @@ import com.nexustools.genericui.desktop.widget.DesktopStyledButtonNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -151,6 +152,7 @@ internal class MacosStyledButtonControl(
 
     private fun drawForeground() {
         val text = owner.getText()
+        val iconRes = owner.getIconResource()
         val iconSpec = owner.getIcon()
         val resolved = owner.resolveCurrentVisuals()
         val darkTheme = MacosAppKitAppearance.isDarkTheme(owner.nativeWidget)
@@ -179,10 +181,10 @@ internal class MacosStyledButtonControl(
             BootstrapSize.LG -> 18
             else -> 16
         }
-        val iconImg = if (!iconSpec.isNullOrBlank()) {
-            MacosAppKitAppearance.resolveNsImage(iconSpec, desiredPx = iconPx, tintColor = textColor)
-        } else {
-            null
+        val iconImg = when {
+            iconRes != null -> MacosAppKitAppearance.resolveNsImage(iconRes, desiredPx = iconPx, tintColor = textColor)
+            !iconSpec.isNullOrBlank() -> MacosAppKitAppearance.resolveNsImage(iconSpec, desiredPx = iconPx, tintColor = textColor)
+            else -> null
         }
 
         val textSize = if (text.isNotEmpty()) attrStr.size().useContents { width to height } else 0.0 to 0.0
@@ -232,6 +234,7 @@ class MacosStyledButtonNativeImpl(
     private var lastVisualBoundsH: Int = -1
     private var cachedMeasureText: String? = null
     private var cachedMeasureIcon: String? = null
+    private var cachedMeasureIconResId: Int? = null
     private var cachedMeasureComputed: ComputedStyle? = null
     private var cachedMeasureSnapshot: com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot? = null
     private var cachedMeasureWidthPx: Int? = null
@@ -307,11 +310,13 @@ class MacosStyledButtonNativeImpl(
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val text = getText()
         val icon = getIcon()
+        val iconResId = getIconResource()?.id
         val resolved = resolveCurrentVisuals()
         val cached = cachedMeasureSize
         if (cached != null &&
             cachedMeasureText == text &&
             cachedMeasureIcon == icon &&
+            cachedMeasureIconResId == iconResId &&
             cachedMeasureComputed === lastComputedStyle &&
             cachedMeasureSnapshot == styleSnapshot &&
             cachedMeasureWidthPx == resolved.widthPx &&
@@ -324,7 +329,7 @@ class MacosStyledButtonNativeImpl(
         }
         val explicitW = resolved.widthPx?.coerceAtLeast(resolved.minWidthPx ?: 0)
         val explicitH = resolved.heightPx?.coerceAtLeast(resolved.minHeightPx ?: 0)
-        val hasIcon = !icon.isNullOrBlank()
+        val hasIcon = iconResId != null || !icon.isNullOrBlank()
         val pad = resolved.padding ?: getEffectivePaddingInsets(
             referenceWidthPx = maxWidth ?: nativeWidget.bounds.width.toFloat(),
             referenceHeightPx = maxHeight ?: nativeWidget.bounds.height.toFloat()
@@ -354,6 +359,7 @@ class MacosStyledButtonNativeImpl(
         }
         cachedMeasureText = text
         cachedMeasureIcon = icon
+        cachedMeasureIconResId = iconResId
         cachedMeasureComputed = lastComputedStyle
         cachedMeasureSnapshot = styleSnapshot
         cachedMeasureWidthPx = resolved.widthPx
@@ -440,6 +446,12 @@ class MacosStyledButtonNativeImpl(
 
     override fun setIcon(icon: String?) {
         super.setIcon(icon)
+        cachedMeasureSize = null
+        syncMacosStyledButtonVisuals()
+    }
+
+    override fun setIconResource(resId: ResourceID?) {
+        super.setIconResource(resId)
         cachedMeasureSize = null
         syncMacosStyledButtonVisuals()
     }

@@ -16,6 +16,7 @@ import com.nexustools.genericui.macos.MacosAppKitAppearance
 import com.nexustools.genericui.macos.MacosAppKitDispatch
 import com.nexustools.genericui.macos.MacosViewHandle
 import com.nexustools.genericui.macos.MacosViewInteractionController
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -318,6 +319,51 @@ class MacosImageNativeImpl(
     override fun setSourceUrl(url: String?) {
         super.setSourceUrl(url)
         loadSourceUrlIntoBuffer(url)
+    }
+
+    override fun setSourceResource(resId: ResourceID?) {
+        super.setSourceResource(resId)
+        if (resId == null) {
+            imageView?.invalidateImageCache()
+            return
+        }
+        val gen = loadGeneration
+        val syncBuf = MacosAppKitAppearance.decodeResourceToImageBuffer(
+            resId = resId,
+            options = ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888)
+        )
+        if (syncBuf != null) {
+            if (gen == loadGeneration) {
+                loadedImageBuffer = syncBuf
+                loadingState = false
+                nativeWidget.attributes["imageBuffer"] = syncBuf
+                nativeWidget.attributes["isLoading"] = false
+                imageView?.invalidateImageCache()
+                onLoadListener?.invoke()
+            }
+            return
+        }
+        markLoading(true)
+        activeLoadJob = ImageLoader.launchLoad(
+            source = ImageSource.fromResource(resId),
+            options = ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888),
+            onLoaded = { buf ->
+                MacosAppKitDispatch.onMainOrDefer {
+                    if (gen == loadGeneration) {
+                        notifyAsyncLoadSucceeded(buf)
+                        imageView?.invalidateImageCache()
+                    }
+                }
+            },
+            onError = {
+                MacosAppKitDispatch.onMainOrDefer {
+                    if (gen == loadGeneration) {
+                        notifyAsyncLoadFailed()
+                        imageView?.invalidateImageCache()
+                    }
+                }
+            }
+        )
     }
 
     override fun setImageBuffer(buffer: ImageBuffer?) {

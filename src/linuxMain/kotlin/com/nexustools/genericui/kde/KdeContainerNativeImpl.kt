@@ -6,9 +6,9 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
 import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.desktop.widget.DesktopContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
@@ -74,9 +74,9 @@ open class KdeContainerNativeImpl(
             }
 
     private fun isOverlayWindowTitleBarRole(): Boolean =
-        (nativeWidget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)
+        (nativeWidget.attributes["data-window-chrome-role"] as? String)
             ?.trim()
-            ?.lowercase() == DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR
+            ?.lowercase() == WindowChromeRole.TITLE_BAR.attributeValue
 
     private fun findAncestorWindowImpl(): DesktopWindowNativeImpl<*>? {
         var cur: DesktopNativeWidget? = nativeWidget.parentWidget

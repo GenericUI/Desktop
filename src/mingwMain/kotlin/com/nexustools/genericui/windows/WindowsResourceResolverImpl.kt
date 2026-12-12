@@ -29,7 +29,7 @@ import platform.windows.SizeofResource
  * executable (`GetModuleHandleW(null)`), falling back to legacy numeric [ResourceID.win32ResourceId]
  * and [DefaultResourceResolverNativeImpl].
  */
-class WindowsResourceResolverImpl : DefaultResourceResolverNativeImpl() {
+open class WindowsResourceResolverImpl : DefaultResourceResolverNativeImpl() {
 
     override fun resolveBytes(resId: ResourceID): ByteArray? {
         loadEmbeddedResourceBytes(resId)?.let { return it }
@@ -53,9 +53,7 @@ class WindowsResourceResolverImpl : DefaultResourceResolverNativeImpl() {
         if (rawBytes != null) {
             return KNodeStream.readableFromBytes(rawBytes)
         }
-        val rawText = Resources.activeTable.getRawText(resId)
-            ?: Resources.activeTable.getStringOrNull(resId)
-            ?: Resources.activeTable.getDrawable(resId)?.svgSource
+        val rawText = Resources.activeTable.getStringOrNull(resId)
         if (rawText != null) {
             return KNodeStream.readableFromBuffer(KNodeBuffer.from(rawText))
         }

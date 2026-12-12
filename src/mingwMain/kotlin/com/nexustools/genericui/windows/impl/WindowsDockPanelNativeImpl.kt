@@ -49,7 +49,7 @@ class WindowsDockPanelNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = if (dark) RgbaColor(36, 39, 46) else RgbaColor(250, 251, 253),
+                    backgroundColor = resolveDockPanelSurfaceBg(dark),
                     borderColor = if (dark) RgbaColor(64, 68, 76) else RgbaColor(220, 224, 230),
                     borderWidthPx = 1f,
                     borderRadiusPx = 4f
@@ -57,8 +57,12 @@ class WindowsDockPanelNativeImpl(
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveDockPanelSurfaceBg(dark) }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveDockPanelSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(36, 39, 46) else RgbaColor(250, 251, 253)
 
     override fun setTitle(title: String) {
         super.setTitle(title)

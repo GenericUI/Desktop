@@ -4,8 +4,13 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.desktop.shell.DesktopContextMenuNativeImpl
 import com.nexustools.genericui.desktop.system.DesktopSystemTrayNativeImpl
+import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
+import com.nexustools.genericui.net.GenericUiHttpClient
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.coroutines.Job
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
@@ -60,14 +65,35 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     private var ownedHIcon: HICON? = null
     private var installedIconAdded: Boolean = false
     private var retryAttempts: Int = 0
+    private var iconLoadJob: Job? = null
 
     init {
         activeTrayInstance = this
     }
 
     override fun setIcon(iconPathOrUrl: String?) {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         super.setIcon(iconPathOrUrl)
         syncNativeTrayIcon()
+        val trimmed = iconPathOrUrl?.trim()
+        if (!trimmed.isNullOrEmpty() &&
+            (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) &&
+            GenericUiHttpClient.peekFreshBytes(trimmed) == null
+        ) {
+            iconLoadJob = ImageLoader.launchLoad(
+                source = ImageSource.fromUrl(trimmed),
+                options = ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true),
+                onLoaded = {
+                    if (!isDisposed && iconPath?.trim() == trimmed) {
+                        GenericUiThreading.runOnUi {
+                            if (!isDisposed) syncNativeTrayIcon()
+                        }
+                    }
+                },
+                onError = {}
+            )
+        }
     }
 
     override fun setTooltip(tooltip: String?) {
@@ -86,6 +112,8 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     }
 
     override fun dispose() {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         removeNativeTrayIcon()
         if (activeTrayInstance === this) {
             activeTrayInstance = null

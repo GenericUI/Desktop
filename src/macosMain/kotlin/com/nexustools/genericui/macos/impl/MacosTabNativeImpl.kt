@@ -6,6 +6,7 @@ import com.nexustools.genericui.component.tabs.TabIconPlacement
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopTabNativeImpl
 import com.nexustools.genericui.macos.MacosViewHandle
+import com.nexustools.genericui.resources.ResourceID
 
 /**
  * macOS AppKit retained tab header item implementation of [DesktopTabNativeImpl].
@@ -25,6 +26,11 @@ class MacosTabNativeImpl(
 
     override fun setIconNative(icon: String?) {
         super.setIconNative(icon)
+        onTabUpdatedHook?.invoke()
+    }
+
+    override fun setIconResourceNative(resId: ResourceID?) {
+        super.setIconResourceNative(resId)
         onTabUpdatedHook?.invoke()
     }
 

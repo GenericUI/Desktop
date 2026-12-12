@@ -1,6 +1,7 @@
 package com.nexustools.genericui.desktop.dialog
 
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.nativeimpl.dialog.StandardDialogsNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
@@ -26,7 +27,11 @@ open class DesktopStandardDialogsNativeImpl(
         okButtonText: String,
         onDismissed: () -> Unit
     ) {
-        throw UnsupportedOperationException("$backendToolkit alert dialogs require a platform OS dialog implementation.")
+        throw UnsupportedBackendCapabilityException(
+            capability = "standardDialogs",
+            backendName = backendToolkit,
+            message = "$backendToolkit alert dialogs require a platform OS dialog implementation."
+        )
     }
 
     override fun showConfirm(
@@ -38,7 +43,11 @@ open class DesktopStandardDialogsNativeImpl(
         type: BootstrapType,
         onResult: (Boolean) -> Unit
     ) {
-        throw UnsupportedOperationException("$backendToolkit confirm dialogs require a platform OS dialog implementation.")
+        throw UnsupportedBackendCapabilityException(
+            capability = "standardDialogs",
+            backendName = backendToolkit,
+            message = "$backendToolkit confirm dialogs require a platform OS dialog implementation."
+        )
     }
 
     override fun showPrompt(
@@ -51,7 +60,11 @@ open class DesktopStandardDialogsNativeImpl(
         cancelText: String,
         onResult: (String?) -> Unit
     ) {
-        throw UnsupportedOperationException("$backendToolkit prompt dialogs require a platform OS dialog implementation.")
+        throw UnsupportedBackendCapabilityException(
+            capability = "standardDialogs",
+            backendName = backendToolkit,
+            message = "$backendToolkit prompt dialogs require a platform OS dialog implementation."
+        )
     }
 
     override fun showChoice(
@@ -62,7 +75,11 @@ open class DesktopStandardDialogsNativeImpl(
         selectedIndex: Int,
         onResult: (Int?) -> Unit
     ) {
-        throw UnsupportedOperationException("$backendToolkit choice dialogs require a platform OS dialog implementation.")
+        throw UnsupportedBackendCapabilityException(
+            capability = "standardDialogs",
+            backendName = backendToolkit,
+            message = "$backendToolkit choice dialogs require a platform OS dialog implementation."
+        )
     }
 
     override fun showColorChooser(
@@ -71,7 +88,11 @@ open class DesktopStandardDialogsNativeImpl(
         initialColor: RgbaColor,
         onResult: (RgbaColor?) -> Unit
     ) {
-        throw UnsupportedOperationException("$backendToolkit color chooser dialogs require a platform OS dialog implementation.")
+        throw UnsupportedBackendCapabilityException(
+            capability = "standardDialogs",
+            backendName = backendToolkit,
+            message = "$backendToolkit color chooser dialogs require a platform OS dialog implementation."
+        )
     }
 
     override fun dispose() {

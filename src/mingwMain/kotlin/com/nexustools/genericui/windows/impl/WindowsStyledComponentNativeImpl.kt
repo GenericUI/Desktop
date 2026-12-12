@@ -73,7 +73,6 @@ class WindowsStyledComponentNativeImpl(
 
     override fun onNativeStyleSynced() {
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = true)
-        nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 
     override fun dispose() {

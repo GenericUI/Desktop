@@ -573,10 +573,10 @@ class WindowsScrollViewNativeImpl(
         val hideBottom = viewH + 72
         val showTop = -24
         val showBottom = viewH + 24
-        val parkTop = -(viewH + 256)
-        val parkBottom = viewH * 2 + 256
-        val unparkTop = -256
-        val unparkBottom = viewH + 256
+        val parkTop = -(viewH / 2 + 128)
+        val parkBottom = viewH + 384
+        val unparkTop = -160
+        val unparkBottom = viewH + 160
         var toShow: ArrayList<Win32HwndHandle>? = null
         var toHide: ArrayList<Win32HwndHandle>? = null
         var toPark: ArrayList<Win32HwndHandle>? = null

@@ -38,14 +38,13 @@ class WindowsMdiContainerNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            val fallbackBg = if (dark) RgbaColor(24, 26, 30) else RgbaColor(232, 235, 240)
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
                 hdc = hdc,
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = resolved.backgroundColor ?: fallbackBg,
+                    backgroundColor = resolveMdiSurfaceBg(dark, resolved.backgroundColor),
                     borderColor = resolved.borderColor,
                     borderWidthPx = resolved.borderWidthPx,
                     backgroundGradient = resolved.backgroundGradient
@@ -53,8 +52,20 @@ class WindowsMdiContainerNativeImpl(
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark ->
+            val resolved = Win32StyledWidgetHelper.resolveEffectiveVisualSpec(
+                nativeWidget,
+                this,
+                "GenericUISemanticSurfaceW",
+                dark
+            )
+            resolveMdiSurfaceBg(dark, resolved.backgroundColor)
+        }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveMdiSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
+        explicit ?: if (dark) RgbaColor(24, 26, 30) else RgbaColor(232, 235, 240)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size =
         Size((maxWidth?.toInt() ?: 480).coerceAtLeast(240), (maxHeight?.toInt() ?: 320).coerceAtLeast(180))

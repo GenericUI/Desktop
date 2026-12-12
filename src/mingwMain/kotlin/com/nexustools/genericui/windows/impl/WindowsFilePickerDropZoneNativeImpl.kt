@@ -41,7 +41,6 @@ class WindowsFilePickerDropZoneNativeImpl(
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
             val surface = Win32StyledWidgetHelper.resolveStyledSpecFromOwner(this)
-            val fallbackBg = if (dark) RgbaColor(36, 40, 48) else RgbaColor(248, 250, 252)
             val fallbackBorder = if (dark) RgbaColor(90, 102, 120) else RgbaColor(173, 181, 189)
             val fallbackFg = if (dark) RgbaColor(200, 206, 216) else RgbaColor(73, 80, 87)
             val prompt = if (childImpls.isEmpty()) {
@@ -57,7 +56,7 @@ class WindowsFilePickerDropZoneNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = surface.backgroundColor ?: fallbackBg,
+                    backgroundColor = resolveDropZoneSurfaceBg(dark, surface.backgroundColor),
                     textColor = surface.textColor ?: fallbackFg,
                     borderColor = surface.borderColor ?: fallbackBorder,
                     borderWidthPx = surface.borderWidthPx ?: 2f,
@@ -70,8 +69,15 @@ class WindowsFilePickerDropZoneNativeImpl(
                 textColorOverride = surface.textColor ?: fallbackFg
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark ->
+            val surface = Win32StyledWidgetHelper.resolveStyledSpecFromOwner(this)
+            resolveDropZoneSurfaceBg(dark, surface.backgroundColor)
+        }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveDropZoneSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
+        explicit ?: if (dark) RgbaColor(36, 40, 48) else RgbaColor(248, 250, 252)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size =
         Size((maxWidth?.toInt() ?: 320).coerceAtLeast(180), 96)

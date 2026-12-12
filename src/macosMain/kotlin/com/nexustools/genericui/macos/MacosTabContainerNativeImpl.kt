@@ -185,13 +185,16 @@ internal class MacosTabHeaderCellView(
             defaultFont = font,
             alignment = NSTextAlignmentCenter
         )
+        val iconRes = tabImpl?.iconResVal
         val iconSpec = tabImpl?.iconVal
         val iconPx = (tabImpl?.iconSizePxVal ?: 16).coerceIn(12, 20)
         val effectiveTint = if (tabImpl?.tintImageToThemeVal != false) fg else null
-        val iconImg = if (!iconSpec.isNullOrBlank()) {
-            MacosAppKitAppearance.resolveNsImage(iconSpec, iconPx, tintColor = effectiveTint)
+        val iconImg = when {
+            iconRes != null -> MacosAppKitAppearance.resolveNsImage(iconRes, iconPx, tintColor = effectiveTint)
+            !iconSpec.isNullOrBlank() -> MacosAppKitAppearance.resolveNsImage(iconSpec, iconPx, tintColor = effectiveTint)
                 ?: resolveAsyncTabIconNsImage(iconSpec, iconPx, effectiveTint)
-        } else null
+            else -> null
+        }
         val rightPad = if (closeButton != null) 24.0 else 8.0
         val usableW = (w - rightPad - 8.0).coerceAtLeast(16.0)
         val ts = attr.size().useContents { width to height }

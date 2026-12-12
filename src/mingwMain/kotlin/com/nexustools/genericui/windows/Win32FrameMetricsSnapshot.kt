@@ -5,7 +5,7 @@ package com.nexustools.genericui.windows
  */
 data class Win32FrameMetricsSnapshot(
     val totalPaints: Int,
-    val videoStageOnlyPaints: Int,
+    val surfaceStageOnlyPaints: Int,
     val fullWindowPaints: Int,
     val lastPaintUs: Long,
     val p50PaintUs: Long,

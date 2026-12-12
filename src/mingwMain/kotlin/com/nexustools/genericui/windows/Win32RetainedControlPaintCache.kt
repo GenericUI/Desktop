@@ -4,6 +4,7 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.widget.DesktopTextNativeImpl
+import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.windows.impl.WindowsButtonNativeImpl
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
@@ -23,7 +24,10 @@ import platform.windows.HDC
 import platform.windows.HWND
 import platform.windows.PAINTSTRUCT
 import platform.windows.RECT
+import platform.windows.RestoreDC
 import platform.windows.SRCCOPY
+import platform.windows.SaveDC
+import platform.windows.SelectClipRgn
 import platform.windows.SelectObject
 import platform.windows.SendMessageW
 
@@ -38,7 +42,7 @@ import platform.windows.SendMessageW
  */
 object Win32RetainedControlPaintCache {
 
-    private const val MAX_CACHED_CONTROLS: Int = 256
+    private const val MAX_CACHED_CONTROLS: Int = 1024
     private const val MAX_CACHED_WIDTH_PX: Int = 4096
     private const val MAX_CACHED_HEIGHT_PX: Int = 512
     private const val BM_GETSTATE_MSG: UInt = 0x00F2u
@@ -58,7 +62,8 @@ object Win32RetainedControlPaintCache {
         var fgRef: UInt,
         var text: String,
         var icon: String,
-        var stateBits: Int
+        var stateBits: Int,
+        var dirty: Boolean = false
     ) {
         fun baseFieldsMatch(
             width: Int,
@@ -116,10 +121,20 @@ object Win32RetainedControlPaintCache {
     }
 
     /**
-     * Deletes and removes any cached offscreen `HBITMAP` associated with [hwnd].
+     * Marks any cached offscreen `HBITMAP` associated with [hwnd] dirty so same-size repaints reuse
+     * the existing bitmap, and notifies [Win32ScrollViewCompositor] of the leaf invalidation.
      */
     fun invalidate(hwnd: HWND?) {
-        Win32ScrollViewCompositor.invalidateBackbufferContent()
+        Win32ScrollViewCompositor.invalidateLeafHwnd(hwnd)
+        val key = hwnd?.toLong() ?: return
+        cacheByHwnd[key]?.dirty = true
+    }
+
+    /**
+     * Deletes and removes any cached offscreen `HBITMAP` associated with [hwnd].
+     */
+    fun remove(hwnd: HWND?) {
+        Win32ScrollViewCompositor.invalidateLeafHwnd(hwnd)
         val key = hwnd?.toLong() ?: return
         val removed = cacheByHwnd.remove(key) ?: return
         DeleteObject(removed.bitmap)
@@ -160,6 +175,9 @@ object Win32RetainedControlPaintCache {
         renderViaPrintClient: (HDC) -> Unit
     ): Boolean {
         if (isTransparentStage) return false
+        if (entry.isTransparentCtlColor && Win32StyledWidgetHelper.hasNonSolidSurfaceBackdrop(hwnd, isDark)) {
+            return false
+        }
         val owner = entry.ownerImpl ?: return false
         val className = entry.actualWin32ClassName
         val isStatic = className == "Static" && owner is DesktopTextNativeImpl<*>
@@ -243,9 +261,17 @@ object Win32RetainedControlPaintCache {
         clipRight: Int,
         clipBottom: Int,
         isDark: Boolean,
-        isTransparentStage: Boolean
+        isTransparentStage: Boolean,
+        knownSolidBackdrop: Boolean = false,
+        knownSolidBgColor: RgbaColor? = null
     ): Boolean {
         if (isTransparentStage) return false
+        if (!knownSolidBackdrop &&
+            entry.isTransparentCtlColor &&
+            Win32StyledWidgetHelper.hasNonSolidSurfaceBackdrop(hwnd, isDark)
+        ) {
+            return false
+        }
         val owner = entry.ownerImpl ?: return false
         val className = entry.actualWin32ClassName
         val isStatic = className == "Static" && owner is DesktopTextNativeImpl<*>
@@ -295,8 +321,10 @@ object Win32RetainedControlPaintCache {
                 isDefaultButton = isDefaultButton,
                 fullRc = fullRc,
                 fallbackOnBitmapFailure = false,
+                knownSolidBackdrop = knownSolidBackdrop,
+                knownSolidBgColor = knownSolidBgColor,
                 renderViaPrintClient = { dc ->
-                    SendMessageW(hwnd, 0x0318u /* WM_PRINTCLIENT */, dc.toLong().toULong(), 0x00000006L)
+                    SendMessageW(hwnd, 0x0318u /* WM_PRINTCLIENT */, dc.toLong().toULong(), 0x00000004L /* PRF_CLIENT */)
                 }
             )
         }
@@ -321,6 +349,8 @@ object Win32RetainedControlPaintCache {
         isDefaultButton: Boolean,
         fullRc: RECT,
         fallbackOnBitmapFailure: Boolean,
+        knownSolidBackdrop: Boolean = false,
+        knownSolidBgColor: RgbaColor? = null,
         renderViaPrintClient: (HDC) -> Unit
     ): Boolean {
         val srcL = (clipLeft - dstX).coerceIn(0, w)
@@ -341,7 +371,7 @@ object Win32RetainedControlPaintCache {
         }
 
         val fontKey = entry.fontHandle?.toLong() ?: 0L
-        val selfAttrVer = entry.selfAttrMutationVersion
+        val selfAttrVer = entry.selfVisualAttrVersion
         val dwStyle = entry.dwStyle
         val text: String
         val icon: String
@@ -393,10 +423,12 @@ object Win32RetainedControlPaintCache {
             stateBits = stateBits
         )
 
+        var resolvedPlan: Win32AncestorBackdropPlan? = null
         val resolvedBgRef: UInt
         val isHit: Boolean
         if (baseMatches &&
             existing != null &&
+            !existing.dirty &&
             ((isTransparentOrButton && existing.ancestorBgToken == curBgToken) ||
                 (!isTransparentOrButton && existing.bgRef == entry.bgColorRef))
         ) {
@@ -404,12 +436,16 @@ object Win32RetainedControlPaintCache {
             isHit = true
         } else {
             resolvedBgRef = if (isTransparentOrButton) {
-                val inheritedBg = Win32StyledWidgetHelper.resolveAncestorBackgroundColor(hwnd, isDark)
+                val inheritedBg = knownSolidBgColor ?: run {
+                    val plan = Win32StyledWidgetHelper.resolveAncestorBackdropPlan(hwnd, isDark)
+                    resolvedPlan = plan
+                    plan.solidColor
+                }
                 Win32DwmUxThemeBridge.colorRefRgb(inheritedBg.r, inheritedBg.g, inheritedBg.b)
             } else {
                 entry.bgColorRef
             }
-            if (baseMatches && existing != null && existing.bgRef == resolvedBgRef) {
+            if (baseMatches && existing != null && !existing.dirty && existing.bgRef == resolvedBgRef) {
                 existing.ancestorBgToken = curBgToken
                 isHit = true
             } else {
@@ -447,6 +483,11 @@ object Win32RetainedControlPaintCache {
             }
             bitmap = reusableBmp
             if (reusedExisting && existing != null) {
+                existing.isDark = isDark
+                existing.dwStyle = dwStyle
+                existing.fontKey = fontKey
+                existing.selfAttrVer = selfAttrVer
+                existing.dirty = false
                 existing.ancestorBgToken = curBgToken
                 existing.bgRef = resolvedBgRef
                 existing.fgRef = fgRef
@@ -475,14 +516,40 @@ object Win32RetainedControlPaintCache {
         val oldBmp = SelectObject(memDc, bitmap)
         try {
             if (!isHit) {
-                fullRc.left = 0
-                fullRc.top = 0
-                fullRc.right = w
-                fullRc.bottom = h
-                Win32ControlMessageRouter.obtainCachedSolidBrush(resolvedBgRef)?.let { brush ->
-                    FillRect(memDc, fullRc.ptr, brush)
+                val savedDc = SaveDC(memDc)
+                try {
+                    fullRc.left = 0
+                    fullRc.top = 0
+                    fullRc.right = w
+                    fullRc.bottom = h
+                    Win32ControlMessageRouter.obtainCachedSolidBrush(resolvedBgRef)?.let { brush ->
+                        FillRect(memDc, fullRc.ptr, brush)
+                    }
+                    val solidBackdropReady = knownSolidBackdrop ||
+                        !isTransparentOrButton ||
+                        !(resolvedPlan?.hasNonSolidSurfaceBackdrop
+                            ?: Win32StyledWidgetHelper.hasNonSolidSurfaceBackdrop(hwnd, isDark))
+                    if (solidBackdropReady) {
+                        val prevActive = Win32ControlMessageRouter.cachedControlPrintClientActive
+                        val prevBgRef = Win32ControlMessageRouter.cachedControlPrintClientBgRef
+                        Win32ControlMessageRouter.cachedControlPrintClientActive = true
+                        Win32ControlMessageRouter.cachedControlPrintClientBgRef = resolvedBgRef
+                        try {
+                            renderViaPrintClient(memDc)
+                        } finally {
+                            Win32ControlMessageRouter.cachedControlPrintClientActive = prevActive
+                            Win32ControlMessageRouter.cachedControlPrintClientBgRef = prevBgRef
+                        }
+                    } else {
+                        renderViaPrintClient(memDc)
+                    }
+                } finally {
+                    if (savedDc != 0) {
+                        RestoreDC(memDc, savedDc)
+                    } else {
+                        SelectClipRgn(memDc, null)
+                    }
                 }
-                renderViaPrintClient(memDc)
             }
             BitBlt(targetDc, dstX + srcL, dstY + srcT, dw, dh, memDc, srcL, srcT, SRCCOPY)
         } finally {

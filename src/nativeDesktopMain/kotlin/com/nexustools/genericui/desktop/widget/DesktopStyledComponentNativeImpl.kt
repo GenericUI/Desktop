@@ -4,9 +4,6 @@ import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.style.DesktopStyledWidgetDelegate
 import com.nexustools.genericui.nativeimpl.surface.StyledComponentNativeImpl
-import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
-import com.nexustools.genericui.style.css.ComponentStyle
-import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.StyledVisualSpec
@@ -75,10 +72,10 @@ open class DesktopStyledComponentNativeImpl<out W : DesktopNativeWidget>(
         delegateInitialized = true
     }
 
-    override fun syncStyleToNativeWidget() {
-        super<DesktopBaseNativeImpl>.syncStyleToNativeWidget()
+    override fun onSyncStyledDelegateAfterBaseStyleUpdate() {
         if (delegateInitialized) {
-            styledDelegate.syncToWidget()
+            styledDelegate.invalidate()
+            styledDelegate.syncToWidget(notifyHost = false)
         }
     }
 
@@ -93,24 +90,6 @@ open class DesktopStyledComponentNativeImpl<out W : DesktopNativeWidget>(
     override fun acceptsBootstrapSemanticColors(): Boolean =
         isHostedInCustomStyleEngine() ||
             AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, componentClassPrefix)
-
-    override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
-        styledDelegate.invalidate()
-        super<DesktopBaseNativeImpl>.applyComponentBootstrap(bootstrap)
-        styledDelegate.syncToWidget()
-    }
-
-    override fun applyComponentStyle(style: ComponentStyle) {
-        styledDelegate.invalidate()
-        super<DesktopBaseNativeImpl>.applyComponentStyle(style)
-        styledDelegate.syncToWidget()
-    }
-
-    override fun applyComputedStyle(style: ComputedStyle) {
-        styledDelegate.invalidate()
-        super<DesktopBaseNativeImpl>.applyComputedStyle(style)
-        styledDelegate.syncToWidget()
-    }
 
     override fun setStyledVisuals(visuals: StyledVisualSpec) {
         styledDelegate.setBaseVisuals(visuals)

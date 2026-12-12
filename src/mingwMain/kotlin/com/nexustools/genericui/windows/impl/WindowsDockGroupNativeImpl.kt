@@ -45,7 +45,7 @@ class WindowsDockGroupNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = if (dark) RgbaColor(34, 36, 42) else RgbaColor(248, 249, 251),
+                    backgroundColor = resolveDockGroupSurfaceBg(dark),
                     borderColor = if (dark) RgbaColor(58, 62, 70) else RgbaColor(218, 222, 228),
                     borderWidthPx = 1f,
                     borderRadiusPx = 4f
@@ -53,8 +53,12 @@ class WindowsDockGroupNativeImpl(
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveDockGroupSurfaceBg(dark) }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveDockGroupSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(34, 36, 42) else RgbaColor(248, 249, 251)
 
     override fun setGroupMode(mode: DockGroupMode) {
         super.setGroupMode(mode)

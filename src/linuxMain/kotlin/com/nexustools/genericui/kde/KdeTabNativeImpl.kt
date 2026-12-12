@@ -7,6 +7,7 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopTabNativeImpl
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.linux.LinuxTabIconHelper
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.coroutines.Job
 
@@ -31,6 +32,33 @@ open class KdeTabNativeImpl(
     }
 
     internal fun ensureIconLoadStarted(onReadyOnUi: () -> Unit) {
+        val resId = iconResVal
+        if (resId != null) {
+            val sz = iconSizePxVal.coerceIn(12, 32)
+            val key = "res:${resId.id}@$sz"
+            if (lastLoadedKey == key && decodedIconBuffer != null) {
+                return
+            }
+            activeIconLoadJob?.cancel()
+            activeIconLoadJob = null
+            val gen = ++iconLoadGeneration
+            decodedIconBuffer = null
+            lastLoadedKey = key
+            activeIconLoadJob = LinuxTabIconHelper.launchLoadTabIconResource(
+                resId = resId,
+                targetSizePx = sz,
+                onLoaded = { buf ->
+                    if (gen != iconLoadGeneration) return@launchLoadTabIconResource
+                    decodedIconBuffer = buf
+                    GenericUiThreading.runOnUi {
+                        if (gen == iconLoadGeneration) {
+                            onReadyOnUi()
+                        }
+                    }
+                }
+            )
+            return
+        }
         val raw = iconVal?.trim().orEmpty()
         if (raw.isEmpty() || !LinuxTabIconHelper.looksLikeImageOrVectorSpec(raw)) {
             activeIconLoadJob?.cancel()
@@ -71,6 +99,14 @@ open class KdeTabNativeImpl(
 
     override fun setIconNative(icon: String?) {
         super.setIconNative(icon)
+        decodedIconBuffer = null
+        lastLoadedKey = null
+        ensureIconLoadStarted { ownerContainer?.applySingleTabIcon(this) }
+        notifyOwnerChanged()
+    }
+
+    override fun setIconResourceNative(resId: ResourceID?) {
+        super.setIconResourceNative(resId)
         decodedIconBuffer = null
         lastLoadedKey = null
         ensureIconLoadStarted { ownerContainer?.applySingleTabIcon(this) }

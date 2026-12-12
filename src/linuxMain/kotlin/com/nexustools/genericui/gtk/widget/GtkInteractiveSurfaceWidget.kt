@@ -77,8 +77,14 @@ object GtkInteractiveSurfaceWidget {
                 Gtk4DynamicBindings.cairoRectangle(cr, 0.0, 0.0, wD, hD)
                 Gtk4DynamicBindings.cairoClip(cr)
                 Gtk4DynamicBindings.cairoNewPath(cr)
-                if (spec.shouldPaintBlackBackdrop()) {
-                    Gtk4DynamicBindings.cairoSetSourceRgba(cr, 0.0, 0.0, 0.0, 1.0)
+                spec.resolveBackdropColor()?.let { bgColor ->
+                    Gtk4DynamicBindings.cairoSetSourceRgba(
+                        cr,
+                        bgColor.r / 255.0,
+                        bgColor.g / 255.0,
+                        bgColor.b / 255.0,
+                        bgColor.a / 255.0
+                    )
                     Gtk4DynamicBindings.cairoRectangle(cr, 0.0, 0.0, wD, hD)
                     Gtk4DynamicBindings.cairoFill(cr)
                 }

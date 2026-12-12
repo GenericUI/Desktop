@@ -186,24 +186,20 @@ class SwingTreeViewImpl private constructor(
     }
 
     override fun setSelectedNodeId(nodeId: String?) {
-        val modelNode: TreeNode<*>? = synchronized(treeLock) {
+        synchronized(treeLock) {
             selectedId = nodeId
             if (nodeId == null) {
                 tree.clearSelection()
-                return@synchronized null
+                return@synchronized
             }
-            val target = nodeMap[nodeId] ?: return@synchronized null
+            val target = nodeMap[nodeId] ?: return@synchronized
             val pathNodes = target.path
             if (pathNodes.size <= 1 || pathNodes[0] !== hiddenRoot) {
-                return@synchronized null
+                return@synchronized
             }
             val path = TreePath(pathNodes)
             tree.selectionPath = path
             tree.scrollPathToVisible(path)
-            target.userObject as? TreeNode<*>
-        }
-        if (modelNode != null) {
-            onSelectListener?.invoke(modelNode)
         }
     }
 

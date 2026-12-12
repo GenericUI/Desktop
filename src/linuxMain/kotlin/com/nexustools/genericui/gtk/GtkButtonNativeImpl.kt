@@ -5,12 +5,16 @@ package com.nexustools.genericui.gtk
 import com.nexustools.genericui.desktop.widget.DesktopButtonNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.gtk.widget.GtkCustomLayoutManager
 import com.nexustools.genericui.gtk.widget.GtkRetainedContainerSupport
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
+import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
+import com.nexustools.genericui.linux.LinuxTabIconHelper
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
@@ -20,11 +24,13 @@ import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.theme.ThemeConfig
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
+import kotlinx.coroutines.Job
 
 /**
  * Retained GTK4 button implementation always wrapping a genuine `GtkButton`.
@@ -39,6 +45,11 @@ open class GtkButtonNativeImpl(
 ) : DesktopButtonNativeImpl<GtkWidgetHandle>(nativeWidget, classPrefix) {
 
     private var clickRef: StableRef<GtkButtonNativeImpl>? = null
+    private var tintImageToThemeVal: Boolean = true
+    private var decodedIconBuffer: ImageBuffer? = null
+    private var activeIconLoadJob: Job? = null
+    private var iconLoadGeneration: Int = 0
+    private var lastIconKey: String? = null
 
     init {
         nativeWidget.ownerImpl = this
@@ -113,14 +124,121 @@ open class GtkButtonNativeImpl(
         return out
     }
 
+    private fun resolveIconSizePx(): Int = when (styleSnapshot.size) {
+        BootstrapSize.SMALL -> 14
+        BootstrapSize.LARGE -> 18
+        else -> 16
+    }
+
+    private fun hasVisualIconSpec(): Boolean {
+        if (getIconResource() != null) return true
+        val icon = getIcon()?.trim().orEmpty()
+        return icon.isNotEmpty() && LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon)
+    }
+
+    private fun buildDisplayLabel(): String {
+        val text = getText()
+        if (getIconResource() != null) return text
+        val icon = getIcon()?.trim()?.takeIf { it.isNotEmpty() }
+        return if (icon != null && !LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon)) {
+            if (text.isNotEmpty()) "$icon $text" else icon
+        } else {
+            text
+        }
+    }
+
+    private fun ensureButtonIconLoaded() {
+        val resId = getIconResource()
+        val icon = getIcon()?.trim().orEmpty()
+        if (resId == null && (icon.isEmpty() || !LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon))) {
+            activeIconLoadJob?.cancel()
+            activeIconLoadJob = null
+            decodedIconBuffer = null
+            lastIconKey = null
+            return
+        }
+        val sz = resolveIconSizePx()
+        val key = if (resId != null) "res:${resId.id}@$sz" else "str:$icon@$sz"
+        if (lastIconKey == key && decodedIconBuffer != null) {
+            return
+        }
+        activeIconLoadJob?.cancel()
+        activeIconLoadJob = null
+        val gen = ++iconLoadGeneration
+        decodedIconBuffer = null
+        lastIconKey = key
+        val onLoaded: (ImageBuffer) -> Unit = { buf ->
+            if (gen == iconLoadGeneration) {
+                decodedIconBuffer = buf
+                GenericUiThreading.runOnUi {
+                    if (gen == iconLoadGeneration && !isDisposed) {
+                        syncLabelAndCssClassesToLiveWidget()
+                    }
+                }
+            }
+        }
+        activeIconLoadJob = if (resId != null) {
+            LinuxTabIconHelper.launchLoadTabIconResource(resId, sz, onLoaded = onLoaded)
+        } else {
+            LinuxTabIconHelper.launchLoadTabIcon(icon, sz, onLoaded = onLoaded)
+        }
+    }
+
+    private fun applyButtonContent(ptr: COpaquePointer) {
+        val text = getText()
+        val rawBuf = decodedIconBuffer
+        if (hasVisualIconSpec() && rawBuf != null) {
+            val sz = resolveIconSizePx()
+            val dark = GtkRetainedContainerSupport.resolveDarkTheme()
+            val bType = getType()?.takeIf { it != BootstrapType.NONE }
+                ?: getBackgroundType()?.takeIf { it != BootstrapType.NONE }
+            val customTint = if (bType != null && bType != BootstrapType.LINK && !isOutline()) {
+                BootstrapColorPalette.resolveForegroundOn(bType, dark)
+            } else if (bType != null) {
+                BootstrapColorPalette.resolveColor(bType, dark)
+            } else {
+                null
+            }
+            val prepared = LinuxTabIconHelper.prepareTabIconBuffer(
+                raw = rawBuf,
+                sizePx = sz,
+                tintToTheme = tintImageToThemeVal,
+                isDark = dark,
+                customTint = customTint
+            )
+            val premulBgra = LinuxTabIconHelper.toPremulBgraBytes(prepared)
+            val texture = Gtk4DynamicBindings.gdkMemoryTextureNewBgraPremul(prepared.width, prepared.height, premulBgra)
+            if (texture != null) {
+                val pic = Gtk4DynamicBindings.gtkPictureNewForPaintable(texture)
+                LinuxGlibGioBindings.objectUnref(texture)
+                if (pic != null) {
+                    Gtk4DynamicBindings.gtkPictureSetCanShrink(pic, true)
+                    Gtk4DynamicBindings.gtkPictureSetContentFit(pic, Gtk4DynamicBindings.GTK_CONTENT_FIT_CONTAIN)
+                    Gtk4DynamicBindings.gtkWidgetSetSizeRequest(pic, sz, sz)
+                    if (text.isNotEmpty()) {
+                        val hbox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, 6)
+                        val lbl = Gtk4DynamicBindings.gtkLabelNew(text)
+                        if (hbox != null && lbl != null) {
+                            Gtk4DynamicBindings.gtkBoxAppend(hbox, pic)
+                            Gtk4DynamicBindings.gtkBoxAppend(hbox, lbl)
+                            Gtk4DynamicBindings.gtkButtonSetChild(ptr, hbox)
+                            return
+                        }
+                    }
+                    Gtk4DynamicBindings.gtkButtonSetChild(ptr, pic)
+                    return
+                }
+            }
+        }
+        Gtk4DynamicBindings.gtkButtonSetLabel(ptr, buildDisplayLabel())
+    }
+
     private fun syncLabelAndCssClassesToLiveWidget(
         targetPtr: COpaquePointer? = nativeWidget.realGtkWidgetPtr
     ) {
+        ensureButtonIconLoaded()
         val ptr = targetPtr ?: return
-        val icon = getIcon()?.takeIf { it.isNotBlank() }
-        val text = getText()
-        val labelText = if (icon != null && text.isNotEmpty()) "$icon $text" else (icon ?: text)
-        Gtk4DynamicBindings.gtkButtonSetLabel(ptr, labelText)
+        applyButtonContent(ptr)
 
         ensureThemeButtonCssProvider()
         for (cls in MANAGED_SEMANTIC_CLASSES) {
@@ -144,10 +262,10 @@ open class GtkButtonNativeImpl(
             return Size(w.coerceAtLeast(36), h.coerceAtLeast(32))
         }
         val base = super.measureIntrinsicSize(maxWidth, maxHeight)
-        val icon = getIcon()?.takeIf { it.isNotBlank() }
-        val label = getText()
-        val display = if (icon != null && label.isNotEmpty()) "$icon $label" else (icon ?: label)
-        val estW = (display.length * 8 + 24).coerceAtLeast(base.width).coerceAtLeast(36)
+        val display = buildDisplayLabel()
+        val hasIcon = hasVisualIconSpec()
+        val iconExtra = if (hasIcon) resolveIconSizePx() + (if (display.isNotEmpty()) 6 else 0) else 0
+        val estW = (display.length * 8 + iconExtra + 24).coerceAtLeast(base.width).coerceAtLeast(36)
         val estH = when (styleSnapshot.size) {
             BootstrapSize.SMALL -> 28
             BootstrapSize.LARGE -> 42
@@ -163,6 +281,16 @@ open class GtkButtonNativeImpl(
 
     override fun setIcon(icon: String?) {
         super.setIcon(icon)
+        syncLabelAndCssClassesToLiveWidget()
+    }
+
+    override fun setIconResource(resId: ResourceID?) {
+        super.setIconResource(resId)
+        syncLabelAndCssClassesToLiveWidget()
+    }
+
+    override fun setTintImageToTheme(tintToTheme: Boolean) {
+        tintImageToThemeVal = tintToTheme
         syncLabelAndCssClassesToLiveWidget()
     }
 
@@ -202,6 +330,9 @@ open class GtkButtonNativeImpl(
     }
 
     override fun dispose() {
+        activeIconLoadJob?.cancel()
+        activeIconLoadJob = null
+        decodedIconBuffer = null
         clickRef?.dispose()
         clickRef = null
         super.dispose()

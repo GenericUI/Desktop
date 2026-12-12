@@ -5,6 +5,8 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 
 /**
  * Shared desktop native tab header item implementation ([TabNativeImpl]) for:
@@ -23,6 +25,8 @@ open class DesktopTabNativeImpl<out W : DesktopNativeWidget>(
     var titleVal: String = ""
         private set
     var iconVal: String? = null
+        private set
+    var iconResVal: ResourceID? = null
         private set
     var iconSizePxVal: Int = 20
         private set
@@ -67,10 +71,29 @@ open class DesktopTabNativeImpl<out W : DesktopNativeWidget>(
     }
 
     override fun setIconNative(icon: String?) {
+        iconResVal = null
         iconVal = icon
+        nativeWidget.attributes.remove("iconResourceId")
         if (icon != null) {
             nativeWidget.attributes["icon"] = icon
         } else {
+            nativeWidget.attributes.remove("icon")
+        }
+    }
+
+    override fun setIconResourceNative(resId: ResourceID?) {
+        iconResVal = resId
+        val resolved = resId?.let { ResourceResolver.getUrl(it).takeIf { url -> url.isNotBlank() } }
+        iconVal = resolved
+        if (resId != null) {
+            nativeWidget.attributes["iconResourceId"] = resId
+            if (resolved != null) {
+                nativeWidget.attributes["icon"] = resolved
+            } else {
+                nativeWidget.attributes.remove("icon")
+            }
+        } else {
+            nativeWidget.attributes.remove("iconResourceId")
             nativeWidget.attributes.remove("icon")
         }
     }

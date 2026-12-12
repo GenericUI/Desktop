@@ -41,7 +41,7 @@ private typealias NativeResLookupFn = CFunction<(CPointer<ByteVar>?, CPointer<In
  * via `dlsym` inside `lib<group>.dylib` or the host Mach-O binary, falling back to
  * [Resources.activeTable] when running in unlinked unit tests.
  */
-class MacosResourceResolverImpl(
+open class MacosResourceResolverImpl(
     private val bundle: NSBundle = NSBundle.mainBundle
 ) : ResourceResolverNativeImpl {
     private val lock = AppleReentrantLock()
@@ -75,15 +75,12 @@ class MacosResourceResolverImpl(
                 return AppleDataBridge.nsDataToByteArray(data)
             }
         }
-        return Resources.activeTable.getBytes(resId)
-            ?: Resources.activeTable.getRawText(resId)?.encodeToByteArray()
-            ?: Resources.activeTable.getDrawable(resId)?.svgSource?.encodeToByteArray()
+        return Resources.activeTable.getStringOrNull(resId)?.encodeToByteArray()
     }
 
     override fun resolveString(resId: ResourceID): String? {
         if (isDisposed) return null
         Resources.activeTable.getStringOrNull(resId)?.let { return it }
-        Resources.activeTable.getRawText(resId)?.let { return it }
         val key = resId.nativeResourceKey.trim()
         if (key.isNotEmpty()) {
             loadEmbeddedBytes(resId, key)?.let { return it.decodeToString() }

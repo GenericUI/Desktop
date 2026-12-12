@@ -75,6 +75,38 @@ class SwingStyledButtonImpl(
                         cornerRadii = cornerRadii
                     )
                 }
+                val drawnSpecialGlyph = icon == null && (text == "\uD83D\uDD12" || text == "\u2304")
+                if (drawnSpecialGlyph) {
+                    val fgColor = foreground ?: Color.WHITE
+                    val glyphG2 = tg.create() as Graphics2D
+                    try {
+                        glyphG2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+                        glyphG2.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE)
+                        if (componentOpacity < 0.999f) {
+                            glyphG2.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, componentOpacity)
+                        }
+                        glyphG2.color = fgColor
+                        val cx = width / 2f
+                        val cy = height / 2f
+                        if (text == "\uD83D\uDD12") {
+                            glyphG2.stroke = java.awt.BasicStroke(1.35f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+                            glyphG2.draw(java.awt.geom.Arc2D.Float(cx - 3f, cy - 6f, 6f, 6.5f, 0f, 180f, java.awt.geom.Arc2D.OPEN))
+                            glyphG2.drawLine((cx - 3f).toInt(), (cy - 3f).toInt(), (cx - 3f).toInt(), (cy - 1f).toInt())
+                            glyphG2.drawLine((cx + 3f).toInt(), (cy - 3f).toInt(), (cx + 3f).toInt(), (cy - 1f).toInt())
+                            glyphG2.fill(java.awt.geom.RoundRectangle2D.Float(cx - 4.5f, cy - 1f, 9f, 6.5f, 2f, 2f))
+                        } else {
+                            glyphG2.stroke = java.awt.BasicStroke(1.6f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+                            val path = java.awt.geom.Path2D.Float()
+                            path.moveTo(cx - 4f, cy - 1.5f)
+                            path.lineTo(cx, cy + 2.5f)
+                            path.lineTo(cx + 4f, cy - 1.5f)
+                            glyphG2.draw(path)
+                        }
+                    } finally {
+                        glyphG2.dispose()
+                    }
+                    return@withComponentTransform
+                }
                 if (componentOpacity < 0.999f) {
                     val fgG2 = tg.create() as? Graphics2D
                     if (fgG2 != null) {
@@ -122,6 +154,9 @@ class SwingStyledButtonImpl(
         nativeWidget.isBorderPainted = false
         nativeWidget.isFocusPainted = false
         nativeWidget.isOpaque = false
+        nativeWidget.margin = java.awt.Insets(0, 0, 0, 0)
+        nativeWidget.horizontalAlignment = javax.swing.SwingConstants.CENTER
+        nativeWidget.verticalAlignment = javax.swing.SwingConstants.CENTER
         nativeWidget.putClientProperty("antialiasing", true)
         nativeWidget.putClientProperty("styledButtonVisualsProvider", { getStyledVisuals() })
         nativeWidget.addMouseListener(object : MouseAdapter() {
@@ -161,6 +196,9 @@ class SwingStyledButtonImpl(
         nativeWidget.isBorderPainted = false
         nativeWidget.isFocusPainted = false
         nativeWidget.isOpaque = false
+        nativeWidget.margin = java.awt.Insets(0, 0, 0, 0)
+        nativeWidget.horizontalAlignment = javax.swing.SwingConstants.CENTER
+        nativeWidget.verticalAlignment = javax.swing.SwingConstants.CENTER
     }
 
     override fun setAttribute(name: String, value: String?) {
@@ -207,6 +245,9 @@ class SwingStyledButtonImpl(
         }
         current.padding?.let { pad ->
             nativeWidget.border = BorderFactory.createEmptyBorder(pad.top, pad.left, pad.bottom, pad.right)
+        }
+        if (current.padding == null) {
+            nativeWidget.margin = java.awt.Insets(0, 0, 0, 0)
         }
         if (current.widthPx != null && current.heightPx != null) {
             nativeWidget.preferredSize = Dimension(current.widthPx, current.heightPx)

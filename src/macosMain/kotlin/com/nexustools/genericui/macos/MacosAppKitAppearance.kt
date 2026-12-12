@@ -466,20 +466,8 @@ internal object MacosAppKitAppearance {
         }
 
         val buffer = if (isMemory) memBuf else decodeSourceToImageBuffer(trimmed, desiredPx, desiredPx)
-        var resolvedImg: NSImage? = null
-        if (buffer != null) {
-            val cgImage = createCgImageFromBuffer(buffer, tintColor = tintColor)
-            if (cgImage != null) {
-                try {
-                    val img = NSImage(cGImage = cgImage, size = CGSizeMake(desiredPx.toDouble(), desiredPx.toDouble()))
-                    if (templateIfMonochrome && tintColor == null && isLikelyMonochromeBuffer(buffer)) {
-                        img.setTemplate(true)
-                    }
-                    resolvedImg = img
-                } finally {
-                    CGImageRelease(cgImage)
-                }
-            }
+        var resolvedImg: NSImage? = buffer?.let {
+            bufferToNsImage(it, desiredPx, tintColor, templateIfMonochrome)
         }
         if (resolvedImg == null) {
             val sfName = trimmed.removePrefix("sf://").removePrefix("symbol://")
@@ -501,6 +489,69 @@ internal object MacosAppKitAppearance {
             }
         }
         return resolvedImg
+    }
+
+    fun resolveNsImage(
+        resId: ResourceID?,
+        desiredPx: Int = 20,
+        tintColor: RgbaColor? = null,
+        templateIfMonochrome: Boolean = false
+    ): NSImage? {
+        if (resId == null) return null
+        val tableId = Resources.activeTable.hashCode()
+        val cacheKey = NsImageCacheKey(
+            spec = "resId:${resId.id}:${resId.canonicalRelativePath}",
+            desiredPx = desiredPx,
+            tintColor = tintColor,
+            templateIfMonochrome = templateIfMonochrome,
+            tableId = tableId
+        )
+        cacheLock.withLock {
+            val cached = nsImageCache[cacheKey]
+            if (cached != null) {
+                nsImageCache.remove(cacheKey)
+                nsImageCache[cacheKey] = cached
+                return cached.image
+            }
+        }
+        val buffer = decodeResourceToImageBuffer(
+            resId = resId,
+            options = ImageDecodeOptions(
+                targetWidth = desiredPx,
+                targetHeight = desiredPx,
+                preferredPixelFormat = PixelFormat.RGBA_8888,
+                antialiasing = true
+            )
+        )
+        val resolvedImg = buffer?.let {
+            bufferToNsImage(it, desiredPx, tintColor, templateIfMonochrome)
+        } ?: return null
+        cacheLock.withLock {
+            nsImageCache.remove(cacheKey)
+            nsImageCache[cacheKey] = CachedNsImageEntry(resolvedImg, null)
+            if (nsImageCache.size > MAX_NS_IMAGE_CACHE_SIZE) {
+                nsImageCache.keys.firstOrNull()?.let { nsImageCache.remove(it) }
+            }
+        }
+        return resolvedImg
+    }
+
+    private fun bufferToNsImage(
+        buffer: ImageBuffer,
+        desiredPx: Int,
+        tintColor: RgbaColor?,
+        templateIfMonochrome: Boolean
+    ): NSImage? {
+        val cgImage = createCgImageFromBuffer(buffer, tintColor = tintColor) ?: return null
+        return try {
+            val img = NSImage(cGImage = cgImage, size = CGSizeMake(desiredPx.toDouble(), desiredPx.toDouble()))
+            if (templateIfMonochrome && tintColor == null && isLikelyMonochromeBuffer(buffer)) {
+                img.setTemplate(true)
+            }
+            img
+        } finally {
+            CGImageRelease(cgImage)
+        }
     }
 
     @OptIn(ExperimentalEncodingApi::class)
@@ -594,21 +645,22 @@ internal object MacosAppKitAppearance {
         return decoded
     }
 
-    fun decodeDrawableToBuffer(drawable: DrawableResource): ImageBuffer? {
-        val decodedOrSvg = if (!drawable.base64Data.isNullOrBlank()) {
-            try {
-                Base64.decode(drawable.base64Data!!.trim())
-            } catch (_: IllegalArgumentException) {
-                null
-            }
-        } else if (!drawable.svgSource.isNullOrBlank()) {
-            drawable.svgSource!!.encodeToByteArray()
-        } else {
-            null
+    private fun resolveBytesForResource(resId: ResourceID): ByteArray? {
+        ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val resolver = MacosResourceResolverImpl()
+        try {
+            resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
+        } finally {
+            resolver.dispose()
         }
-        val rawBytes = decodedOrSvg
-            ?: resolveResourceOrFileBytes(drawable.toIconUri())
-            ?: return null
+        resId.relativePath.takeIf { it.isNotBlank() }?.let { rel ->
+            resolveResourceOrFileBytes(rel)?.let { return it }
+        }
+        return resolveResourceOrFileBytes(resId.canonicalRelativePath)
+    }
+
+    fun decodeDrawableToBuffer(drawable: DrawableResource): ImageBuffer? {
+        val rawBytes = resolveBytesForResource(drawable.resId) ?: return null
 
         val options = ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888)
         if (AppleSvgCoreGraphicsRasterizer.probeDimensions(rawBytes) != null) {
@@ -617,20 +669,15 @@ internal object MacosAppKitAppearance {
         return decodeImageBytes(rawBytes, options)
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
-    private fun drawableToBytes(drawable: DrawableResource?): ByteArray? {
-        drawable ?: return null
-        if (!drawable.svgSource.isNullOrBlank()) {
-            return drawable.svgSource!!.encodeToByteArray()
+    fun decodeResourceToImageBuffer(
+        resId: ResourceID,
+        options: ImageDecodeOptions = ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888)
+    ): ImageBuffer? {
+        val rawBytes = resolveBytesForResource(resId) ?: return null
+        if (AppleSvgCoreGraphicsRasterizer.probeDimensions(rawBytes) != null) {
+            return AppleSvgCoreGraphicsRasterizer.rasterize(rawBytes, options)
         }
-        if (!drawable.base64Data.isNullOrBlank()) {
-            return try {
-                Base64.decode(drawable.base64Data!!.trim())
-            } catch (_: IllegalArgumentException) {
-                null
-            }
-        }
-        return null
+        return decodeImageBytes(rawBytes, options)
     }
 
     private fun resolveResourceOrFileBytes(spec: String): ByteArray? {
@@ -638,19 +685,11 @@ internal object MacosAppKitAppearance {
             val resId = resolveResourceIdFromUri(spec)
             if (resId != null) {
                 ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-                Resources.activeTable.getRawBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-                drawableToBytes(Resources.getDrawable(resId) ?: Resources.activeTable.getDrawable(resId))
-                    ?.takeIf { it.isNotEmpty() }?.let { return it }
             }
-            drawableToBytes(Resources.getDrawable(spec))?.takeIf { it.isNotEmpty() }?.let { return it }
         } else {
             Resources.activeTable.findResourceId(ResourceType.DRAWABLE, spec)?.let { resId ->
                 ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-                Resources.activeTable.getRawBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-                drawableToBytes(Resources.getDrawable(resId) ?: Resources.activeTable.getDrawable(resId))
-                    ?.takeIf { it.isNotEmpty() }?.let { return it }
             }
-            drawableToBytes(Resources.getDrawable(spec))?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         val cleanPath = if (spec.startsWith("file://", ignoreCase = true)) spec.removePrefix("file://") else spec
         NSData.dataWithContentsOfFile(cleanPath)?.let { nsData ->

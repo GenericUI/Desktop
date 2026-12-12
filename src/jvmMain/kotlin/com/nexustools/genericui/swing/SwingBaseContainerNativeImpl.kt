@@ -118,6 +118,9 @@ open class SwingBaseContainerNativeImpl(
             nativeWidget.add(childComp, chromeCount + index)
         }
         (childImpl as? SwingBaseNativeImpl)?.refreshThemeAppearance()
+        if (!isEffectivelyFocusableInSwing()) {
+            applyAwtFocusableRecursive(childComp, false)
+        }
         invalidateLayoutHierarchy()
         nativeWidget.repaint()
     }

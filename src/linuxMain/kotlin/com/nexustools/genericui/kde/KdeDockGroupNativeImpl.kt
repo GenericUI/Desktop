@@ -158,12 +158,12 @@ open class KdeDockGroupNativeImpl(
     override fun onNativeBoundsChanged(rect: Rect) { nativeWidget.applyBoundsToNative(rect); layoutGroupChildren(rect.width, rect.height) }
     override fun onNativeVisibilityChanged(visible: Boolean) { nativeWidget.syncVisibilityToNative(visible) }
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
-    override fun onNativeOpacityChanged(opacity: Float) {}
+    override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
     override fun onNativeTooltipChanged(tooltip: String?) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativeZIndexChanged(zIndex: Int) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.raiseWidget(it) } }
-    override fun onNativeTransformChanged(transform: CssTransform?) {}
+    override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
     override fun onNativeStyleSynced() { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget); syncTabBarLabels() }
 
     override fun dispose() {

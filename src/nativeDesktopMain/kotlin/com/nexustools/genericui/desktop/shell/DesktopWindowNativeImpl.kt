@@ -71,6 +71,7 @@ open class DesktopWindowNativeImpl<out W : DesktopNativeWidget>(
     protected var onWindowMovedListener: ((Int, Int) -> Unit)? = null
     protected var onWindowFocusChangedListener: ((Boolean) -> Unit)? = null
     protected var onWindowCloseRequestedListener: ((() -> Boolean))? = null
+    var onPointerActivity: (() -> Unit)? = null
     protected var windowIconPathState: String? = null
 
     init {

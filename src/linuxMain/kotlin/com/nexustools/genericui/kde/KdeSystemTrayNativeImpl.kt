@@ -17,8 +17,10 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.linux.LinuxReentrantLock
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
+import com.nexustools.genericui.net.GenericUiHttpClient
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.coroutines.Job
 
 /**
  * KDE Plasma / Qt6 system tray implementation using native KF6 **`KStatusNotifierItem`**
@@ -35,6 +37,7 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     private var qMenuPtr: COpaquePointer? = null
     private var lastIconPathOrUrl: String? = null
     private var usesKStatusNotifier: Boolean = false
+    private var iconLoadJob: Job? = null
 
     init {
         activeTrayInstances.add(this)
@@ -44,9 +47,27 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         get() = usesKStatusNotifier
 
     override fun setIcon(iconPathOrUrl: String?) {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         super.setIcon(iconPathOrUrl)
         lastIconPathOrUrl = iconPathOrUrl
         syncTrayOnUi()
+        val trimmed = iconPathOrUrl?.trim()
+        if (!trimmed.isNullOrEmpty() &&
+            (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) &&
+            GenericUiHttpClient.peekFreshBytes(trimmed) == null
+        ) {
+            iconLoadJob = ImageLoader.launchLoad(
+                source = ImageSource.fromUrl(trimmed),
+                options = ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true),
+                onLoaded = {
+                    if (!isDisposed && lastIconPathOrUrl?.trim() == trimmed) {
+                        syncTrayOnUi()
+                    }
+                },
+                onError = {}
+            )
+        }
     }
 
     override fun setTooltip(tooltip: String?) {
@@ -227,6 +248,8 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     }
 
     override fun dispose() {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         activeTrayInstances.remove(this)
         val (sni, tray, menu) = lock.withLock {
             val s = sniPtr

@@ -14,6 +14,7 @@ import com.nexustools.genericui.image.codec.LibJpegCodec
 import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.image.codec.LibWebpCodec
 import com.nexustools.genericui.nativeimpl.image.ImageCodecNativeImpl
+import com.nexustools.genericui.resources.ResourceResolver
 
 /**
  * Shared Desktop implementation of [ImageCodecNativeImpl] combining native OS image loaders
@@ -58,6 +59,7 @@ open class DesktopLibJpegImageCodecImpl(
             )
         }
         val bytes = source.encodedBytes
+            ?: source.resId?.let { ResourceResolver.getBytes(it) }
             ?: source.uriOrPath?.let { ImageCacheManager.fetchAndCacheBytes(it) }
             ?: return null
         if (bytes.isEmpty()) return null
@@ -73,6 +75,7 @@ open class DesktopLibJpegImageCodecImpl(
     override fun decode(source: ImageSource, options: ImageDecodeOptions): ImageBuffer? {
         source.memoryBuffer?.let { return it.copy() }
         val bytes = source.encodedBytes
+            ?: source.resId?.let { ResourceResolver.getBytes(it) }
             ?: source.uriOrPath?.let { ImageCacheManager.fetchAndCacheBytes(it) }
             ?: return null
         if (bytes.isEmpty()) return null

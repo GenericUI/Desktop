@@ -353,15 +353,35 @@ object KdeNativeWindowHost {
         }
     }
 
-    fun showWindowMenu(winImpl: KdeWindowNativeImpl, screenX: Int, screenY: Int): Boolean {
-        val qWin = winImpl.nativeWidget.qWidgetPtr ?: return false
-        if (!KdeVTableBridge.isPeerAlive(qWin)) return false
+    private fun resolveWindowXid(winImpl: KdeWindowNativeImpl): ULong {
+        val qWin = winImpl.nativeWidget.qWidgetPtr ?: return 0uL
+        if (!KdeVTableBridge.isPeerAlive(qWin)) return 0uL
         val session = sessions[winImpl.nativeWidget.nativePointer]
-        val xid = (session?.x11WinId?.takeIf { it != 0uL })
+        return (session?.x11WinId?.takeIf { it != 0uL })
             ?: if (LinuxX11WindowHintsBridge.isDisplayEnvironmentPresent()) KdeDynamicBindings.getWidgetWinId(qWin) else 0uL
+    }
+
+    fun showWindowMenu(winImpl: KdeWindowNativeImpl, screenX: Int, screenY: Int): Boolean {
+        val xid = resolveWindowXid(winImpl)
         if (xid == 0uL) return false
         return LinuxX11WindowHintsBridge.showWindowMenu(xid, screenX, screenY)
     }
+
+    fun sendNetWmStateHint(winImpl: KdeWindowNativeImpl, stateAtom: String, active: Boolean): Boolean {
+        val xid = resolveWindowXid(winImpl)
+        if (xid == 0uL) return false
+        val action = if (active) LinuxX11WindowHintsBridge.NET_WM_STATE_ADD else LinuxX11WindowHintsBridge.NET_WM_STATE_REMOVE
+        return LinuxX11WindowHintsBridge.sendNetWmState(xid, stateAtom, action = action)
+    }
+
+    fun setKeepBelow(winImpl: KdeWindowNativeImpl, keepBelow: Boolean): Boolean =
+        sendNetWmStateHint(winImpl, "_NET_WM_STATE_BELOW", keepBelow)
+
+    fun setAllDesktops(winImpl: KdeWindowNativeImpl, allDesktops: Boolean): Boolean =
+        sendNetWmStateHint(winImpl, "_NET_WM_STATE_STICKY", allDesktops)
+
+    fun setShaded(winImpl: KdeWindowNativeImpl, shaded: Boolean): Boolean =
+        sendNetWmStateHint(winImpl, "_NET_WM_STATE_SHADED", shaded)
 
     fun requestAspectClampResize(winImpl: KdeWindowNativeImpl, requested: Size, resolved: Size) {
         val qWin = winImpl.nativeWidget.qWidgetPtr ?: return

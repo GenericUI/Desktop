@@ -1,5 +1,6 @@
 package com.nexustools.genericui.desktop.system
 
+import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
 
 /**
@@ -19,7 +20,11 @@ open class DesktopNetworkMonitorNativeImpl(
     protected var onConnectivityChangedListener: ((Boolean) -> Unit)? = null
 
     protected open fun queryNativeOnlineState(): Boolean {
-        throw UnsupportedOperationException("$backendToolkit network monitoring requires a platform OS reachability implementation.")
+        throw UnsupportedBackendCapabilityException(
+            capability = "networkMonitor",
+            backendName = backendToolkit,
+            message = "$backendToolkit network monitoring requires a platform OS reachability implementation."
+        )
     }
 
     override fun isOnline(): Boolean {

@@ -9,11 +9,14 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.MonocolorImageRecolorProcessor
 import com.nexustools.genericui.jvm.JvmControlTintPixelUtil
+import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.theme.SystemThemeDetector
 import com.nexustools.genericui.style.theme.ThemeConfig
+import java.io.File
 import kotlinx.coroutines.Job
 import java.awt.AlphaComposite
 import java.awt.Color
@@ -251,6 +254,24 @@ object SwingControlTintRenderUtil {
         )
     }
 
+    internal fun looksLikeImageOrVectorSpec(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.contains("://") || trimmed.contains('/') || trimmed.contains('\\') || trimmed.startsWith("jar:", ignoreCase = true)) {
+            return true
+        }
+        if (trimmed.startsWith("<svg", ignoreCase = true) || trimmed.startsWith("data:", ignoreCase = true)) return true
+        val lower = trimmed.substringBefore('?').substringBefore('#').lowercase()
+        if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".bmp") ||
+            lower.endsWith(".ico") || lower.endsWith(".svg")
+        ) {
+            return true
+        }
+        if (Resources.getDrawable(trimmed) != null) return true
+        return File(trimmed).isFile
+    }
+
     internal fun drawContrastingTextAndIconOverlay(
         g2: Graphics2D,
         button: JButton,
@@ -260,9 +281,10 @@ object SwingControlTintRenderUtil {
         pressed: Boolean
     ) {
         val rawText = button.text.orEmpty()
+        val hasResId = button.getClientProperty("iconResourceId") != null
         val iconStr = (button.getClientProperty("icon") as? String)?.takeIf { it.isNotBlank() }
         val displayLabel = when {
-            iconStr != null && !iconStr.startsWith("res://") && !iconStr.startsWith("http") -> {
+            !hasResId && iconStr != null && !looksLikeImageOrVectorSpec(iconStr) -> {
                 if (rawText.isNotEmpty()) "$iconStr $rawText" else iconStr
             }
             else -> rawText
@@ -348,42 +370,84 @@ object SwingControlTintRenderUtil {
     ): Job? {
         val trimmed = iconSpec.trim()
         if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("memory://", ignoreCase = true)) {
+            ImageLoader.resolveMemoryBuffer(trimmed)?.let { buf ->
+                onLoaded(finalizeBufferToIcon(buf, targetSizePx, tintToTheme, tintColor, isDarkTheme))
+                return null
+            }
+        }
+        return launchScaledIconLoad(
+            source = ImageSource.fromUrl(trimmed),
+            targetSizePx = targetSizePx,
+            tintToTheme = tintToTheme,
+            tintColor = tintColor,
+            isDarkTheme = isDarkTheme,
+            onLoaded = onLoaded
+        )
+    }
+
+    internal fun loadScaledIconResourceAsync(
+        resId: ResourceID,
+        targetSizePx: Int,
+        tintToTheme: Boolean,
+        tintColor: RgbaColor?,
+        isDarkTheme: Boolean,
+        onLoaded: (ImageIcon) -> Unit
+    ): Job? = launchScaledIconLoad(
+        source = ImageSource.fromResource(resId),
+        targetSizePx = targetSizePx,
+        tintToTheme = tintToTheme,
+        tintColor = tintColor,
+        isDarkTheme = isDarkTheme,
+        onLoaded = onLoaded
+    )
+
+    private fun finalizeBufferToIcon(
+        buf: ImageBuffer,
+        targetSizePx: Int,
+        tintToTheme: Boolean,
+        tintColor: RgbaColor?,
+        isDarkTheme: Boolean
+    ): ImageIcon {
+        val size = targetSizePx.coerceAtLeast(1)
+        var scaled = if (buf.width != size || buf.height != size) {
+            ImageLoader.resize(buf, size, size, antialiasing = true)
+        } else {
+            buf
+        }
+        if (tintToTheme) {
+            val effectiveTint = tintColor ?: if (isDarkTheme) {
+                MonocolorImageRecolorProcessor.DEFAULT_DARK_THEME_ICON_COLOR
+            } else {
+                MonocolorImageRecolorProcessor.DEFAULT_LIGHT_THEME_ICON_COLOR
+            }
+            scaled = MonocolorImageRecolorProcessor.processImageBuffer(
+                buffer = scaled,
+                mode = ImageTintMode.SRC_IN,
+                tintColor = effectiveTint,
+                isDarkTheme = isDarkTheme
+            )
+        }
+        return ImageIcon(imageBufferToBufferedImage(scaled))
+    }
+
+    private fun launchScaledIconLoad(
+        source: ImageSource,
+        targetSizePx: Int,
+        tintToTheme: Boolean,
+        tintColor: RgbaColor?,
+        isDarkTheme: Boolean,
+        onLoaded: (ImageIcon) -> Unit
+    ): Job? {
         if (ImageLoader.activeNativeCodec == null) {
             ImageLoader.activeNativeCodec = SwingImageIoCodecImpl()
         }
         val size = targetSizePx.coerceAtLeast(1)
-        fun finalizeBufferToIcon(buf: ImageBuffer): ImageIcon {
-            var scaled = if (buf.width != size || buf.height != size) {
-                ImageLoader.resize(buf, size, size, antialiasing = true)
-            } else {
-                buf
-            }
-            if (tintToTheme) {
-                val effectiveTint = tintColor ?: if (isDarkTheme) {
-                    MonocolorImageRecolorProcessor.DEFAULT_DARK_THEME_ICON_COLOR
-                } else {
-                    MonocolorImageRecolorProcessor.DEFAULT_LIGHT_THEME_ICON_COLOR
-                }
-                scaled = MonocolorImageRecolorProcessor.processImageBuffer(
-                    buffer = scaled,
-                    mode = ImageTintMode.SRC_IN,
-                    tintColor = effectiveTint,
-                    isDarkTheme = isDarkTheme
-                )
-            }
-            return ImageIcon(imageBufferToBufferedImage(scaled))
-        }
-        if (trimmed.startsWith("memory://", ignoreCase = true)) {
-            ImageLoader.resolveMemoryBuffer(trimmed)?.let { buf ->
-                onLoaded(finalizeBufferToIcon(buf))
-                return null
-            }
-        }
         return ImageLoader.launchLoad(
-            source = ImageSource.fromUrl(trimmed),
+            source = source,
             options = ImageDecodeOptions(targetWidth = size, targetHeight = size, antialiasing = true),
             onLoaded = { buf ->
-                val icon = finalizeBufferToIcon(buf)
+                val icon = finalizeBufferToIcon(buf, size, tintToTheme, tintColor, isDarkTheme)
                 if (SwingUtilities.isEventDispatchThread()) {
                     onLoaded(icon)
                 } else {

@@ -17,6 +17,7 @@ import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.linux.LinuxTabIconHelper
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
@@ -162,6 +163,11 @@ open class GtkTabNativeImpl(
     }
 
     private fun syncGtkTabIcon() {
+        val resId = iconResVal
+        if (resId != null) {
+            setIconResourceNative(resId)
+            return
+        }
         val rawIcon = iconVal?.trim().orEmpty()
         val pic = iconPicPtr
         val txtLbl = iconTextLblPtr
@@ -313,6 +319,62 @@ open class GtkTabNativeImpl(
     override fun setIconNative(icon: String?) {
         super.setIconNative(icon)
         syncGtkTabIcon()
+        syncSelectedAppearance()
+        onHeaderChanged?.invoke()
+    }
+
+    override fun setIconResourceNative(resId: ResourceID?) {
+        super.setIconResourceNative(resId)
+        val pic = iconPicPtr
+        val txtLbl = iconTextLblPtr
+        if (resId == null) {
+            syncGtkTabIcon()
+            syncSelectedAppearance()
+            onHeaderChanged?.invoke()
+            return
+        }
+        txtLbl?.let {
+            Gtk4DynamicBindings.gtkLabelSetText(it, "")
+            Gtk4DynamicBindings.gtkWidgetSetVisible(it, false)
+        }
+        val iconSz = iconSizePxVal.coerceIn(12, 32)
+        pic?.let {
+            Gtk4DynamicBindings.gtkWidgetSetSizeRequest(it, iconSz, iconSz)
+            Gtk4DynamicBindings.gtkWidgetSetVisible(it, true)
+        }
+        val loadKey = "res:${resId.id}@$iconSz"
+        if (lastLoadedIconKey == loadKey && decodedIconBuffer != null) {
+            pushIconBufferToPicture()
+        } else {
+            activeIconLoadJob?.cancel()
+            activeIconLoadJob = null
+            val gen = ++iconLoadGeneration
+            decodedIconBuffer = null
+            lastLoadedIconKey = loadKey
+            activeIconLoadJob = LinuxTabIconHelper.launchLoadTabIconResource(
+                resId = resId,
+                targetSizePx = iconSz,
+                onLoaded = { buf ->
+                    if (gen != iconLoadGeneration) return@launchLoadTabIconResource
+                    decodedIconBuffer = buf
+                    GenericUiThreading.runOnUi {
+                        if (gen != iconLoadGeneration) return@runOnUi
+                        pushIconBufferToPicture()
+                        onHeaderChanged?.invoke()
+                    }
+                },
+                onError = {
+                    if (gen != iconLoadGeneration) return@launchLoadTabIconResource
+                    GenericUiThreading.runOnUi {
+                        if (gen != iconLoadGeneration) return@runOnUi
+                        iconPicPtr?.let {
+                            Gtk4DynamicBindings.gtkPictureSetPaintable(it, null)
+                            Gtk4DynamicBindings.gtkWidgetSetVisible(it, false)
+                        }
+                    }
+                }
+            )
+        }
         syncSelectedAppearance()
         onHeaderChanged?.invoke()
     }

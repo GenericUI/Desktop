@@ -3,25 +3,25 @@ package com.nexustools.genericui.macos
 import com.nexustools.genericui.apple.AppleDatabaseNativeImpl
 import com.nexustools.genericui.apple.AppleImageIoCodecNativeImpl
 import com.nexustools.genericui.apple.AppleNetworkMonitorNativeImpl
-import com.nexustools.genericui.apple.AppleNotificationManagerNativeImpl
 import com.nexustools.genericui.apple.ApplePreferenceStoreNativeImpl
 import com.nexustools.genericui.apple.AppleUiThreadDispatcherNativeImpl
 import com.nexustools.genericui.apple.AppleUiTimerNativeImpl
 import com.nexustools.genericui.apple.AppleUserDirectoryNativeImpl
 import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.NativeFactory
-import com.nexustools.genericui.geometry.Rect
-import com.nexustools.genericui.system.SystemKNodeBootstrap
-import com.nexustools.knode.desktop.macos.MacosDesktopRuntime
-import com.nexustools.knode.loop.KNodeEventLoop
-import com.nexustools.genericui.desktop.core.DesktopCanvasWidgetHooks
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
 import com.nexustools.genericui.desktop.shell.DesktopContextMenuNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopMenuBarNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopMenuItemNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopMenuNativeImpl
-import com.nexustools.genericui.desktop.system.DesktopPermissionManagerNativeImpl
+import com.nexustools.genericui.geometry.Rect
+import com.nexustools.genericui.system.ClipboardService
+import com.nexustools.genericui.system.SystemKNodeBootstrap
+import com.nexustools.genericui.system.surface.SystemSurfaceHandleDescriptor
+import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
+import com.nexustools.knode.desktop.macos.MacosDesktopRuntime
+import com.nexustools.knode.loop.KNodeEventLoop
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.macos.impl.MacosBookContainerNativeImpl
 import com.nexustools.genericui.macos.impl.MacosBottomNavigationBarNativeImpl
@@ -91,12 +91,14 @@ import com.nexustools.genericui.nativeimpl.shell.MenuNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.nativeimpl.system.DatabaseNativeImpl
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
-import com.nexustools.genericui.nativeimpl.system.NotificationManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
+import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
+import com.nexustools.genericui.nativeimpl.system.SecureCredentialStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UiTimerNativeImpl
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
+import com.nexustools.genericui.system.credential.AppleSecureCredentialStoreNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabContainerNativeImpl
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.nativeimpl.typography.MarkdownViewNativeImpl
@@ -114,13 +116,21 @@ class MacosNativeFactory : NativeFactory {
     override val backendTarget: com.nexustools.genericui.enums.system.BackendTarget =
         com.nexustools.genericui.enums.system.BackendTarget.MacOS
 
-    override val backendName: String = "macOS (AppKit / CoreGraphics / MoltenVK / VLC)"
+    override val backendName: String = "macOS (AppKit / CoreGraphics)"
 
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     override val supportsSystemMenuBar: Boolean = true
 
+    override val supportsSystemApplicationMenu: Boolean = true
+
     override val supportsWindowStatePersistence: Boolean = true
+
+    override val supportsScreenWakeLock: Boolean = true
+
+    override val supportsClipboardService: Boolean = true
+
+    override val supportsSecureCredentialStore: Boolean = true
 
     override fun getPrimaryMonitorBounds(): Rect? = MacosNativeWindowHost.getPrimaryMonitorBounds()
 
@@ -128,17 +138,27 @@ class MacosNativeFactory : NativeFactory {
 
     val imageCodec: AppleImageIoCodecNativeImpl = AppleImageIoCodecNativeImpl()
 
+    private fun createInteractiveSurfaceDescriptor(role: String): SystemSurfaceHandleDescriptor {
+        val handle = createMacosInteractiveSurfaceHandle(role).apply {
+            attributes["interactiveSurfaceRole"] = role
+        }
+        return SystemSurfaceHandleDescriptor(
+            handle = handle,
+            apiName = "CoreGraphics / CALayer (IOSurface)"
+        )
+    }
+
     init {
         DesktopImageCodecHooks.install(backendName)
         ImageLoader.activeNativeCodec = imageCodec
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { role ->
-            createMacosInteractiveSurfaceHandle(role)
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            createInteractiveSurfaceDescriptor(role)
         }
     }
 
     override fun createApplication(): ApplicationNativeImpl<*> {
-        DesktopCanvasWidgetHooks.createInteractiveSurfaceWidget = { role ->
-            createMacosInteractiveSurfaceHandle(role)
+        SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
+            createInteractiveSurfaceDescriptor(role)
         }
         return MacosApplicationNativeImpl()
     }
@@ -298,12 +318,16 @@ class MacosNativeFactory : NativeFactory {
         MacosAnimationNativeImpl()
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        DesktopPermissionManagerNativeImpl("macOS TCC /AVCaptureDevice")
+        MacosPermissionManagerNativeImpl()
 
     override fun createSystemTray(): SystemTrayNativeImpl = MacosSystemTrayNativeImpl()
 
-    override fun createNotificationManager(): NotificationManagerNativeImpl =
-        AppleNotificationManagerNativeImpl()
+    override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = MacosScreenWakeLockNativeImpl()
+
+    override fun createClipboardService(): ClipboardService = MacosClipboardService()
+
+    override fun createSecureCredentialStore(serviceName: String): SecureCredentialStoreNativeImpl =
+        AppleSecureCredentialStoreNativeImpl(serviceName)
 
     override fun createNetworkMonitor(): NetworkMonitorNativeImpl = AppleNetworkMonitorNativeImpl()
 

@@ -118,6 +118,9 @@ class SwingTextImpl(
         return ws == CssWhiteSpace.NOWRAP || ws == CssWhiteSpace.PRE
     }
 
+    internal fun isInlineTextRun(): Boolean =
+        SwingSurfacePaintUtil.hasClassToken(componentClassPrefix, styleSnapshot.customClasses, "wysiwyg-run")
+
     internal fun measureWrappedSize(availableWidthPx: Int): Size {
         val insets = nativeWidget.insets
         val padW = insets.left + insets.right
@@ -128,11 +131,16 @@ class SwingTextImpl(
         if (text.isEmpty() && nativeWidget.icon == null) {
             return Size(padW.coerceAtLeast(1), (lineH + padH).coerceAtLeast(1))
         }
+        val inlineRun = isInlineTextRun()
         val iconW = nativeWidget.icon?.let { it.iconWidth + nativeWidget.iconTextGap } ?: 0
         val textMaxW = if (text.isEmpty()) 0 else text.split('\n').maxOf { line ->
             fm?.stringWidth(line) ?: (line.length * 8)
         }
-        val paddedTextMaxW = if (textMaxW > 0) textMaxW + max(8, (textMaxW / 10) + 6) else 0
+        val paddedTextMaxW = when {
+            textMaxW <= 0 -> 0
+            inlineRun -> textMaxW
+            else -> textMaxW + max(8, (textMaxW / 10) + 6)
+        }
         val naturalW = paddedTextMaxW + iconW + padW
         val boundedW = availableWidthPx.coerceAtLeast(24)
 
@@ -149,7 +157,11 @@ class SwingTextImpl(
         val textAvailW = (boundedW - padW - iconW).coerceAtLeast(20)
         val lines = wrapTextLines(text, fm, textAvailW, maxLinesVal)
         val widestLine = lines.maxOfOrNull { fm?.stringWidth(it) ?: (it.length * 8) } ?: 0
-        val paddedWidestLine = if (widestLine > 0) widestLine + max(8, (widestLine / 10) + 6) else 0
+        val paddedWidestLine = when {
+            widestLine <= 0 -> 0
+            inlineRun -> widestLine
+            else -> widestLine + max(8, (widestLine / 10) + 6)
+        }
         val iconH = nativeWidget.icon?.iconHeight ?: 0
         return Size(
             width = min(paddedWidestLine + iconW + padW, boundedW).coerceAtLeast(1),
@@ -321,6 +333,13 @@ class SwingTextImpl(
                 val availW = (width - ins.left - ins.right).coerceAtLeast(8)
                 val innerH = (height - ins.top - ins.bottom).coerceAtLeast(1)
                 val lineH = fm.height.coerceAtLeast(12)
+                if (impl.isInlineTextRun()) {
+                    g2.font = font
+                    g2.color = foreground
+                    val y = ins.top + ((innerH + fm.ascent - fm.descent) / 2).coerceAtLeast(1)
+                    g2.drawString(text, ins.left, y)
+                    return
+                }
                 val needsWrapPaint = !impl.shouldNoWrap() && (text.contains('\n') || fm.stringWidth(text) > availW || (impl.maxLinesVal != null && impl.maxLinesVal!! > 1))
                 if (!needsWrapPaint && innerH >= lineH) {
                     super.paintComponent(g2)

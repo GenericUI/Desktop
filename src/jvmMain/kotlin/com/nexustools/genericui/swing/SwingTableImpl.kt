@@ -7,6 +7,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
+import java.awt.GraphicsEnvironment
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
@@ -15,6 +16,7 @@ import javax.swing.BorderFactory
 import javax.swing.JComponent
 import javax.swing.JScrollPane
 import javax.swing.JTable
+import javax.swing.SwingUtilities
 import javax.swing.table.DefaultTableCellRenderer
 import javax.swing.table.DefaultTableModel
 
@@ -137,20 +139,34 @@ class SwingTableImpl private constructor(
         nativeWidget.border = BorderFactory.createLineBorder(Color(gridCol.r, gridCol.g, gridCol.b))
     }
 
+    private fun updateModelSafely(block: () -> Unit) {
+        if (SwingUtilities.isEventDispatchThread() || GraphicsEnvironment.isHeadless()) {
+            synchronized(model) { block() }
+        } else {
+            SwingUtilities.invokeAndWait { synchronized(model) { block() } }
+        }
+    }
+
     override fun setHeaders(headers: List<String>) {
-        model.setColumnIdentifiers(headers.toTypedArray())
-        applyColumnWeightsToModel()
-        nativeWidget.revalidate()
-        nativeWidget.repaint()
+        val snapshot = headers.toTypedArray()
+        updateModelSafely {
+            model.setColumnIdentifiers(snapshot)
+            applyColumnWeightsToModel()
+            nativeWidget.revalidate()
+            nativeWidget.repaint()
+        }
     }
 
     override fun setRows(rows: List<List<String>>) {
-        model.rowCount = 0
-        for (row in rows) {
-            model.addRow(row.toTypedArray())
+        val snapshot = rows.map { it.toTypedArray() }
+        updateModelSafely {
+            model.rowCount = 0
+            for (row in snapshot) {
+                model.addRow(row)
+            }
+            invalidateLayoutHierarchy()
+            nativeWidget.repaint()
         }
-        invalidateLayoutHierarchy()
-        nativeWidget.repaint()
     }
 
     override fun setStriped(striped: Boolean) {
@@ -175,9 +191,12 @@ class SwingTableImpl private constructor(
     fun getColumnWeights(): FloatArray = columnWeights.copyOf()
 
     internal fun measurePreferredTableSize(availableWidthPx: Int, availableHeightPx: Int): Size {
-        val colCount = table.columnModel.columnCount.coerceAtLeast(1)
-        val headerH = table.tableHeader?.preferredSize?.height?.coerceAtLeast(28) ?: 28
-        val rowCount = model.rowCount
+        val (colCount, headerH, rowCount) = synchronized(model) {
+            val cols = table.columnModel.columnCount.coerceAtLeast(1)
+            val hdr = table.tableHeader?.preferredSize?.height?.coerceAtLeast(28) ?: 28
+            val rows = model.rowCount
+            Triple(cols, hdr, rows)
+        }
         val rowsH = (rowCount.coerceIn(1, 12) * table.rowHeight)
         val targetW = availableWidthPx.coerceAtLeast(colCount * 80)
         val targetH = (headerH + rowsH + 4).coerceAtMost(availableHeightPx.coerceAtLeast(headerH + rowsH + 4))

@@ -36,18 +36,21 @@ class WindowsDockWorkspaceNativeImpl(
         )
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
-            val fallbackBg = if (dark) RgbaColor(24, 26, 30) else RgbaColor(235, 238, 242)
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
                 hdc = hdc,
                 width = w,
                 height = h,
-                spec = StyledVisualSpec(backgroundColor = fallbackBg),
+                spec = StyledVisualSpec(backgroundColor = resolveWorkspaceSurfaceBg(dark)),
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveWorkspaceSurfaceBg(dark) }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveWorkspaceSurfaceBg(dark: Boolean): RgbaColor =
+        if (dark) RgbaColor(24, 26, 30) else RgbaColor(235, 238, 242)
 
     override fun setCentralDocumentNative(centralImpl: NativeImpl<*>?) {
         super.setCentralDocumentNative(centralImpl)
@@ -92,26 +95,30 @@ class WindowsDockWorkspaceNativeImpl(
             val pref = area.measureIntrinsicSize(w.toFloat(), h.toFloat())
             val rect = when (pos) {
                 DockPosition.TOP -> {
-                    val ah = if (collapsed) 28 else pref.height.coerceIn(48, (bottom - top) / 2)
+                    val maxH = ((bottom - top) / 2).coerceAtLeast(1)
+                    val ah = if (collapsed) minOf(28, maxH) else pref.height.coerceIn(minOf(48, maxH), maxH)
                     val r = Rect(left, top, (right - left).coerceAtLeast(1), ah)
                     top += ah
                     r
                 }
                 DockPosition.BOTTOM -> {
-                    val ah = if (collapsed) 28 else pref.height.coerceIn(48, (bottom - top) / 2)
+                    val maxH = ((bottom - top) / 2).coerceAtLeast(1)
+                    val ah = if (collapsed) minOf(28, maxH) else pref.height.coerceIn(minOf(48, maxH), maxH)
                     val y = (bottom - ah).coerceAtLeast(top)
                     val r = Rect(left, y, (right - left).coerceAtLeast(1), (bottom - y).coerceAtLeast(1))
                     bottom = y
                     r
                 }
                 DockPosition.LEFT -> {
-                    val aw = if (collapsed) 28 else pref.width.coerceIn(140, ((right - left) * 0.45f).roundToInt().coerceAtLeast(140))
+                    val maxW = ((right - left) * 0.45f).roundToInt().coerceAtLeast(140)
+                    val aw = if (collapsed) 28 else pref.width.coerceIn(minOf(140, maxW), maxW)
                     val r = Rect(left, top, aw, (bottom - top).coerceAtLeast(1))
                     left += aw
                     r
                 }
                 DockPosition.RIGHT -> {
-                    val aw = if (collapsed) 28 else pref.width.coerceIn(140, ((right - left) * 0.45f).roundToInt().coerceAtLeast(140))
+                    val maxW = ((right - left) * 0.45f).roundToInt().coerceAtLeast(140)
+                    val aw = if (collapsed) 28 else pref.width.coerceIn(minOf(140, maxW), maxW)
                     val x = (right - aw).coerceAtLeast(left)
                     val r = Rect(x, top, (right - x).coerceAtLeast(1), (bottom - top).coerceAtLeast(1))
                     right = x

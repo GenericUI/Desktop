@@ -9,11 +9,7 @@ import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopScrollViewNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopStyledComponentNativeImpl
 import com.nexustools.genericui.enums.bootstrap.*
-import com.nexustools.genericui.enums.css.CssCursor
-import com.nexustools.genericui.enums.css.CssPointerEvents
-import com.nexustools.genericui.enums.css.CssPosition
-import com.nexustools.genericui.enums.css.CssUnit
-import com.nexustools.genericui.enums.css.CssVisibility
+import com.nexustools.genericui.enums.css.*
 import com.nexustools.genericui.enums.ui.Orientation
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
@@ -25,13 +21,7 @@ import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
-import com.nexustools.genericui.style.css.ComponentStyle
-import com.nexustools.genericui.style.css.ComputedStyle
-import com.nexustools.genericui.style.css.CssCursorValue
-import com.nexustools.genericui.style.css.CssCustomCursor
-import com.nexustools.genericui.style.css.CssLength
-import com.nexustools.genericui.style.css.CssProperty
-import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.css.*
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.mapper.BootstrapClassMapper
 import com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot
@@ -94,6 +84,178 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     protected var onKeyDownListener: ((KeyEvent) -> Unit)? = null
     protected var onKeyUpListener: ((KeyEvent) -> Unit)? = null
 
+    private class CompStyleNonBoxSnapshot {
+        var backgroundColor: RgbaColor? = null
+        var backgroundImage: CssBackgroundImage? = null
+        var color: RgbaColor? = null
+        var accentColor: RgbaColor? = null
+        var opacity: Float? = null
+        var display: CssDisplay? = null
+        var visibility: CssVisibility? = null
+        var position: CssPosition? = null
+        var minWidth: CssLength? = null
+        var minHeight: CssLength? = null
+        var maxWidth: CssLength? = null
+        var maxHeight: CssLength? = null
+        var margin: CssEdgeLengths? = null
+        var marginTop: CssLength? = null
+        var marginRight: CssLength? = null
+        var marginBottom: CssLength? = null
+        var marginLeft: CssLength? = null
+        var padding: CssEdgeLengths? = null
+        var paddingTop: CssLength? = null
+        var paddingRight: CssLength? = null
+        var paddingBottom: CssLength? = null
+        var paddingLeft: CssLength? = null
+        var borderWidth: CssEdgeLengths? = null
+        var borderStyle: CssBorderStyle? = null
+        var borderColor: RgbaColor? = null
+        var borderRadius: CssCornerRadii? = null
+        var boxShadow: CssShadowList? = null
+        var textShadow: CssShadowList? = null
+        var fontSize: CssLength? = null
+        var fontWeight: FontWeight? = null
+        var fontWeightNumeric: Int? = null
+        var flexDirection: FlexDirection? = null
+        var flexWrap: FlexWrap? = null
+        var justifyContent: JustifyContent? = null
+        var alignItems: AlignItems? = null
+        var alignSelf: AlignSelf? = null
+        var flexGrow: Float? = null
+        var flexShrink: Float? = null
+        var flexBasis: CssLength? = null
+        var order: Int? = null
+        var gap: CssLength? = null
+        var rowGap: CssLength? = null
+        var columnGap: CssLength? = null
+        var overflow: OverflowBehavior? = null
+        var overflowX: OverflowBehavior? = null
+        var overflowY: OverflowBehavior? = null
+        var cursor: CssCursorValue? = null
+        var pointerEvents: CssPointerEvents? = null
+        var aspectRatio: CssAspectRatio? = null
+        var zIndex: Int? = null
+        var transform: CssTransform? = null
+        var filter: CssFilter? = null
+        var backdropFilter: CssFilter? = null
+
+        fun capture(style: ComponentStyle, low: Long, high: Long) {
+            if ((low and BIT_BG_COLOR) != 0L) backgroundColor = style.backgroundColor
+            if ((low and BIT_BG_IMAGE) != 0L) backgroundImage = style.backgroundImage
+            if ((low and BIT_COLOR) != 0L) color = style.color
+            if ((low and BIT_ACCENT_COLOR) != 0L) accentColor = style.accentColor
+            if ((low and BIT_OPACITY) != 0L) opacity = style.opacity
+            if ((low and BIT_DISPLAY) != 0L) display = style.display
+            if ((low and BIT_VISIBILITY) != 0L) visibility = style.visibility
+            if ((low and BIT_POSITION) != 0L) position = style.position
+            if ((low and BIT_MIN_WIDTH) != 0L) minWidth = style.minWidth
+            if ((low and BIT_MIN_HEIGHT) != 0L) minHeight = style.minHeight
+            if ((low and BIT_MAX_WIDTH) != 0L) maxWidth = style.maxWidth
+            if ((low and BIT_MAX_HEIGHT) != 0L) maxHeight = style.maxHeight
+            if ((low and BIT_MARGIN) != 0L) margin = style.margin
+            if ((low and BIT_MARGIN_TOP) != 0L) marginTop = style.marginTop
+            if ((low and BIT_MARGIN_RIGHT) != 0L) marginRight = style.marginRight
+            if ((low and BIT_MARGIN_BOTTOM) != 0L) marginBottom = style.marginBottom
+            if ((low and BIT_MARGIN_LEFT) != 0L) marginLeft = style.marginLeft
+            if ((low and BIT_PADDING) != 0L) padding = style.padding
+            if ((low and BIT_PADDING_TOP) != 0L) paddingTop = style.paddingTop
+            if ((low and BIT_PADDING_RIGHT) != 0L) paddingRight = style.paddingRight
+            if ((low and BIT_PADDING_BOTTOM) != 0L) paddingBottom = style.paddingBottom
+            if ((low and BIT_PADDING_LEFT) != 0L) paddingLeft = style.paddingLeft
+            if ((low and BIT_BORDER_WIDTH) != 0L) borderWidth = style.borderWidth
+            if ((low and BIT_BORDER_STYLE) != 0L) borderStyle = style.borderStyle
+            if ((low and BIT_BORDER_COLOR) != 0L) borderColor = style.borderColor
+            if ((low and BIT_BORDER_RADIUS) != 0L) borderRadius = style.borderRadius
+            if ((low and BIT_BOX_SHADOW) != 0L) boxShadow = style.boxShadow
+            if ((low and BIT_TEXT_SHADOW) != 0L) textShadow = style.textShadow
+            if ((low and BIT_FONT_SIZE) != 0L) fontSize = style.fontSize
+            if ((low and BIT_FONT_WEIGHT) != 0L) {
+                fontWeight = style.fontWeight
+                fontWeightNumeric = style.fontWeightNumeric
+            }
+            if ((low and BIT_FLEX_DIRECTION) != 0L) flexDirection = style.flexDirection
+            if ((low and BIT_FLEX_WRAP) != 0L) flexWrap = style.flexWrap
+            if ((low and BIT_JUSTIFY_CONTENT) != 0L) justifyContent = style.justifyContent
+            if ((low and BIT_ALIGN_ITEMS) != 0L) alignItems = style.alignItems
+            if ((low and BIT_ALIGN_SELF) != 0L) alignSelf = style.alignSelf
+            if ((low and BIT_FLEX_GROW) != 0L) flexGrow = style.flexGrow
+            if ((low and BIT_FLEX_SHRINK) != 0L) flexShrink = style.flexShrink
+            if ((low and BIT_FLEX_BASIS) != 0L) flexBasis = style.flexBasis
+            if ((low and BIT_ORDER) != 0L) order = style.order
+
+            if ((high and BIT_GAP) != 0L) gap = style.gap
+            if ((high and BIT_ROW_GAP) != 0L) rowGap = style.rowGap
+            if ((high and BIT_COLUMN_GAP) != 0L) columnGap = style.columnGap
+            if ((high and BIT_OVERFLOW) != 0L) overflow = style.overflow
+            if ((high and BIT_OVERFLOW_X) != 0L) overflowX = style.overflowX
+            if ((high and BIT_OVERFLOW_Y) != 0L) overflowY = style.overflowY
+            if ((high and BIT_CURSOR) != 0L) cursor = style.cursor
+            if ((high and BIT_POINTER_EVENTS) != 0L) pointerEvents = style.pointerEvents
+            if ((high and BIT_ASPECT_RATIO) != 0L) aspectRatio = style.aspectRatio
+            if ((high and BIT_Z_INDEX) != 0L) zIndex = style.zIndex
+            if ((high and BIT_TRANSFORM) != 0L) transform = style.transform
+            if ((high and BIT_FILTER) != 0L) filter = style.filter
+            if ((high and BIT_BACKDROP_FILTER) != 0L) backdropFilter = style.backdropFilter
+        }
+
+        fun matches(style: ComponentStyle, low: Long, high: Long): Boolean {
+            if ((low and BIT_BG_COLOR) != 0L && backgroundColor != style.backgroundColor) return false
+            if ((low and BIT_BG_IMAGE) != 0L && backgroundImage != style.backgroundImage) return false
+            if ((low and BIT_COLOR) != 0L && color != style.color) return false
+            if ((low and BIT_ACCENT_COLOR) != 0L && accentColor != style.accentColor) return false
+            if ((low and BIT_OPACITY) != 0L && opacity != style.opacity) return false
+            if ((low and BIT_DISPLAY) != 0L && display != style.display) return false
+            if ((low and BIT_VISIBILITY) != 0L && visibility != style.visibility) return false
+            if ((low and BIT_POSITION) != 0L && position != style.position) return false
+            if ((low and BIT_MIN_WIDTH) != 0L && minWidth != style.minWidth) return false
+            if ((low and BIT_MIN_HEIGHT) != 0L && minHeight != style.minHeight) return false
+            if ((low and BIT_MAX_WIDTH) != 0L && maxWidth != style.maxWidth) return false
+            if ((low and BIT_MAX_HEIGHT) != 0L && maxHeight != style.maxHeight) return false
+            if ((low and BIT_MARGIN) != 0L && margin != style.margin) return false
+            if ((low and BIT_MARGIN_TOP) != 0L && marginTop != style.marginTop) return false
+            if ((low and BIT_MARGIN_RIGHT) != 0L && marginRight != style.marginRight) return false
+            if ((low and BIT_MARGIN_BOTTOM) != 0L && marginBottom != style.marginBottom) return false
+            if ((low and BIT_MARGIN_LEFT) != 0L && marginLeft != style.marginLeft) return false
+            if ((low and BIT_PADDING) != 0L && padding != style.padding) return false
+            if ((low and BIT_PADDING_TOP) != 0L && paddingTop != style.paddingTop) return false
+            if ((low and BIT_PADDING_RIGHT) != 0L && paddingRight != style.paddingRight) return false
+            if ((low and BIT_PADDING_BOTTOM) != 0L && paddingBottom != style.paddingBottom) return false
+            if ((low and BIT_PADDING_LEFT) != 0L && paddingLeft != style.paddingLeft) return false
+            if ((low and BIT_BORDER_WIDTH) != 0L && borderWidth != style.borderWidth) return false
+            if ((low and BIT_BORDER_STYLE) != 0L && borderStyle != style.borderStyle) return false
+            if ((low and BIT_BORDER_COLOR) != 0L && borderColor != style.borderColor) return false
+            if ((low and BIT_BORDER_RADIUS) != 0L && borderRadius != style.borderRadius) return false
+            if ((low and BIT_BOX_SHADOW) != 0L && boxShadow != style.boxShadow) return false
+            if ((low and BIT_TEXT_SHADOW) != 0L && textShadow != style.textShadow) return false
+            if ((low and BIT_FONT_SIZE) != 0L && fontSize != style.fontSize) return false
+            if ((low and BIT_FONT_WEIGHT) != 0L && (fontWeight != style.fontWeight || fontWeightNumeric != style.fontWeightNumeric)) return false
+            if ((low and BIT_FLEX_DIRECTION) != 0L && flexDirection != style.flexDirection) return false
+            if ((low and BIT_FLEX_WRAP) != 0L && flexWrap != style.flexWrap) return false
+            if ((low and BIT_JUSTIFY_CONTENT) != 0L && justifyContent != style.justifyContent) return false
+            if ((low and BIT_ALIGN_ITEMS) != 0L && alignItems != style.alignItems) return false
+            if ((low and BIT_ALIGN_SELF) != 0L && alignSelf != style.alignSelf) return false
+            if ((low and BIT_FLEX_GROW) != 0L && flexGrow != style.flexGrow) return false
+            if ((low and BIT_FLEX_SHRINK) != 0L && flexShrink != style.flexShrink) return false
+            if ((low and BIT_FLEX_BASIS) != 0L && flexBasis != style.flexBasis) return false
+            if ((low and BIT_ORDER) != 0L && order != style.order) return false
+
+            if ((high and BIT_GAP) != 0L && gap != style.gap) return false
+            if ((high and BIT_ROW_GAP) != 0L && rowGap != style.rowGap) return false
+            if ((high and BIT_COLUMN_GAP) != 0L && columnGap != style.columnGap) return false
+            if ((high and BIT_OVERFLOW) != 0L && overflow != style.overflow) return false
+            if ((high and BIT_OVERFLOW_X) != 0L && overflowX != style.overflowX) return false
+            if ((high and BIT_OVERFLOW_Y) != 0L && overflowY != style.overflowY) return false
+            if ((high and BIT_CURSOR) != 0L && cursor != style.cursor) return false
+            if ((high and BIT_POINTER_EVENTS) != 0L && pointerEvents != style.pointerEvents) return false
+            if ((high and BIT_ASPECT_RATIO) != 0L && aspectRatio != style.aspectRatio) return false
+            if ((high and BIT_Z_INDEX) != 0L && zIndex != style.zIndex) return false
+            if ((high and BIT_TRANSFORM) != 0L && transform != style.transform) return false
+            if ((high and BIT_FILTER) != 0L && filter != style.filter) return false
+            if ((high and BIT_BACKDROP_FILTER) != 0L && backdropFilter != style.backdropFilter) return false
+            return true
+        }
+    }
+
     private var batchAttachDepth: Int = 0
     private var batchStyleDirty: Boolean = false
     private var baseInitialized: Boolean = false
@@ -101,6 +263,21 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     private var lastPointerEventsNone: Boolean = false
     private var lastEffectiveZIndex: Int = 0
     private var lastResolvedTransform: CssTransform? = null
+    private var resolvedTransformInitialized: Boolean = false
+    internal var layoutComputedStyleVersion: Long = 0L
+    internal var structuralLayoutComputedStyleVersion: Long = 0L
+    internal var structuralCompStyleVersion: Long = 0L
+    private var hasSyncedCompStyleOnce: Boolean = false
+    private var lastCompNonBoxLow: Long = 0L
+    private var lastCompNonBoxHigh: Long = 0L
+    private var lastCompNonBoxExt: Long = 0L
+    private var lastCompImpLow: Long = 0L
+    private var lastCompImpHigh: Long = 0L
+    private var lastCompImpExt: Long = 0L
+    private var compStyleNonBoxSnapshot: CompStyleNonBoxSnapshot? = null
+    private var cachedBootstrapColorTag: String? = null
+    private var cachedBootstrapColorPrefix: String? = null
+    private var cachedBootstrapColorAllowed: Boolean = false
 
     init {
         nativeWidget.attributes["nativeImpl"] = this
@@ -160,6 +337,8 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         return Size(w.coerceAtLeast(0), h.coerceAtLeast(0))
     }
 
+    protected open fun onSyncStyledDelegateAfterBaseStyleUpdate() {}
+
     protected fun notifyStyleSyncedIfReady() {
         if (baseInitialized) {
             onNativeStyleSynced()
@@ -200,7 +379,11 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
                 onNativeOpacityChanged(clamped)
             }
             if (notifyTree) {
-                notifyTreeInvalidated()
+                if (batchAttachDepth > 0) {
+                    batchStyleDirty = true
+                } else {
+                    nativeWidget.notifyTreeInvalidated(visualOnly = true)
+                }
             }
         }
     }
@@ -325,8 +508,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         } else {
             if (name == "pointerEvents" || name == "zIndex") {
                 syncPointerEventsAndZIndexHooks()
+            } else if (name == "data-style-engine") {
+                syncBootstrapClassesAndStyles()
             }
-            if (prevValue != value) {
+            if (prevValue != value && !DesktopNativeWidget.isPureMetadataAttribute(name)) {
                 notifyTreeInvalidated()
             }
         }
@@ -362,6 +547,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         setHoveredState(false)
         onPointerLeaveListener?.invoke(event)
     }
+
+    internal fun hasPointerMoveListener(): Boolean = onPointerMoveListener != null
+    internal fun hasPointerEnterListener(): Boolean = onPointerEnterListener != null
+    internal fun hasPointerLeaveListener(): Boolean = onPointerLeaveListener != null
 
     fun dispatchDoubleClick() {
         if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
@@ -572,6 +761,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("backdropFilter")
             nativeWidget.attributes.remove("backdropBlurPx")
         }
+        onSyncStyledDelegateAfterBaseStyleUpdate()
         notifyStyleSyncedIfReady()
     }
 
@@ -619,11 +809,45 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     override fun getClasses(): Set<String> =
         styleSnapshot.customClasses.toSet()
 
+    private fun isPotentialLayoutUtilityClass(token: String): Boolean {
+        for (exact in LAYOUT_UTILITY_EXACT_TOKENS) {
+            if (token.equals(exact, ignoreCase = true)) return true
+        }
+        for (prefix in LAYOUT_UTILITY_PREFIXES) {
+            if (token.startsWith(prefix, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun applyNonLayoutClassUpdate(updated: Set<String>) {
+        val prevLayoutAttrVer = nativeWidget.selfAttrMutationVersion
+        val prevVisible = nativeWidget.visible
+        val prevPad = nativeWidget.padding
+        val prevMargin = nativeWidget.margin
+        styleSnapshot = styleSnapshot.copy(customClasses = updated)
+        cachedClassTokens = null
+        cachedClassString = null
+        nativeWidget.putQuietVisualAttr("bootstrapClass", styleSnapshot.customClasses.joinToString(" "))
+        nativeWidget.attributes["styleSnapshot"] = styleSnapshot
+        nativeWidget.rebuildClassTokensCache(componentClassPrefix, bumpLayoutVersion = false)
+        onSyncStyledDelegateAfterBaseStyleUpdate()
+        notifyStyleSyncedIfReady()
+        val layoutChanged = nativeWidget.selfAttrMutationVersion != prevLayoutAttrVer ||
+            nativeWidget.visible != prevVisible ||
+            nativeWidget.padding != prevPad ||
+            nativeWidget.margin != prevMargin
+        nativeWidget.notifyTreeInvalidated(visualOnly = !layoutChanged)
+    }
+
     override fun addClass(className: String) {
         val tokens = className.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return
         val updated = LinkedHashSet(styleSnapshot.customClasses)
         if (!updated.addAll(tokens)) return
+        if (batchAttachDepth == 0 && !tokens.any { isPotentialLayoutUtilityClass(it) }) {
+            applyNonLayoutClassUpdate(updated)
+            return
+        }
         styleSnapshot = styleSnapshot.copy(customClasses = updated)
         onStyleChanged()
     }
@@ -633,6 +857,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         if (tokens.isEmpty()) return
         val updated = LinkedHashSet(styleSnapshot.customClasses)
         if (!updated.removeAll(tokens.toSet())) return
+        if (batchAttachDepth == 0 && !tokens.any { isPotentialLayoutUtilityClass(it) }) {
+            applyNonLayoutClassUpdate(updated)
+            return
+        }
         styleSnapshot = styleSnapshot.copy(customClasses = updated)
         onStyleChanged()
     }
@@ -647,8 +875,133 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     // ComponentStyle, ComponentBootstrap & Custom Cursor
     // -------------------------------------------------------------------------
 
+    private fun putOrRemoveAttrChanged(key: String, value: Any?): Boolean {
+        val attrs = nativeWidget.attributes
+        if (value != null) {
+            if (attrs.containsKey(key) && attrs[key] == value) return false
+            attrs[key] = value
+            return true
+        } else {
+            if (!attrs.containsKey(key)) return false
+            attrs.remove(key)
+            return true
+        }
+    }
+
+    private fun updateBoxOffsetAttributes(comp: ComponentStyle?, sheet: ComputedStyle?): Boolean {
+        var changed = false
+        if (putOrRemoveAttrChanged("styleWidth", comp?.width ?: sheet?.width)) changed = true
+        if (putOrRemoveAttrChanged("styleHeight", comp?.height ?: sheet?.height)) changed = true
+        if (putOrRemoveAttrChanged("styleTop", comp?.top ?: sheet?.top)) changed = true
+        if (putOrRemoveAttrChanged("styleRight", comp?.right ?: sheet?.right)) changed = true
+        if (putOrRemoveAttrChanged("styleBottom", comp?.bottom ?: sheet?.bottom)) changed = true
+        if (putOrRemoveAttrChanged("styleLeft", comp?.left ?: sheet?.left)) changed = true
+        if (putOrRemoveAttrChanged("top", sheet?.top ?: comp?.top)) changed = true
+        if (putOrRemoveAttrChanged("left", sheet?.left ?: comp?.left)) changed = true
+        return changed
+    }
+
+    private fun recordSyncedCompStyle(style: ComponentStyle) {
+        val nonBoxLow = style.activeBitmaskLowValue and BOX_OFFSET_LOW_MASK.inv()
+        val nonBoxHigh = style.activeBitmaskHighValue
+        val nonBoxExt = style.activeBitmaskExtValue
+        hasSyncedCompStyleOnce = true
+        lastCompNonBoxLow = nonBoxLow
+        lastCompNonBoxHigh = nonBoxHigh
+        lastCompNonBoxExt = nonBoxExt
+        lastCompImpLow = style.importantBitmaskLowValue
+        lastCompImpHigh = style.importantBitmaskHighValue
+        lastCompImpExt = style.importantBitmaskExtValue
+        if (nonBoxLow == 0L && nonBoxHigh == 0L && nonBoxExt == 0L) {
+            compStyleNonBoxSnapshot = null
+        } else if (nonBoxExt == 0L &&
+            (nonBoxLow and TRACKED_NON_BOX_LOW_MASK.inv()) == 0L &&
+            (nonBoxHigh and TRACKED_NON_BOX_HIGH_MASK.inv()) == 0L
+        ) {
+            val snap = compStyleNonBoxSnapshot ?: CompStyleNonBoxSnapshot().also { compStyleNonBoxSnapshot = it }
+            snap.capture(style, nonBoxLow, nonBoxHigh)
+        } else {
+            compStyleNonBoxSnapshot = null
+        }
+    }
+
     override fun applyComponentStyle(style: ComponentStyle) {
+        val attrs = nativeWidget.attributes
+        if (batchAttachDepth == 0 && hasSyncedCompStyleOnce) {
+            val nonBoxLow = style.activeBitmaskLowValue and BOX_OFFSET_LOW_MASK.inv()
+            val nonBoxHigh = style.activeBitmaskHighValue
+            val nonBoxExt = style.activeBitmaskExtValue
+            if (nonBoxLow == lastCompNonBoxLow &&
+                nonBoxHigh == lastCompNonBoxHigh &&
+                nonBoxExt == lastCompNonBoxExt &&
+                style.importantBitmaskLowValue == lastCompImpLow &&
+                style.importantBitmaskHighValue == lastCompImpHigh &&
+                style.importantBitmaskExtValue == lastCompImpExt
+            ) {
+                val noNonBoxProps = nonBoxLow == 0L && nonBoxHigh == 0L && nonBoxExt == 0L
+                val trackedMatch = !noNonBoxProps &&
+                    nonBoxExt == 0L &&
+                    (nonBoxLow and TRACKED_NON_BOX_LOW_MASK.inv()) == 0L &&
+                    (nonBoxHigh and TRACKED_NON_BOX_HIGH_MASK.inv()) == 0L &&
+                    compStyleNonBoxSnapshot?.matches(style, nonBoxLow, nonBoxHigh) == true
+                if (noNonBoxProps || trackedMatch) {
+                    lastComponentStyle = style
+                    nativeWidget.putQuietVisualAttr("componentStyle", style)
+                    val hadStyleW = attrs.containsKey("styleWidth")
+                    val hadStyleH = attrs.containsKey("styleHeight")
+                    val anyBoxChanged = updateBoxOffsetAttributes(style, lastComputedStyle)
+                    if (hadStyleW && !attrs.containsKey("styleWidth")) {
+                        val frac = resolveBootstrapWidthFraction()
+                        if (putOrRemoveAttrChanged("widthFraction", frac)) {
+                            // widthFraction synced
+                        }
+                    }
+                    if (hadStyleH && !attrs.containsKey("styleHeight")) {
+                        val frac = resolveBootstrapHeightFraction()
+                        if (putOrRemoveAttrChanged("heightFraction", frac)) {
+                            // heightFraction synced
+                        }
+                    }
+                    if (anyBoxChanged) {
+                        nativeWidget.notifyTreeInvalidated(visualOnly = false)
+                    }
+                    return
+                }
+            }
+        }
+        val prevPadding = nativeWidget.padding
+        val prevMargin = nativeWidget.margin
+        val prevWidth = attrs["styleWidth"]
+        val prevHeight = attrs["styleHeight"]
+        val prevMinW = attrs["styleMinWidth"]
+        val prevMinH = attrs["styleMinHeight"]
+        val prevMaxW = attrs["styleMaxWidth"]
+        val prevMaxH = attrs["styleMaxHeight"]
+        val prevTop = attrs["styleTop"]
+        val prevRight = attrs["styleRight"]
+        val prevBottom = attrs["styleBottom"]
+        val prevLeft = attrs["styleLeft"]
+        val prevPos = attrs["position"]
+        val prevFlexGrow = attrs["flexGrow"]
+        val prevFlexShrink = attrs["flexShrink"]
+        val prevFlexBasis = attrs["flexBasis"]
+        val prevGap = attrs["gapPx"]
+        val prevRowGap = attrs["rowGapPx"]
+        val prevColGap = attrs["columnGapPx"]
+        val prevOverflow = attrs["overflow"]
+        val prevOverflowX = attrs["overflowX"]
+        val prevOverflowY = attrs["overflowY"]
+        val prevZ = attrs["zIndex"]
+        val prevTransform = attrs["transform"]
+        val prevAspect = attrs["aspectRatio"]
+        val prevDisplay = attrs["display"]
+        val prevVisHidden = attrs["visibilityHidden"]
+        val prevFontSize = attrs["fontSizePx"]
+        val prevFontWeight = attrs["fontWeight"]
+        val prevBorderWidth = attrs["borderWidthPx"]
+
         lastComponentStyle = style
+        structuralCompStyleVersion++
         nativeWidget.attributes["componentStyle"] = style
 
         if (acceptsAestheticSkinStyles()) {
@@ -739,12 +1092,44 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("visibilityHidden")
         }
 
-        syncResolvedLayoutAndInteractionAttributes()
         if (batchAttachDepth > 0) {
+            syncResolvedLayoutAndInteractionAttributes()
+            recordSyncedCompStyle(style)
             batchStyleDirty = true
         } else {
             syncBootstrapClassesAndStyles()
-            nativeWidget.notifyTreeInvalidated()
+            recordSyncedCompStyle(style)
+            val layoutChanged = prevPadding != nativeWidget.padding ||
+                prevMargin != nativeWidget.margin ||
+                prevWidth != attrs["styleWidth"] ||
+                prevHeight != attrs["styleHeight"] ||
+                prevMinW != attrs["styleMinWidth"] ||
+                prevMinH != attrs["styleMinHeight"] ||
+                prevMaxW != attrs["styleMaxWidth"] ||
+                prevMaxH != attrs["styleMaxHeight"] ||
+                prevTop != attrs["styleTop"] ||
+                prevRight != attrs["styleRight"] ||
+                prevBottom != attrs["styleBottom"] ||
+                prevLeft != attrs["styleLeft"] ||
+                prevPos != attrs["position"] ||
+                prevFlexGrow != attrs["flexGrow"] ||
+                prevFlexShrink != attrs["flexShrink"] ||
+                prevFlexBasis != attrs["flexBasis"] ||
+                prevGap != attrs["gapPx"] ||
+                prevRowGap != attrs["rowGapPx"] ||
+                prevColGap != attrs["columnGapPx"] ||
+                prevOverflow != attrs["overflow"] ||
+                prevOverflowX != attrs["overflowX"] ||
+                prevOverflowY != attrs["overflowY"] ||
+                prevZ != attrs["zIndex"] ||
+                prevTransform != attrs["transform"] ||
+                prevAspect != attrs["aspectRatio"] ||
+                prevDisplay != attrs["display"] ||
+                prevVisHidden != attrs["visibilityHidden"] ||
+                prevFontSize != attrs["fontSizePx"] ||
+                prevFontWeight != attrs["fontWeight"] ||
+                prevBorderWidth != attrs["borderWidthPx"]
+            nativeWidget.notifyTreeInvalidated(visualOnly = !layoutChanged)
         }
     }
 
@@ -752,9 +1137,6 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         val tokens = nativeWidget.cachedAllClassTokens
         val comp = lastComponentStyle
         val sheet = lastComputedStyle
-        val prevPointerEventsAttr = nativeWidget.attributes["pointerEvents"]
-        val prevCursorAttr = nativeWidget.attributes["cursor"]
-        val prevCustomCursorAttr = nativeWidget.attributes["customCursor"]
 
         fun putOrRemove(key: String, value: Any?) {
             if (value != null) {
@@ -802,22 +1184,6 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("position")
         }
 
-        val sheetPeImportant = sheet != null &&
-            sheet.isImportant(CssProperty.POINTER_EVENTS) &&
-            (sheet.hasProperty(CssProperty.POINTER_EVENTS) || !sheet.pointerEventsEnabled)
-        val compPeImportant = comp?.pointerEvents != null && comp.isImportant(CssProperty.POINTER_EVENTS)
-        val resolvedPointerEvents = when {
-            sheetPeImportant && !compPeImportant -> if (sheet!!.pointerEventsEnabled) "auto" else "none"
-            comp?.pointerEvents == CssPointerEvents.NONE -> "none"
-            comp?.pointerEvents == CssPointerEvents.AUTO -> "auto"
-            sheet != null && (sheet.hasProperty(CssProperty.POINTER_EVENTS) || !sheet.pointerEventsEnabled) ->
-                if (sheet.pointerEventsEnabled) "auto" else "none"
-            styleSnapshot.pointerEvents == BootstrapPointerEvents.NONE || "pe-none" in tokens -> "none"
-            styleSnapshot.pointerEvents == BootstrapPointerEvents.AUTO || "pe-auto" in tokens -> "auto"
-            else -> null
-        }
-        putOrRemove("pointerEvents", resolvedPointerEvents)
-
         val resolvedOverflow = comp?.overflow?.name?.lowercase()
             ?: sheet?.overflow?.name?.lowercase()
             ?: when {
@@ -838,7 +1204,6 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
         val resolvedZIndex = comp?.zIndex ?: sheet?.zIndex
         putOrRemove("zIndex", resolvedZIndex)
-        syncPointerEventsAndZIndexHooks()
 
         val resolvedTransform = (comp?.transform ?: sheet?.transform)?.takeIf { !it.isIdentity }
         nativeWidget.attributes.remove("transform2D")
@@ -848,6 +1213,38 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("transform")
         }
         setResolvedTransform(resolvedTransform)
+
+        syncPointerEventsAndCursorOnly()
+    }
+
+    private fun syncPointerEventsAndCursorOnly() {
+        val tokens = nativeWidget.cachedAllClassTokens
+        val comp = lastComponentStyle
+        val sheet = lastComputedStyle
+        val prevPointerEventsAttr = nativeWidget.attributes["pointerEvents"]
+        val prevCursorAttr = nativeWidget.attributes["cursor"]
+        val prevCustomCursorAttr = nativeWidget.attributes["customCursor"]
+
+        val sheetPeImportant = sheet != null &&
+            sheet.isImportant(CssProperty.POINTER_EVENTS) &&
+            (sheet.hasProperty(CssProperty.POINTER_EVENTS) || !sheet.pointerEventsEnabled)
+        val compPeImportant = comp?.pointerEvents != null && comp.isImportant(CssProperty.POINTER_EVENTS)
+        val resolvedPointerEvents = when {
+            sheetPeImportant && !compPeImportant -> if (sheet!!.pointerEventsEnabled) "auto" else "none"
+            comp?.pointerEvents == CssPointerEvents.NONE -> "none"
+            comp?.pointerEvents == CssPointerEvents.AUTO -> "auto"
+            sheet != null && (sheet.hasProperty(CssProperty.POINTER_EVENTS) || !sheet.pointerEventsEnabled) ->
+                if (sheet.pointerEventsEnabled) "auto" else "none"
+            styleSnapshot.pointerEvents == BootstrapPointerEvents.NONE || "pe-none" in tokens -> "none"
+            styleSnapshot.pointerEvents == BootstrapPointerEvents.AUTO || "pe-auto" in tokens -> "auto"
+            else -> null
+        }
+        if (resolvedPointerEvents != null) {
+            nativeWidget.attributes["pointerEvents"] = resolvedPointerEvents
+        } else {
+            nativeWidget.attributes.remove("pointerEvents")
+        }
+        syncPointerEventsAndZIndexHooks()
 
         val resolvedCursor: CssCursorValue? = customCursorState
             ?: comp?.cursor
@@ -950,6 +1347,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
     open fun setResolvedTransform(transform: CssTransform?) {
         val normalized = transform?.takeIf { !it.isIdentity }
+        if (resolvedTransformInitialized && lastResolvedTransform == normalized) {
+            return
+        }
+        resolvedTransformInitialized = true
         if (normalized != null) {
             nativeWidget.attributes["resolvedTransform"] = normalized
         } else {
@@ -982,6 +1383,9 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     }
 
     override fun getBounds(): Rect {
+        if (DesktopNativeWidget.hasPendingOverlayLayout) {
+            DesktopNativeWidget.onFlushPendingOverlayLayout?.invoke()
+        }
         val hitTestWidget = DesktopNativeWidget.activePopupHitTestWidget
         if (hitTestWidget != null) {
             if (nativeWidget.containsNativeWidget(hitTestWidget)) {
@@ -1162,6 +1566,53 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
     override fun applyComputedStyle(style: ComputedStyle) {
         val prevStyle = lastComputedStyle
+        if (prevStyle != null && prevStyle == style) return
+        if (prevStyle != null &&
+            !hasComputedVisualDifference(prevStyle, style) &&
+            !hasComputedStructuralLayoutDifference(prevStyle, style)
+        ) {
+            val boxOffsetChanged = hasComputedBoxOffsetDifference(prevStyle, style)
+            if (boxOffsetChanged) {
+                layoutComputedStyleVersion++
+            }
+            lastComputedStyle = style
+            nativeWidget.putQuietVisualAttr("computedStyle", style)
+            if (prevStyle.transitions != style.transitions ||
+                prevStyle.transitionProperties != style.transitionProperties ||
+                prevStyle.transitionDurations != style.transitionDurations ||
+                prevStyle.transitionTimingFunctions != style.transitionTimingFunctions ||
+                prevStyle.transitionDelays != style.transitionDelays
+            ) {
+                val effTransitions = style.resolveEffectiveTransitions()
+                if (effTransitions.isNotEmpty()) nativeWidget.attributes["transition"] = effTransitions
+                else nativeWidget.attributes.remove("transition")
+            }
+            if (prevStyle.pointerEventsEnabled != style.pointerEventsEnabled ||
+                prevStyle.pointerEvents != style.pointerEvents ||
+                prevStyle.cursor != style.cursor ||
+                prevStyle.isImportant(CssProperty.POINTER_EVENTS) != style.isImportant(CssProperty.POINTER_EVENTS) ||
+                prevStyle.hasProperty(CssProperty.POINTER_EVENTS) != style.hasProperty(CssProperty.POINTER_EVENTS)
+            ) {
+                syncPointerEventsAndCursorOnly()
+            }
+            if (boxOffsetChanged) {
+                val anyBoxAttrChanged = updateBoxOffsetAttributes(lastComponentStyle, style)
+                if (batchAttachDepth > 0) {
+                    batchStyleDirty = true
+                } else if (anyBoxAttrChanged) {
+                    nativeWidget.notifyTreeInvalidated(visualOnly = false)
+                }
+            }
+            return
+        }
+        val structuralChanged = prevStyle == null || hasComputedStructuralLayoutDifference(prevStyle, style)
+        val layoutChanged = structuralChanged || hasComputedBoxOffsetDifference(prevStyle!!, style)
+        if (structuralChanged) {
+            structuralLayoutComputedStyleVersion++
+        }
+        if (layoutChanged) {
+            layoutComputedStyleVersion++
+        }
         lastComputedStyle = style
         if (acceptsAestheticSkinStyles()) {
             style.backgroundColor?.let { nativeWidget.attributes["backgroundColor"] = it }
@@ -1236,23 +1687,175 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("visibilityHidden")
         }
         nativeWidget.attributes["computedStyle"] = style
-        if (prevStyle == null ||
-            prevStyle.padding != style.padding ||
-            prevStyle.paddingTop != style.paddingTop ||
-            prevStyle.paddingRight != style.paddingRight ||
-            prevStyle.paddingBottom != style.paddingBottom ||
-            prevStyle.paddingLeft != style.paddingLeft ||
-            prevStyle.margin != style.margin ||
-            prevStyle.marginTop != style.marginTop ||
-            prevStyle.marginRight != style.marginRight ||
-            prevStyle.marginBottom != style.marginBottom ||
-            prevStyle.marginLeft != style.marginLeft
-        ) {
-            syncResolvedBoxSpacing(nativeWidget.cachedAllClassTokens)
+        if (layoutChanged) {
+            if (prevStyle == null ||
+                prevStyle.padding != style.padding ||
+                prevStyle.paddingTop != style.paddingTop ||
+                prevStyle.paddingRight != style.paddingRight ||
+                prevStyle.paddingBottom != style.paddingBottom ||
+                prevStyle.paddingLeft != style.paddingLeft ||
+                prevStyle.margin != style.margin ||
+                prevStyle.marginTop != style.marginTop ||
+                prevStyle.marginRight != style.marginRight ||
+                prevStyle.marginBottom != style.marginBottom ||
+                prevStyle.marginLeft != style.marginLeft
+            ) {
+                syncResolvedBoxSpacing(nativeWidget.cachedAllClassTokens)
+            }
+            syncResolvedLayoutAndInteractionAttributes()
+        } else {
+            syncPointerEventsAndCursorOnly()
         }
-        syncResolvedLayoutAndInteractionAttributes()
+        onSyncStyledDelegateAfterBaseStyleUpdate()
         notifyStyleSyncedIfReady()
-        notifyTreeInvalidated()
+        if (batchAttachDepth > 0) {
+            batchStyleDirty = true
+        } else {
+            nativeWidget.notifyTreeInvalidated(visualOnly = !layoutChanged)
+        }
+    }
+
+    private fun hasComputedBoxOffsetDifference(a: ComputedStyle, b: ComputedStyle): Boolean =
+        a.width != b.width ||
+            a.height != b.height ||
+            a.top != b.top ||
+            a.right != b.right ||
+            a.bottom != b.bottom ||
+            a.left != b.left
+
+    private fun hasComputedVisualDifference(a: ComputedStyle, b: ComputedStyle): Boolean =
+        a.backgroundColor != b.backgroundColor ||
+            a.textColor != b.textColor ||
+            a.borderColor != b.borderColor ||
+            a.borderTopColor != b.borderTopColor ||
+            a.borderRightColor != b.borderRightColor ||
+            a.borderBottomColor != b.borderBottomColor ||
+            a.borderLeftColor != b.borderLeftColor ||
+            a.accentColor != b.accentColor ||
+            a.outlineColor != b.outlineColor ||
+            a.focusRingColor != b.focusRingColor ||
+            a.focusRingWidth != b.focusRingWidth ||
+            a.backgroundImage != b.backgroundImage ||
+            a.backgroundRepeat != b.backgroundRepeat ||
+            a.backgroundAttachment != b.backgroundAttachment ||
+            a.backgroundPosition != b.backgroundPosition ||
+            a.backgroundSize != b.backgroundSize ||
+            a.backgroundClip != b.backgroundClip ||
+            a.backgroundOrigin != b.backgroundOrigin ||
+            a.borderRadius != b.borderRadius ||
+            a.borderTopStyle != b.borderTopStyle ||
+            a.borderRightStyle != b.borderRightStyle ||
+            a.borderBottomStyle != b.borderBottomStyle ||
+            a.borderLeftStyle != b.borderLeftStyle ||
+            a.outlineWidth != b.outlineWidth ||
+            a.outlineStyle != b.outlineStyle ||
+            a.outlineOffset != b.outlineOffset ||
+            a.textAlign != b.textAlign ||
+            a.textDecoration != b.textDecoration ||
+            a.textTransform != b.textTransform ||
+            a.textOverflow != b.textOverflow ||
+            a.verticalAlign != b.verticalAlign ||
+            a.textIndent != b.textIndent ||
+            a.opacity != b.opacity ||
+            a.filter != b.filter ||
+            a.backdropFilter != b.backdropFilter ||
+            a.boxShadow != b.boxShadow ||
+            a.textShadow != b.textShadow ||
+            a.transformOrigin != b.transformOrigin ||
+            a.animations != b.animations ||
+            a.animationNames != b.animationNames ||
+            a.animationDurations != b.animationDurations ||
+            a.animationTimingFunctions != b.animationTimingFunctions ||
+            a.animationDelays != b.animationDelays ||
+            a.animationIterationCounts != b.animationIterationCounts ||
+            a.animationDirections != b.animationDirections ||
+            a.animationFillModes != b.animationFillModes ||
+            a.animationPlayStates != b.animationPlayStates ||
+            a.userSelect != b.userSelect ||
+            a.objectFit != b.objectFit ||
+            a.listStyleType != b.listStyleType ||
+            a.content != b.content ||
+            a.borderCollapse != b.borderCollapse ||
+            a.borderSpacing != b.borderSpacing ||
+            a.customProperties != b.customProperties ||
+            a.hoverStyle != b.hoverStyle ||
+            a.focusStyle != b.focusStyle ||
+            a.activeStyle != b.activeStyle ||
+            a.disabledStyle != b.disabledStyle ||
+            a.checkedStyle != b.checkedStyle ||
+            a.beforeStyle != b.beforeStyle ||
+            a.afterStyle != b.afterStyle
+
+    private fun hasComputedStructuralLayoutDifference(a: ComputedStyle, b: ComputedStyle): Boolean {
+        return a.display != b.display ||
+            a.visibility != b.visibility ||
+            a.position != b.position ||
+            a.overflow != b.overflow ||
+            a.overflowX != b.overflowX ||
+            a.overflowY != b.overflowY ||
+            a.flexDirection != b.flexDirection ||
+            a.flexWrap != b.flexWrap ||
+            a.justifyContent != b.justifyContent ||
+            a.alignItems != b.alignItems ||
+            a.alignSelf != b.alignSelf ||
+            a.alignContent != b.alignContent ||
+            a.flexGrow != b.flexGrow ||
+            a.flexShrink != b.flexShrink ||
+            a.flexBasis != b.flexBasis ||
+            a.order != b.order ||
+            a.gap != b.gap ||
+            a.rowGap != b.rowGap ||
+            a.columnGap != b.columnGap ||
+            a.minWidth != b.minWidth ||
+            a.minHeight != b.minHeight ||
+            a.maxWidth != b.maxWidth ||
+            a.maxHeight != b.maxHeight ||
+            a.aspectRatio != b.aspectRatio ||
+            a.zIndex != b.zIndex ||
+            a.transform != b.transform ||
+            a.boxSizing != b.boxSizing ||
+            a.padding != b.padding ||
+            a.paddingTop != b.paddingTop ||
+            a.paddingRight != b.paddingRight ||
+            a.paddingBottom != b.paddingBottom ||
+            a.paddingLeft != b.paddingLeft ||
+            a.margin != b.margin ||
+            a.marginTop != b.marginTop ||
+            a.marginRight != b.marginRight ||
+            a.marginBottom != b.marginBottom ||
+            a.marginLeft != b.marginLeft ||
+            a.borderWidth != b.borderWidth ||
+            a.borderTopWidth != b.borderTopWidth ||
+            a.borderRightWidth != b.borderRightWidth ||
+            a.borderBottomWidth != b.borderBottomWidth ||
+            a.borderLeftWidth != b.borderLeftWidth ||
+            a.borderStyle != b.borderStyle ||
+            a.fontSize != b.fontSize ||
+            a.fontFamily != b.fontFamily ||
+            a.fontWeight != b.fontWeight ||
+            a.fontWeightNumeric != b.fontWeightNumeric ||
+            a.fontStyle != b.fontStyle ||
+            a.lineHeight != b.lineHeight ||
+            a.letterSpacing != b.letterSpacing ||
+            a.whiteSpace != b.whiteSpace ||
+            a.wordBreak != b.wordBreak ||
+            a.floatSide != b.floatSide ||
+            a.clearSide != b.clearSide ||
+            a.gridTemplateColumns != b.gridTemplateColumns ||
+            a.gridTemplateRows != b.gridTemplateRows ||
+            a.gridTemplateAreas != b.gridTemplateAreas ||
+            a.gridArea != b.gridArea ||
+            a.gridColumn != b.gridColumn ||
+            a.gridColumnStart != b.gridColumnStart ||
+            a.gridColumnEnd != b.gridColumnEnd ||
+            a.gridRow != b.gridRow ||
+            a.gridRowStart != b.gridRowStart ||
+            a.gridRowEnd != b.gridRowEnd ||
+            a.gridAutoFlow != b.gridAutoFlow ||
+            a.gridAutoRows != b.gridAutoRows ||
+            a.gridAutoColumns != b.gridAutoColumns ||
+            a.justifyItems != b.justifyItems ||
+            a.justifySelf != b.justifySelf
     }
 
     private fun syncResolvedBoxSpacing(tokens: Set<String>) {
@@ -1371,11 +1974,9 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     open fun isHostedInCustomStyleEngine(): Boolean {
         var cur: DesktopNativeWidget? = nativeWidget
         while (cur != null) {
-            if (cur.attributes["customStyleEngine"] == true ||
-                cur.nativeClassName.equals("WebView", ignoreCase = true) ||
-                cur.attributes["componentRole"] == "webview"
-            ) {
-                return true
+            when (cur.attributes["data-style-engine"]?.toString()?.trim()?.lowercase()) {
+                "custom" -> return true
+                "native" -> return false
             }
             cur = cur.parentWidget
         }
@@ -1388,8 +1989,15 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         val tagName = (nativeWidget.attributes["tagName"] as? String)
             ?: (nativeWidget.attributes["data-genericui-tag"] as? String)
             ?: nativeWidget.nativeClassName
-        return AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, componentClassPrefix) ||
+        if (cachedBootstrapColorTag == tagName && cachedBootstrapColorPrefix == componentClassPrefix) {
+            return cachedBootstrapColorAllowed
+        }
+        val allowed = AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, componentClassPrefix) ||
             AestheticStylePolicy.isStandardButtonTagOrPrefix(tagName, componentClassPrefix)
+        cachedBootstrapColorTag = tagName
+        cachedBootstrapColorPrefix = componentClassPrefix
+        cachedBootstrapColorAllowed = allowed
+        return allowed
     }
 
     open fun setBackgroundGradientInternal(gradient: Gradient?) {
@@ -1577,14 +2185,91 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     override fun setOnBeforeTargetFramePresent(listener: ((frameSwapCount: Long, timestampMs: Double?) -> Unit)?) {
         if (listener != null) {
             nativeWidget.attributes["onBeforeTargetFramePresent"] = listener
-            nativeWidget.stageOverlaySpec?.onBeforeTargetFramePresent = listener
         } else {
             nativeWidget.attributes.remove("onBeforeTargetFramePresent")
-            nativeWidget.stageOverlaySpec?.onBeforeTargetFramePresent = null
         }
     }
 
     companion object {
+        private val BIT_BG_COLOR = 1L shl CssProperty.BACKGROUND_COLOR.ordinal
+        private val BIT_BG_IMAGE = 1L shl CssProperty.BACKGROUND_IMAGE.ordinal
+        private val BIT_COLOR = 1L shl CssProperty.COLOR.ordinal
+        private val BIT_ACCENT_COLOR = 1L shl CssProperty.ACCENT_COLOR.ordinal
+        private val BIT_OPACITY = 1L shl CssProperty.OPACITY.ordinal
+        private val BIT_DISPLAY = 1L shl CssProperty.DISPLAY.ordinal
+        private val BIT_VISIBILITY = 1L shl CssProperty.VISIBILITY.ordinal
+        private val BIT_POSITION = 1L shl CssProperty.POSITION.ordinal
+        private val BIT_MIN_WIDTH = 1L shl CssProperty.MIN_WIDTH.ordinal
+        private val BIT_MIN_HEIGHT = 1L shl CssProperty.MIN_HEIGHT.ordinal
+        private val BIT_MAX_WIDTH = 1L shl CssProperty.MAX_WIDTH.ordinal
+        private val BIT_MAX_HEIGHT = 1L shl CssProperty.MAX_HEIGHT.ordinal
+        private val BIT_MARGIN = 1L shl CssProperty.MARGIN.ordinal
+        private val BIT_MARGIN_TOP = 1L shl CssProperty.MARGIN_TOP.ordinal
+        private val BIT_MARGIN_RIGHT = 1L shl CssProperty.MARGIN_RIGHT.ordinal
+        private val BIT_MARGIN_BOTTOM = 1L shl CssProperty.MARGIN_BOTTOM.ordinal
+        private val BIT_MARGIN_LEFT = 1L shl CssProperty.MARGIN_LEFT.ordinal
+        private val BIT_PADDING = 1L shl CssProperty.PADDING.ordinal
+        private val BIT_PADDING_TOP = 1L shl CssProperty.PADDING_TOP.ordinal
+        private val BIT_PADDING_RIGHT = 1L shl CssProperty.PADDING_RIGHT.ordinal
+        private val BIT_PADDING_BOTTOM = 1L shl CssProperty.PADDING_BOTTOM.ordinal
+        private val BIT_PADDING_LEFT = 1L shl CssProperty.PADDING_LEFT.ordinal
+        private val BIT_BORDER_WIDTH = 1L shl CssProperty.BORDER_WIDTH.ordinal
+        private val BIT_BORDER_STYLE = 1L shl CssProperty.BORDER_STYLE.ordinal
+        private val BIT_BORDER_COLOR = 1L shl CssProperty.BORDER_COLOR.ordinal
+        private val BIT_BORDER_RADIUS = 1L shl CssProperty.BORDER_RADIUS.ordinal
+        private val BIT_BOX_SHADOW = 1L shl CssProperty.BOX_SHADOW.ordinal
+        private val BIT_TEXT_SHADOW = 1L shl CssProperty.TEXT_SHADOW.ordinal
+        private val BIT_FONT_SIZE = 1L shl CssProperty.FONT_SIZE.ordinal
+        private val BIT_FONT_WEIGHT = 1L shl CssProperty.FONT_WEIGHT.ordinal
+        private val BIT_FLEX_DIRECTION = 1L shl CssProperty.FLEX_DIRECTION.ordinal
+        private val BIT_FLEX_WRAP = 1L shl CssProperty.FLEX_WRAP.ordinal
+        private val BIT_JUSTIFY_CONTENT = 1L shl CssProperty.JUSTIFY_CONTENT.ordinal
+        private val BIT_ALIGN_ITEMS = 1L shl CssProperty.ALIGN_ITEMS.ordinal
+        private val BIT_ALIGN_SELF = 1L shl CssProperty.ALIGN_SELF.ordinal
+        private val BIT_FLEX_GROW = 1L shl CssProperty.FLEX_GROW.ordinal
+        private val BIT_FLEX_SHRINK = 1L shl CssProperty.FLEX_SHRINK.ordinal
+        private val BIT_FLEX_BASIS = 1L shl CssProperty.FLEX_BASIS.ordinal
+        private val BIT_ORDER = 1L shl CssProperty.ORDER.ordinal
+
+        private val BIT_GAP = 1L shl (CssProperty.GAP.ordinal - 64)
+        private val BIT_ROW_GAP = 1L shl (CssProperty.ROW_GAP.ordinal - 64)
+        private val BIT_COLUMN_GAP = 1L shl (CssProperty.COLUMN_GAP.ordinal - 64)
+        private val BIT_OVERFLOW = 1L shl (CssProperty.OVERFLOW.ordinal - 64)
+        private val BIT_OVERFLOW_X = 1L shl (CssProperty.OVERFLOW_X.ordinal - 64)
+        private val BIT_OVERFLOW_Y = 1L shl (CssProperty.OVERFLOW_Y.ordinal - 64)
+        private val BIT_CURSOR = 1L shl (CssProperty.CURSOR.ordinal - 64)
+        private val BIT_POINTER_EVENTS = 1L shl (CssProperty.POINTER_EVENTS.ordinal - 64)
+        private val BIT_ASPECT_RATIO = 1L shl (CssProperty.ASPECT_RATIO.ordinal - 64)
+        private val BIT_Z_INDEX = 1L shl (CssProperty.Z_INDEX.ordinal - 64)
+        private val BIT_TRANSFORM = 1L shl (CssProperty.TRANSFORM.ordinal - 64)
+        private val BIT_FILTER = 1L shl (CssProperty.FILTER.ordinal - 64)
+        private val BIT_BACKDROP_FILTER = 1L shl (CssProperty.BACKDROP_FILTER.ordinal - 64)
+
+        private val BOX_OFFSET_LOW_MASK: Long =
+            (1L shl CssProperty.TOP.ordinal) or
+                (1L shl CssProperty.RIGHT.ordinal) or
+                (1L shl CssProperty.BOTTOM.ordinal) or
+                (1L shl CssProperty.LEFT.ordinal) or
+                (1L shl CssProperty.WIDTH.ordinal) or
+                (1L shl CssProperty.HEIGHT.ordinal)
+
+        private val TRACKED_NON_BOX_LOW_MASK: Long =
+            BIT_BG_COLOR or BIT_BG_IMAGE or BIT_COLOR or BIT_ACCENT_COLOR or BIT_OPACITY or
+                BIT_DISPLAY or BIT_VISIBILITY or BIT_POSITION or
+                BIT_MIN_WIDTH or BIT_MIN_HEIGHT or BIT_MAX_WIDTH or BIT_MAX_HEIGHT or
+                BIT_MARGIN or BIT_MARGIN_TOP or BIT_MARGIN_RIGHT or BIT_MARGIN_BOTTOM or BIT_MARGIN_LEFT or
+                BIT_PADDING or BIT_PADDING_TOP or BIT_PADDING_RIGHT or BIT_PADDING_BOTTOM or BIT_PADDING_LEFT or
+                BIT_BORDER_WIDTH or BIT_BORDER_STYLE or BIT_BORDER_COLOR or BIT_BORDER_RADIUS or
+                BIT_BOX_SHADOW or BIT_TEXT_SHADOW or BIT_FONT_SIZE or BIT_FONT_WEIGHT or
+                BIT_FLEX_DIRECTION or BIT_FLEX_WRAP or BIT_JUSTIFY_CONTENT or BIT_ALIGN_ITEMS or
+                BIT_ALIGN_SELF or BIT_FLEX_GROW or BIT_FLEX_SHRINK or BIT_FLEX_BASIS or BIT_ORDER
+
+        private val TRACKED_NON_BOX_HIGH_MASK: Long =
+            BIT_GAP or BIT_ROW_GAP or BIT_COLUMN_GAP or
+                BIT_OVERFLOW or BIT_OVERFLOW_X or BIT_OVERFLOW_Y or
+                BIT_CURSOR or BIT_POINTER_EVENTS or BIT_ASPECT_RATIO or
+                BIT_Z_INDEX or BIT_TRANSFORM or BIT_FILTER or BIT_BACKDROP_FILTER
+
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val SPACING_SCALE_PX = intArrayOf(0, 4, 8, 16, 24, 48)
         private fun spacingTokens(prefix: String): Array<String> = Array(6) { "$prefix-$it" }
@@ -1608,6 +2293,27 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         private val TOKENS_GY = spacingTokens("gy")
         private val TOKENS_COLUMN_GAP = spacingTokens("column-gap")
         private val TOKENS_GX = spacingTokens("gx")
+
+        private val LAYOUT_UTILITY_EXACT_TOKENS = arrayOf(
+            "row", "col", "card", "alert", "badge", "small", "lead", "clearfix",
+            "visible", "invisible", "visually-hidden", "border", "modal", "container",
+            "nav", "tabs", "h1", "h2", "h3", "h4", "h5", "h6",
+            "btn", "form-control", "form-select", "input-group"
+        )
+        private val LAYOUT_UTILITY_PREFIXES = arrayOf(
+            "d-", "flex-", "justify-content-", "align-", "order-",
+            "gap-", "g-", "gx-", "gy-",
+            "p-", "px-", "py-", "pt-", "pb-", "ps-", "pe-",
+            "m-", "mx-", "my-", "mt-", "mb-", "ms-", "me-",
+            "w-", "h-", "mw-", "mh-", "min-vw-", "min-vh-", "vw-", "vh-",
+            "col-", "row-cols-", "offset-",
+            "position-", "top-", "bottom-", "start-", "end-", "translate-",
+            "overflow-", "ratio", "float-",
+            "text-nowrap", "text-wrap", "text-break", "text-truncate",
+            "fs-", "fw-", "lh-", "display-",
+            "border-", "btn-", "form-", "input-", "card-", "alert-",
+            "nav-", "tab-", "modal-", "gui-layer-", "container-", "fragment"
+        )
 
         private fun spacingTokenPx(tokens: Set<String>, candidates: Array<String>): Int? {
             if (tokens.isEmpty()) return null

@@ -7,9 +7,25 @@ import com.nexustools.genericui.component.dialog.SelectedFile
 import com.nexustools.genericui.enums.dialog.FileBrowserMode
 import com.nexustools.genericui.nativeimpl.dialog.FileBrowserDialogNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
+import java.awt.Component
 import java.io.File
 import javax.swing.JFileChooser
+import javax.swing.JFrame
 import javax.swing.filechooser.FileNameExtensionFilter
+
+internal interface SwingFileChooserHost {
+    fun canShowDialog(parentFrame: JFrame?): Boolean = parentFrame != null && parentFrame.isShowing
+    fun showSaveDialog(chooser: JFileChooser, parent: Component?): Int = chooser.showSaveDialog(parent)
+    fun showOpenDialog(chooser: JFileChooser, parent: Component?): Int = chooser.showOpenDialog(parent)
+    fun selectedFiles(chooser: JFileChooser): List<File> =
+        if (chooser.isMultiSelectionEnabled && chooser.selectedFiles.isNotEmpty()) {
+            chooser.selectedFiles.toList()
+        } else {
+            listOfNotNull(chooser.selectedFile)
+        }
+}
+
+private object DefaultSwingFileChooserHost : SwingFileChooserHost
 
 /**
  * Java Swing `javax.swing.JFileChooser` implementation of [FileBrowserDialogNativeImpl].
@@ -18,7 +34,11 @@ import javax.swing.filechooser.FileNameExtensionFilter
  * multi-selection ([FileBrowserMode.OPEN_MULTIPLE_FILES]), [FileNameExtensionFilter] populated
  * from [FileTypeFilter], initial directory/file name, and hidden files visibility.
  */
-class SwingFileBrowserDialogImpl : FileBrowserDialogNativeImpl {
+class SwingFileBrowserDialogImpl internal constructor(
+    private val host: SwingFileChooserHost
+) : FileBrowserDialogNativeImpl {
+
+    constructor() : this(DefaultSwingFileChooserHost)
 
     val fileChooser: JFileChooser = JFileChooser()
     private var lastCallback: FileBrowserCallback? = null
@@ -42,6 +62,8 @@ class SwingFileBrowserDialogImpl : FileBrowserDialogNativeImpl {
             JFileChooser.OPEN_DIALOG
         }
         fileChooser.isFileHidingEnabled = !request.showHiddenFiles
+        fileChooser.selectedFile = null
+        fileChooser.selectedFiles = emptyArray()
 
         if (!request.initialDirectory.isNullOrBlank()) {
             fileChooser.currentDirectory = File(request.initialDirectory)
@@ -68,18 +90,14 @@ class SwingFileBrowserDialogImpl : FileBrowserDialogNativeImpl {
         }
 
         val parentFrame = (parentWindow as? SwingWindowImpl)?.jFrame
-        if (parentFrame != null && parentFrame.isShowing) {
+        if (host.canShowDialog(parentFrame)) {
             val result = if (request.mode == FileBrowserMode.SAVE_FILE) {
-                fileChooser.showSaveDialog(parentFrame)
+                host.showSaveDialog(fileChooser, parentFrame)
             } else {
-                fileChooser.showOpenDialog(parentFrame)
+                host.showOpenDialog(fileChooser, parentFrame)
             }
             if (result == JFileChooser.APPROVE_OPTION) {
-                val files = if (fileChooser.isMultiSelectionEnabled && fileChooser.selectedFiles.isNotEmpty()) {
-                    fileChooser.selectedFiles.toList()
-                } else {
-                    listOfNotNull(fileChooser.selectedFile)
-                }
+                val files = host.selectedFiles(fileChooser)
                 if (files.isNotEmpty()) {
                     val activeFilter = swingFilters.firstOrNull { it.first == fileChooser.fileFilter }?.second
                     callback.onFilesSelected(files.map { toSelectedFile(it) }, activeFilter)

@@ -8,12 +8,16 @@ import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.linux.LinuxTabIconHelper
 import com.nexustools.genericui.style.color.BootstrapColorPalette
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.theme.SystemThemeDetector
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.coroutines.Job
 
 /**
  * Retained KDE button always wrapping a genuine **`QPushButton`** rendered natively by the active
@@ -27,6 +31,12 @@ open class KdeButtonNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QPushButton"),
     classPrefix: String = "btn"
 ) : DesktopButtonNativeImpl<KdeWidgetHandle>(nativeWidget, classPrefix) {
+
+    private var tintImageToThemeVal: Boolean = true
+    private var decodedIconBuffer: ImageBuffer? = null
+    private var activeIconLoadJob: Job? = null
+    private var iconLoadGeneration: Int = 0
+    private var lastIconKey: String? = null
 
     val isUsingNativeQPushButton: Boolean
         get() = nativeWidget.activeKdeWidgetType == "QPushButton"
@@ -49,10 +59,94 @@ open class KdeButtonNativeImpl(
         syncLabelAndStyleToLiveWidget()
     }
 
+    private fun resolveIconSizePx(): Int = when (styleSnapshot.size) {
+        BootstrapSize.SMALL -> 14
+        BootstrapSize.LARGE -> 18
+        else -> 16
+    }
+
+    private fun hasVisualIconSpec(): Boolean {
+        if (getIconResource() != null) return true
+        val icon = getIcon()?.trim().orEmpty()
+        return icon.isNotEmpty() && LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon)
+    }
+
     private fun buildDisplayLabel(): String {
-        val icon = getIcon()?.takeIf { it.isNotBlank() }
         val text = getText()
-        return if (icon != null && text.isNotEmpty()) "$icon $text" else (icon ?: text)
+        if (getIconResource() != null) return text
+        val icon = getIcon()?.trim()?.takeIf { it.isNotEmpty() }
+        return if (icon != null && !LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon)) {
+            if (text.isNotEmpty()) "$icon $text" else icon
+        } else {
+            text
+        }
+    }
+
+    private fun applyIconBufferToButton(ptr: COpaquePointer, rawBuf: ImageBuffer) {
+        val sz = resolveIconSizePx()
+        val isDark = SystemThemeDetector.resolveTheme(ThemeMode.AUTO) == ThemeMode.DARK
+        val bType = getType()?.takeIf { it != BootstrapType.NONE }
+            ?: getBackgroundType()?.takeIf { it != BootstrapType.NONE }
+        val customTint = if (bType != null && !isOutline() && bType != BootstrapType.LINK) {
+            BootstrapColorPalette.resolveForegroundOn(bType, isDark)
+        } else if (bType != null) {
+            BootstrapColorPalette.resolveColor(bType, isDark)
+        } else {
+            null
+        }
+        val prepared = LinuxTabIconHelper.prepareTabIconBuffer(
+            raw = rawBuf,
+            sizePx = sz,
+            tintToTheme = tintImageToThemeVal,
+            isDark = isDark,
+            customTint = customTint
+        )
+        KdeDynamicBindings.setAbstractButtonIconFromBuffer(ptr, prepared, sz)
+    }
+
+    private fun syncButtonIcon(ptr: COpaquePointer) {
+        val resId = getIconResource()
+        val icon = getIcon()?.trim().orEmpty()
+        val isImageSpec = resId != null || (icon.isNotEmpty() && LinuxTabIconHelper.looksLikeImageOrVectorSpec(icon))
+        if (!isImageSpec) {
+            activeIconLoadJob?.cancel()
+            activeIconLoadJob = null
+            decodedIconBuffer = null
+            lastIconKey = null
+            KdeDynamicBindings.clearAbstractButtonIcon(ptr)
+            return
+        }
+        val sz = resolveIconSizePx()
+        val key = if (resId != null) "res:${resId.id}@$sz" else "str:$icon@$sz"
+        val existingBuf = decodedIconBuffer
+        if (lastIconKey == key && existingBuf != null) {
+            applyIconBufferToButton(ptr, existingBuf)
+            return
+        }
+        activeIconLoadJob?.cancel()
+        activeIconLoadJob = null
+        val gen = ++iconLoadGeneration
+        decodedIconBuffer = null
+        lastIconKey = key
+        val onLoaded: (ImageBuffer) -> Unit = { buf ->
+            if (gen == iconLoadGeneration) {
+                decodedIconBuffer = buf
+                GenericUiThreading.runOnUi {
+                    if (gen == iconLoadGeneration && !isDisposed && !nativeWidget.kdeDestroyed) {
+                        val livePtr = nativeWidget.qWidgetPtr?.takeIf { KdeVTableBridge.isPeerAlive(it) }
+                        if (livePtr != null) {
+                            applyIconBufferToButton(livePtr, buf)
+                            KdeDynamicBindings.updateWidget(livePtr)
+                        }
+                    }
+                }
+            }
+        }
+        activeIconLoadJob = if (resId != null) {
+            LinuxTabIconHelper.launchLoadTabIconResource(resId, sz, onLoaded = onLoaded)
+        } else {
+            LinuxTabIconHelper.launchLoadTabIcon(icon, sz, onLoaded = onLoaded)
+        }
     }
 
     private fun syncLabelAndStyleToLiveWidget() {
@@ -86,6 +180,7 @@ open class KdeButtonNativeImpl(
                 KdeDynamicBindings.applyWidgetButtonPalette(ptr, buttonBg = accent, buttonFg = onAccent)
             }
         }
+        syncButtonIcon(ptr)
         KdeDynamicBindings.updateWidget(ptr)
     }
 
@@ -103,12 +198,25 @@ open class KdeButtonNativeImpl(
         syncLabelAndStyleToLiveWidget()
     }
 
+    override fun setIconResource(resId: ResourceID?) {
+        super.setIconResource(resId)
+        syncLabelAndStyleToLiveWidget()
+    }
+
+    override fun setTintImageToTheme(tintToTheme: Boolean) {
+        tintImageToThemeVal = tintToTheme
+        syncLabelAndStyleToLiveWidget()
+    }
+
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val base = super.measureIntrinsicSize(maxWidth, maxHeight)
         val label = buildDisplayLabel()
-        if (label.isEmpty()) return base
+        val hasIcon = hasVisualIconSpec()
+        if (label.isEmpty() && !hasIcon) return base
         val fontSize = lastComputedStyle?.fontSize?.resolvePx() ?: 14f
-        val measured = KdeDynamicBindings.measureTextSize(label, fontSize)
+        val measured = if (label.isNotEmpty()) KdeDynamicBindings.measureTextSize(label, fontSize) else (0.0 to 0.0)
+        val iconPx = if (hasIcon) resolveIconSizePx() else 0
+        val iconGap = if (hasIcon && label.isNotEmpty()) 6.0 else 0.0
         val padX = when (styleSnapshot.size) {
             BootstrapSize.SMALL -> 18.0
             BootstrapSize.LARGE -> 30.0
@@ -120,8 +228,8 @@ open class KdeButtonNativeImpl(
             else -> 14.0
         }
         return Size(
-            maxOf(base.width.toFloat(), (measured.first + padX).toFloat()),
-            maxOf(base.height.toFloat(), (measured.second + padY).toFloat())
+            maxOf(base.width.toFloat(), (measured.first + iconPx + iconGap + padX).toFloat()),
+            maxOf(base.height.toFloat(), (maxOf(measured.second, iconPx.toDouble()) + padY).toFloat())
         )
     }
 
@@ -148,6 +256,9 @@ open class KdeButtonNativeImpl(
     }
 
     override fun dispose() {
+        activeIconLoadJob?.cancel()
+        activeIconLoadJob = null
+        decodedIconBuffer = null
         nativeWidget.destroyQWidget()
         super.dispose()
     }

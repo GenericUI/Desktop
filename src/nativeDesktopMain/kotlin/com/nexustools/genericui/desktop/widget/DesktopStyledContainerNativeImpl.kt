@@ -3,9 +3,6 @@ package com.nexustools.genericui.desktop.widget
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.style.DesktopStyledWidgetDelegate
 import com.nexustools.genericui.nativeimpl.layout.StyledContainerNativeImpl
-import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
-import com.nexustools.genericui.style.css.ComponentStyle
-import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.style.policy.AestheticStylePolicy
 
@@ -20,10 +17,13 @@ open class DesktopStyledContainerNativeImpl<out W : DesktopNativeWidget>(
 
     private var delegateInitialized: Boolean = false
 
+    private val isBootstrapSpecificNonControl: Boolean =
+        AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, classPrefix)
+
     private val styledDelegate = DesktopStyledWidgetDelegate(
         owner = this,
         visualsAttributeKey = "styledContainerVisuals",
-        allowsBootstrapTypeTint = AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, classPrefix),
+        allowsBootstrapTypeTint = isBootstrapSpecificNonControl,
         onOpacitySynced = { op -> applyResolvedOpacity(op, notifyTree = false) },
         onStyleSynced = { notifyStyleSyncedIfReady() }
     )
@@ -34,10 +34,10 @@ open class DesktopStyledContainerNativeImpl<out W : DesktopNativeWidget>(
         delegateInitialized = true
     }
 
-    override fun syncStyleToNativeWidget() {
-        super<DesktopContainerNativeImpl>.syncStyleToNativeWidget()
+    override fun onSyncStyledDelegateAfterBaseStyleUpdate() {
         if (delegateInitialized) {
-            styledDelegate.syncToWidget()
+            styledDelegate.invalidate()
+            styledDelegate.syncToWidget(notifyHost = false)
         }
     }
 
@@ -55,26 +55,7 @@ open class DesktopStyledContainerNativeImpl<out W : DesktopNativeWidget>(
     override fun acceptsTypographyStyles(): Boolean = true
 
     override fun acceptsBootstrapSemanticColors(): Boolean =
-        isHostedInCustomStyleEngine() ||
-            AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, componentClassPrefix)
-
-    override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {
-        styledDelegate.invalidate()
-        super<DesktopContainerNativeImpl>.applyComponentBootstrap(bootstrap)
-        styledDelegate.syncToWidget()
-    }
-
-    override fun applyComponentStyle(style: ComponentStyle) {
-        styledDelegate.invalidate()
-        super<DesktopContainerNativeImpl>.applyComponentStyle(style)
-        styledDelegate.syncToWidget()
-    }
-
-    override fun applyComputedStyle(style: ComputedStyle) {
-        styledDelegate.invalidate()
-        super<DesktopContainerNativeImpl>.applyComputedStyle(style)
-        styledDelegate.syncToWidget()
-    }
+        isHostedInCustomStyleEngine() || isBootstrapSpecificNonControl
 
     override fun getStyledVisuals(): StyledVisualSpec = styledDelegate.resolveBaseVisuals()
 

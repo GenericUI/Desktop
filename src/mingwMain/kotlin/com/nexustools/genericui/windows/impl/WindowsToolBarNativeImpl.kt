@@ -39,7 +39,6 @@ class WindowsToolBarNativeImpl(
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
             val surface = Win32StyledWidgetHelper.resolveStyledSpecFromOwner(this)
-            val fallbackBg = if (dark) RgbaColor(32, 35, 42) else RgbaColor(246, 248, 250)
             val fallbackFg = if (dark) RgbaColor(240, 242, 247) else RgbaColor(28, 32, 38)
             val brandLabel = if (isBrandVisible() && brandTitleText.isNotBlank()) brandTitleText else null
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
@@ -48,7 +47,7 @@ class WindowsToolBarNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = surface.backgroundColor ?: fallbackBg,
+                    backgroundColor = resolveToolBarSurfaceBg(dark, surface.backgroundColor),
                     textColor = surface.textColor ?: fallbackFg,
                     borderColor = surface.borderColor ?: if (dark) RgbaColor(58, 62, 70) else RgbaColor(218, 222, 228),
                     borderWidthPx = surface.borderWidthPx ?: 1f,
@@ -64,8 +63,15 @@ class WindowsToolBarNativeImpl(
                 alignLeft = true
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark ->
+            val surface = Win32StyledWidgetHelper.resolveStyledSpecFromOwner(this)
+            resolveToolBarSurfaceBg(dark, surface.backgroundColor)
+        }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveToolBarSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
+        explicit ?: if (dark) RgbaColor(32, 35, 42) else RgbaColor(246, 248, 250)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val w = (maxWidth?.toInt() ?: 480).coerceAtLeast(180)

@@ -20,7 +20,6 @@ import platform.windows.GetDC
 import platform.windows.GetDeviceCaps
 import platform.windows.GetModuleHandleW
 import platform.windows.GetProcAddress
-import platform.windows.GetWindowLongPtrW
 import platform.windows.HWND
 import platform.windows.InvalidateRect
 import platform.windows.IsWindow
@@ -124,8 +123,26 @@ class Win32OverflowScrollController(
     }
 
     fun updateOverflowMetrics(viewW: Int, viewH: Int, nextContentW: Int, nextContentH: Int) {
+        if (!showsScrollbarPolicy(overflowX) &&
+            !showsScrollbarPolicy(overflowY) &&
+            !shownVert &&
+            !shownHorz &&
+            scrollX == 0 &&
+            scrollY == 0 &&
+            (owner.nativeWidget.dwStyle and (WS_VSCROLL.toLong() or WS_HSCROLL.toLong())) == 0L
+        ) {
+            viewportW = viewW.coerceAtLeast(0)
+            viewportH = viewH.coerceAtLeast(0)
+            contentW = max(viewportW, nextContentW.coerceAtLeast(0))
+            contentH = max(viewportH, nextContentH.coerceAtLeast(0))
+            return
+        }
         val hwnd = owner.nativeWidget.hwnd
-        val client = resolveViewportSize(hwnd, fallbackW = viewW, fallbackH = viewH)
+        val client = if (Win32ControlMessageRouter.batchingHostLayoutDepth > 0 && viewW > 0 && viewH > 0) {
+            Size(viewW, viewH)
+        } else {
+            resolveViewportSize(hwnd, fallbackW = viewW, fallbackH = viewH)
+        }
         viewportW = client.width
         viewportH = client.height
         contentW = max(viewportW, nextContentW.coerceAtLeast(0))
@@ -254,7 +271,7 @@ class Win32OverflowScrollController(
         isUpdatingBars = true
         try {
             if (needV != shownVert ||
-                ((GetWindowLongPtrW(hwnd, platform.windows.GWL_STYLE).toInt() and WS_VSCROLL) != 0) != needV
+                ((owner.nativeWidget.dwStyle and WS_VSCROLL.toLong()) != 0L) != needV
             ) {
                 shownVert = needV
                 ShowScrollBar(hwnd, SB_VERT, if (needV) 1 else 0)
@@ -266,7 +283,7 @@ class Win32OverflowScrollController(
                 }
             }
             if (needH != shownHorz ||
-                ((GetWindowLongPtrW(hwnd, platform.windows.GWL_STYLE).toInt() and WS_HSCROLL) != 0) != needH
+                ((owner.nativeWidget.dwStyle and WS_HSCROLL.toLong()) != 0L) != needH
             ) {
                 shownHorz = needH
                 ShowScrollBar(hwnd, SB_HORZ, if (needH) 1 else 0)
@@ -279,6 +296,7 @@ class Win32OverflowScrollController(
             }
 
             val si = scratchScrollInfo ?: nativeHeap.alloc<SCROLLINFO>().also { scratchScrollInfo = it }
+            val fRedraw = if (Win32ControlMessageRouter.batchingHostLayoutDepth > 0) 0 else 1
             if (needV) {
                 val vMax = max(contentH - 1, 0)
                 val vPage = viewH.coerceAtLeast(1)
@@ -295,7 +313,7 @@ class Win32OverflowScrollController(
                     si.nMax = vMax
                     si.nPage = vPage.toUInt()
                     si.nPos = vPos
-                    SetScrollInfo(hwnd, SB_VERT, si.ptr, 1)
+                    SetScrollInfo(hwnd, SB_VERT, si.ptr, fRedraw)
                 }
             }
             if (needH) {
@@ -314,7 +332,7 @@ class Win32OverflowScrollController(
                     si.nMax = hMax
                     si.nPage = hPage.toUInt()
                     si.nPos = hPos
-                    SetScrollInfo(hwnd, SB_HORZ, si.ptr, 1)
+                    SetScrollInfo(hwnd, SB_HORZ, si.ptr, fRedraw)
                 }
             }
         } finally {

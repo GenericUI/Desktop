@@ -66,7 +66,7 @@ object LinuxTitleBarProfileManager {
             menuBarRendersAsNavbar = false,
             menuBarMergesIntoTitleNavbar = false,
             defaultControlsPlacement = defaultPlacement,
-            prefersBlurredTranslucentOverlayTitleBar = false
+            prefersTranslucentCustomTitleBarBackdrop = false
         )
     }
 

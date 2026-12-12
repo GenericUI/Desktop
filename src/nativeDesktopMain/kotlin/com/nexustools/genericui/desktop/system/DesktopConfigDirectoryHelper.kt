@@ -386,27 +386,4 @@ object DesktopConfigDirectoryHelper {
         resolveLocalAssetFilePath(uriOrPath)
             ?.let { readBytesFromFile(it) }
             ?.takeIf { it.isNotEmpty() }
-
-    /**
-     * Downloads remote `http://` or `https://` bytes using the OS `curl` utility into [tempFilePath]
-     * and returns the downloaded bytes.
-     */
-    fun fetchHttpUrlBytes(url: String, tempFilePath: String): ByteArray? {
-        val safeUrl = url.replace("\"", "")
-        val safeTemp = tempFilePath.replace("\"", "")
-        val isWindows = safeTemp.contains('\\') || (safeTemp.length >= 2 && safeTemp[1] == ':')
-        val cmd = if (isWindows) {
-            "curl -sL -f --max-time 15 -o \"$safeTemp\" \"$safeUrl\" >nul 2>nul"
-        } else {
-            "curl -sL -f --max-time 15 -o \"$safeTemp\" \"$safeUrl\" >/dev/null 2>&1"
-        }
-        val exitCode = platform.posix.system(cmd)
-        if (exitCode != 0) {
-            deleteFile(safeTemp)
-            return null
-        }
-        val bytes = readBytesFromFile(safeTemp)
-        deleteFile(safeTemp)
-        return bytes?.takeIf { it.isNotEmpty() }
-    }
 }

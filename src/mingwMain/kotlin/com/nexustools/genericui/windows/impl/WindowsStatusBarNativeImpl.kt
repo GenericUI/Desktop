@@ -45,7 +45,6 @@ class WindowsStatusBarNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            val fallbackBg = if (dark) RgbaColor(28, 30, 36) else RgbaColor(242, 244, 247)
             val fallbackBorder = if (dark) RgbaColor(54, 58, 66) else RgbaColor(216, 220, 226)
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
@@ -53,7 +52,7 @@ class WindowsStatusBarNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = resolved.backgroundColor ?: fallbackBg,
+                    backgroundColor = resolveStatusBarSurfaceBg(dark, resolved.backgroundColor),
                     borderColor = resolved.borderColor ?: fallbackBorder,
                     borderWidthPx = resolved.borderWidthPx ?: 1f,
                     borderRadiusPx = 0f,
@@ -62,8 +61,20 @@ class WindowsStatusBarNativeImpl(
                 isDark = dark
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark ->
+            val resolved = Win32StyledWidgetHelper.resolveEffectiveVisualSpec(
+                nativeWidget,
+                this,
+                "GenericUISemanticSurfaceW",
+                dark
+            )
+            resolveStatusBarSurfaceBg(dark, resolved.backgroundColor)
+        }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
+
+    private fun resolveStatusBarSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
+        explicit ?: if (dark) RgbaColor(28, 30, 36) else RgbaColor(242, 244, 247)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size =
         Size((maxWidth?.toInt() ?: 480).coerceAtLeast(160), 28)

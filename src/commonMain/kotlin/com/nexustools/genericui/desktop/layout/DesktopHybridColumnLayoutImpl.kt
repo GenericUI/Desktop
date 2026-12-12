@@ -9,7 +9,7 @@ import com.nexustools.genericui.geometry.Size
  * Desktop implementation of [com.nexustools.genericui.component.layout.HybridColumnLayoutImpl].
  *
  * Desktop implements only the large-screen multi-column layout ([HybridLayoutMode.COLUMNS], or
- * [HybridLayoutMode.FULLSCREEN] / [HybridLayoutMode.PIP] when explicitly active) and never collapses
+ * [HybridLayoutMode.FULLSCREEN] / [HybridLayoutMode.ISOLATED] when explicitly active) and never collapses
  * into small-screen [HybridLayoutMode.SINGLE], while enforcing `minRequiredWindowSize`.
  */
 open class DesktopHybridColumnLayoutImpl(
@@ -26,7 +26,7 @@ open class DesktopHybridColumnLayoutImpl(
         viewportHeightDp: Float,
         smallestScreenWidthDp: Int
     ): HybridLayoutMode = when {
-        layout.isInPictureInPictureMode -> HybridLayoutMode.PIP
+        layout.forcedLayoutMode == HybridLayoutMode.ISOLATED -> HybridLayoutMode.ISOLATED
         layout.isFullscreen -> HybridLayoutMode.FULLSCREEN
         else -> HybridLayoutMode.COLUMNS
     }

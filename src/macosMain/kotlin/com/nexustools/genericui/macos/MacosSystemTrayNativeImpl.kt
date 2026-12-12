@@ -18,7 +18,10 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
+import com.nexustools.genericui.net.GenericUiHttpClient
+import com.nexustools.genericui.net.RemoteImageRequiresAsyncLoadException
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.coroutines.Job
 import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.useContents
@@ -64,6 +67,7 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     private var contextMenuDirty: Boolean = false
     private var lastSyncedContextMenu: ContextMenuNativeImpl<*>? = null
     private var lastSyncedMenuSignature: String? = null
+    private var iconLoadJob: Job? = null
 
     internal var menuRebuildCountForTesting: Int = 0
         private set
@@ -85,11 +89,39 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     override fun setIcon(iconPathOrUrl: String?) {
         super.setIcon(iconPathOrUrl)
         scheduleSyncNativeStatusItem(forceRebuildMenu = false)
+        triggerAsyncIconRefreshIfNeeded()
     }
 
     override fun setMacosIcon(iconPathOrUrl: String?) {
         explicitMacosIconPath = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() }
         scheduleSyncNativeStatusItem(forceRebuildMenu = false)
+        triggerAsyncIconRefreshIfNeeded()
+    }
+
+    private fun triggerAsyncIconRefreshIfNeeded() {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
+        val effectiveUrl = (explicitMacosIconPath ?: iconPath)?.trim()
+        if (!effectiveUrl.isNullOrEmpty() &&
+            (effectiveUrl.startsWith("http://", ignoreCase = true) || effectiveUrl.startsWith("https://", ignoreCase = true)) &&
+            GenericUiHttpClient.peekFreshBytes(effectiveUrl) == null
+        ) {
+            iconLoadJob = ImageLoader.launchLoad(
+                source = ImageSource.fromUrl(effectiveUrl),
+                options = ImageDecodeOptions(
+                    targetWidth = TRAY_SUPERSAMPLE_SIZE,
+                    targetHeight = TRAY_SUPERSAMPLE_SIZE,
+                    antialiasing = true
+                ),
+                onLoaded = {
+                    val current = (explicitMacosIconPath ?: iconPath)?.trim()
+                    if (!isDisposed && current == effectiveUrl) {
+                        scheduleSyncNativeStatusItem(forceRebuildMenu = false)
+                    }
+                },
+                onError = {}
+            )
+        }
     }
 
     override fun setTooltip(tooltip: String?) {
@@ -114,6 +146,8 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     }
 
     override fun dispose() {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         activeTrayInstances.remove(this)
         super.dispose()
         menuActionTarget.clearActions()
@@ -368,14 +402,18 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                     isRemoteOrFileUrl -> ImageSource.fromUrl(raw)
                     else -> ImageSource.fromResource(raw)
                 }
-                ImageLoader.activeNativeCodec?.decode(
-                    source,
-                    ImageDecodeOptions(
-                        targetWidth = TRAY_SUPERSAMPLE_SIZE,
-                        targetHeight = TRAY_SUPERSAMPLE_SIZE,
-                        antialiasing = true
+                try {
+                    ImageLoader.activeNativeCodec?.decode(
+                        source,
+                        ImageDecodeOptions(
+                            targetWidth = TRAY_SUPERSAMPLE_SIZE,
+                            targetHeight = TRAY_SUPERSAMPLE_SIZE,
+                            antialiasing = true
+                        )
                     )
-                )
+                } catch (_: RemoteImageRequiresAsyncLoadException) {
+                    null
+                }
             }
         }
 

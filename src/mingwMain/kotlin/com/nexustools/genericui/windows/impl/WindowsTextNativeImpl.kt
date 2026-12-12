@@ -10,10 +10,12 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.windows.Win32ControlMessageRouter
 import com.nexustools.genericui.windows.Win32HwndHandle
+import com.nexustools.genericui.windows.Win32LayeredStageHostHwnd
 import com.nexustools.genericui.windows.Win32RetainedControlPaintCache
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
 import platform.windows.GWL_STYLE
 import platform.windows.GetWindowLongPtrW
+import platform.windows.HFONT
 import platform.windows.InvalidateRect
 import platform.windows.IsWindow
 import platform.windows.NM_CLICK
@@ -30,7 +32,6 @@ import platform.windows.SWP_NOSIZE
 import platform.windows.SWP_NOZORDER
 import platform.windows.SetWindowLongPtrW
 import platform.windows.SetWindowPos
-import platform.windows.UpdateWindow
 import platform.windows.WM_LBUTTONDOWN
 import platform.windows.WS_CHILD
 import platform.windows.WS_CLIPSIBLINGS
@@ -48,6 +49,11 @@ class WindowsTextNativeImpl(
 ) : DesktopTextNativeImpl<Win32HwndHandle>(widget, tagName, classPrefix) {
 
     private var pressClickDispatched: Boolean = false
+    private var lastMeasuredIsBadge: Boolean = false
+    private var lastMeasuredText: String? = null
+    private var lastMeasuredFont: HFONT? = null
+    private var lastMeasuredMaxW: Float? = null
+    private var lastMeasuredSize: Size? = null
 
     init {
         nativeWidget.attributes["nativeImpl"] = this
@@ -201,39 +207,113 @@ class WindowsTextNativeImpl(
     }
 
     private fun isInsideStageHost(): Boolean {
-        var cur: DesktopNativeWidget? = nativeWidget.parentWidget
-        while (cur != null) {
-            val handle = cur as? Win32HwndHandle
-            if (handle?.actualWin32ClassName == "GenericUILayeredStageHostW" ||
-                cur.attributes["isLayeredStageHost"] == true ||
-                cur.attributes["interactiveSurfaceHost"] == true ||
-                cur.attributes["stageOverlayHost"] == true
-            ) {
-                return true
-            }
-            cur = cur.parentWidget
+        if (!Win32LayeredStageHostHwnd.hasAnyStageHosts()) return false
+        val hwnd = nativeWidget.hwnd
+        if (hwnd != null && Win32LayeredStageHostHwnd.isDescendantOfStageHost(hwnd)) {
+            return true
         }
-        return false
+        return nativeWidget.isInsideIsolatedStageSubtree()
     }
 
     override fun setText(text: String) {
+        if (textContent == text && nativeWidget.hwnd != null) return
+        val hwnd = nativeWidget.hwnd
+        if (hwnd != null &&
+            IsWindow(hwnd) != 0 &&
+            nativeWidget.bounds.width > 0 &&
+            nativeWidget.bounds.height > 0 &&
+            isInsideStageHost() &&
+            resolveWin32ClassName() == "Static" &&
+            !text.contains('\n') &&
+            !textContent.contains('\n')
+        ) {
+            val resolvedFont = nativeWidget.fontHandle ?: Win32ControlMessageRouter.resolveUiFontForImpl(this)
+            val prevSize = if (lastMeasuredText == textContent &&
+                lastMeasuredFont == resolvedFont &&
+                lastMeasuredMaxW == null &&
+                lastMeasuredSize != null
+            ) {
+                lastMeasuredSize!!
+            } else {
+                Win32RetainedControlSupport.measureTextSize(
+                    text = textContent,
+                    fontHandle = resolvedFont,
+                    maxWidthPx = null,
+                    extraW = 4,
+                    extraH = 4,
+                    minW = 8,
+                    minH = 18
+                )
+            }
+            val newSize = Win32RetainedControlSupport.measureTextSize(
+                text = text,
+                fontHandle = resolvedFont,
+                maxWidthPx = null,
+                extraW = 4,
+                extraH = 4,
+                minW = 8,
+                minH = 18
+            )
+            lastMeasuredText = text
+            lastMeasuredFont = resolvedFont
+            lastMeasuredMaxW = null
+            lastMeasuredSize = newSize
+            val fitsExistingBoundsCleanly = newSize == prevSize || (
+                newSize.height == prevSize.height &&
+                    newSize.width <= nativeWidget.bounds.width &&
+                    prevSize.width <= nativeWidget.bounds.width &&
+                    kotlin.math.abs(newSize.width - prevSize.width) <= 4
+                )
+            if (fitsExistingBoundsCleanly) {
+                textContent = text
+                nativeWidget.putQuietVisualAttr("text", text)
+                Win32RetainedControlSupport.setWindowTextIfChanged(
+                    hwnd,
+                    formatTextForClass("Static", text)
+                )
+                InvalidateRect(hwnd, null, 0)
+                return
+            }
+            super.setText(text)
+            syncControlClassIfNeeded()
+            Win32RetainedControlSupport.setWindowTextIfChanged(
+                hwnd,
+                formatTextForClass(nativeWidget.actualWin32ClassName, text)
+            )
+            if (IsWindow(hwnd) != 0) {
+                if (newSize.width < prevSize.width || newSize.height < prevSize.height) {
+                    val parent = nativeWidget.parentHwnd
+                    if (parent != null && IsWindow(parent) != 0) {
+                        InvalidateRect(parent, null, 0)
+                    }
+                }
+                InvalidateRect(hwnd, null, 0)
+            }
+            return
+        }
         super.setText(text)
         syncControlClassIfNeeded()
-        val hwnd = nativeWidget.hwnd ?: return
+        val currentHwnd = nativeWidget.hwnd ?: return
         Win32RetainedControlSupport.setWindowTextIfChanged(
-            hwnd,
+            currentHwnd,
             formatTextForClass(nativeWidget.actualWin32ClassName, text)
         )
-        if (IsWindow(hwnd) != 0) {
+        if (IsWindow(currentHwnd) != 0) {
             if (isInsideStageHost()) {
                 val parent = nativeWidget.parentHwnd
                 if (parent != null && IsWindow(parent) != 0) {
                     InvalidateRect(parent, null, 0)
                 }
-                InvalidateRect(hwnd, null, 0)
+                InvalidateRect(currentHwnd, null, 0)
             } else {
-                InvalidateRect(hwnd, null, 1)
-                UpdateWindow(hwnd)
+                val bErase = if (nativeWidget.isTransparentCtlColor ||
+                    nativeWidget.actualWin32ClassName.startsWith("GenericUI")
+                ) {
+                    0
+                } else {
+                    1
+                }
+                InvalidateRect(currentHwnd, null, bErase)
             }
         }
     }
@@ -241,7 +321,15 @@ class WindowsTextNativeImpl(
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val isBadge = resolveWin32ClassName() == "GenericUIBadgeW"
         val resolvedFont = nativeWidget.fontHandle ?: Win32ControlMessageRouter.resolveUiFontForImpl(this)
-        return Win32RetainedControlSupport.measureTextSize(
+        if (lastMeasuredIsBadge == isBadge &&
+            lastMeasuredText == textContent &&
+            lastMeasuredFont == resolvedFont &&
+            (isBadge || lastMeasuredMaxW == maxWidth) &&
+            lastMeasuredSize != null
+        ) {
+            return lastMeasuredSize!!
+        }
+        val measured = Win32RetainedControlSupport.measureTextSize(
             text = textContent,
             fontHandle = resolvedFont,
             maxWidthPx = if (isBadge) null else maxWidth,
@@ -250,6 +338,12 @@ class WindowsTextNativeImpl(
             minW = if (isBadge) 28 else 8,
             minH = if (isBadge) 20 else 18
         )
+        lastMeasuredIsBadge = isBadge
+        lastMeasuredText = textContent
+        lastMeasuredFont = resolvedFont
+        lastMeasuredMaxW = if (isBadge) null else maxWidth
+        lastMeasuredSize = measured
+        return measured
     }
 
     override fun onNativeBoundsChanged(rect: Rect) {
@@ -288,11 +382,6 @@ class WindowsTextNativeImpl(
         syncControlClassIfNeeded()
         syncStaticTextAlignment()
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = true)
-        nativeWidget.hwnd?.let { hwnd ->
-            if (IsWindow(hwnd) != 0) {
-                InvalidateRect(hwnd, null, if (isInsideStageHost()) 0 else 1)
-            }
-        }
     }
 
     override fun dispose() {

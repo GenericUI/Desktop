@@ -267,7 +267,7 @@ internal class MacosWindowSession(
             }
         }
         if (updated || forceRefresh) {
-            MacosSurfaceLayerSupport.refreshBackdropForVideoFrameIfIntersecting(nsWindow, stageViews)
+            MacosSurfaceLayerSupport.refreshBackdropForSurfaceFrameIfIntersecting(nsWindow, stageViews)
         }
         return updated
     }

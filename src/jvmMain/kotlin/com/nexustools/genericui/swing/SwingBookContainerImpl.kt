@@ -17,13 +17,26 @@ import javax.swing.BoxLayout
 import javax.swing.JComponent
 import javax.swing.JPanel
 
+internal interface SwingBookPrintHost {
+    fun canPrint(component: JComponent): Boolean = !GraphicsEnvironment.isHeadless() && component.isShowing
+    fun createPrinterJob(): PrinterJob = PrinterJob.getPrinterJob()
+    fun setPrintable(job: PrinterJob, printable: Printable, pageFormat: PageFormat) =
+        job.setPrintable(printable, pageFormat)
+    fun showPrintDialog(job: PrinterJob): Boolean = job.printDialog()
+    fun executePrint(job: PrinterJob) = job.print()
+}
+
+private object DefaultSwingBookPrintHost : SwingBookPrintHost
+
 /**
  * Java Swing (`javax.swing.JPanel` + `java.awt.print.PrinterJob`) implementation of [BookContainerNativeImpl].
  *
  * Uses the system's native print dialog (`PrinterJob.printDialog()`), which supports printing to physical
  * printers or saving to PDF via the operating system's native print dialog.
  */
-class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
+class SwingBookContainerImpl internal constructor(
+    private val printHost: SwingBookPrintHost
+) : SwingBaseContainerNativeImpl(
     JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         background = Color.WHITE
@@ -31,6 +44,8 @@ class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
     },
     "book-container"
 ), BookContainerNativeImpl<JComponent> {
+
+    constructor() : this(DefaultSwingBookPrintHost)
 
     private var currentPageSize: PrintPageSize = PrintPageSize.A4
     private var currentOrientation: PrintPageOrientation = PrintPageOrientation.PORTRAIT
@@ -118,12 +133,12 @@ class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
         nativeWidget.putClientProperty("genericui.printCount", printCount)
         nativeWidget.putClientProperty("genericui.lastPrintedTitle", documentTitle)
 
-        if (GraphicsEnvironment.isHeadless() || !nativeWidget.isShowing) {
+        if (!printHost.canPrint(nativeWidget)) {
             return true
         }
 
         return try {
-            val job = PrinterJob.getPrinterJob()
+            val job = printHost.createPrinterJob()
             job.jobName = documentTitle.ifBlank { "Document" }
             val pageFormat = job.defaultPage()
             pageFormat.orientation = if (orientation == PrintPageOrientation.LANDSCAPE) {
@@ -144,7 +159,8 @@ class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
             )
             pageFormat.paper = paper
 
-            job.setPrintable(
+            printHost.setPrintable(
+                job,
                 Printable { graphics, pf, pageIndex ->
                     val pageComponents = nativeWidget.components
                     val totalPages = pageComponents.size.coerceAtLeast(1)
@@ -166,8 +182,8 @@ class SwingBookContainerImpl : SwingBaseContainerNativeImpl(
                 pageFormat
             )
 
-            if (job.printDialog()) {
-                job.print()
+            if (printHost.showPrintDialog(job)) {
+                printHost.executePrint(job)
                 true
             } else {
                 false

@@ -6,6 +6,9 @@ import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.nativeimpl.content.ImageNativeImpl
+import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssFilter
@@ -24,7 +27,9 @@ open class DesktopImageNativeImpl<out W : DesktopNativeWidget>(
 ) : DesktopBaseNativeImpl<W>(nativeWidget, "img"), ImageNativeImpl<W> {
 
     protected var sourceUrlState: String? = null
+    protected var sourceResourceState: ResourceID? = null
     protected var placeholderUrlState: String? = "res://drawable/loading"
+    protected var placeholderResourceState: ResourceID? = Resources.LOADING_IMAGE
     protected var fallbackTextState: String? = null
     protected var objectFitState: ObjectFit = ObjectFit.CONTAIN
     protected var antialiasingState: Boolean = true
@@ -51,13 +56,15 @@ open class DesktopImageNativeImpl<out W : DesktopNativeWidget>(
                 return
             }
         }
-        if (sourceUrlState != url) {
+        if (sourceUrlState != url || sourceResourceState != null) {
             loadGeneration++
             activeLoadJob?.cancel()
             activeLoadJob = null
             loadedImageBuffer = null
             nativeWidget.attributes.remove("imageBuffer")
         }
+        sourceResourceState = null
+        nativeWidget.attributes.remove("sourceResourceId")
         sourceUrlState = url
         nativeWidget.attributes["sourceUrl"] = url
         if (!url.isNullOrBlank()) {
@@ -66,6 +73,34 @@ open class DesktopImageNativeImpl<out W : DesktopNativeWidget>(
             loadingState = false
             nativeWidget.attributes["isLoading"] = false
         }
+    }
+
+    override fun setSourceResource(resId: ResourceID?) {
+        if (sourceResourceState?.id != resId?.id) {
+            loadGeneration++
+            activeLoadJob?.cancel()
+            activeLoadJob = null
+            loadedImageBuffer = null
+            nativeWidget.attributes.remove("imageBuffer")
+        }
+        sourceResourceState = resId
+        if (resId == null) {
+            nativeWidget.attributes.remove("sourceResourceId")
+            sourceUrlState = null
+            nativeWidget.attributes["sourceUrl"] = null
+            loadingState = false
+            nativeWidget.attributes["isLoading"] = false
+            return
+        }
+        val resolvedUrl = ResourceResolver.getUrl(resId).takeIf { it.isNotBlank() }
+        sourceUrlState = resolvedUrl
+        nativeWidget.attributes["sourceResourceId"] = resId
+        if (resolvedUrl != null) {
+            nativeWidget.attributes["sourceUrl"] = resolvedUrl
+        } else {
+            nativeWidget.attributes.remove("sourceUrl")
+        }
+        onLoadListener?.invoke()
     }
 
     override fun getSourceUrl(): String? = sourceUrlState
@@ -97,8 +132,22 @@ open class DesktopImageNativeImpl<out W : DesktopNativeWidget>(
     }
 
     override fun setPlaceholderUrl(url: String?) {
+        placeholderResourceState = null
         placeholderUrlState = url
+        nativeWidget.attributes.remove("placeholderResourceId")
         nativeWidget.attributes["placeholderUrl"] = url
+    }
+
+    override fun setPlaceholderResource(resId: ResourceID?) {
+        placeholderResourceState = resId
+        val resolvedUrl = resId?.let { ResourceResolver.getUrl(it).takeIf { url -> url.isNotBlank() } }
+        placeholderUrlState = resolvedUrl
+        if (resId != null) {
+            nativeWidget.attributes["placeholderResourceId"] = resId
+        } else {
+            nativeWidget.attributes.remove("placeholderResourceId")
+        }
+        nativeWidget.attributes["placeholderUrl"] = resolvedUrl
     }
 
     override fun getPlaceholderUrl(): String? = placeholderUrlState

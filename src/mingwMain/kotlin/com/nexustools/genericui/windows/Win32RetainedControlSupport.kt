@@ -16,8 +16,11 @@ import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.toLong
+import platform.windows.CreateCompatibleDC
 import platform.windows.DT_CALCRECT
 import platform.windows.DT_NOPREFIX
 import platform.windows.DT_SINGLELINE
@@ -30,6 +33,7 @@ import platform.windows.GetDC
 import platform.windows.GetFocus
 import platform.windows.GetWindowTextLengthW
 import platform.windows.GetWindowTextW
+import platform.windows.HDC
 import platform.windows.HFONT
 import platform.windows.HWND
 import platform.windows.InvalidateRect
@@ -53,6 +57,22 @@ import kotlin.math.ceil
  * helper used uniformly by all `windows/impl/Windows*.kt` widgets (preventing hook duplication).
  */
 object Win32RetainedControlSupport {
+
+    private data class TextMeasureCacheKey(
+        val text: String,
+        val fontKey: Long,
+        val maxContentW: Int
+    )
+
+    private data class SingleLineTextMeasureKey(
+        val text: String,
+        val fontKey: Long
+    )
+
+    private val textMeasureCache = HashMap<TextMeasureCacheKey, Size>(256)
+    private val singleLineTextMeasureCache = HashMap<SingleLineTextMeasureKey, Size>(1024)
+    private var reusableMeasureDc: HDC? = null
+    private var scratchMeasureRect: RECT? = null
 
     fun initContainer(
         container: DesktopBaseContainerNativeImpl<*>,
@@ -82,8 +102,14 @@ object Win32RetainedControlSupport {
             isLayeredHost = isLayeredHost
         ).also { ctrl ->
             ctrl.onZOrderUpdated = { sorted ->
-                handle.hwnd?.let { parentHwnd ->
-                    Win32ControlMessageRouter.layoutChildrenBatch(parentHwnd, sorted)
+                if (Win32ControlMessageRouter.batchingHostLayoutDepth == 0) {
+                    handle.hwnd?.let { parentHwnd ->
+                        Win32ControlMessageRouter.layoutChildrenBatch(
+                            parentHwnd,
+                            sorted,
+                            useNoRedrawWithManualInvalidate = true
+                        )
+                    }
                 }
             }
         }
@@ -115,11 +141,36 @@ object Win32RetainedControlSupport {
 
         val currentHostHwnd = handle.hwnd ?: parentHwnd
         Win32InteractiveSurfaceHwnd.ensureSurfaceChildHwnd(childHandle, base)
-        Win32ControlMessageRouter.attachChildHwnd(childHandle, currentHostHwnd)
-        if (handle.lastAppliedW > 0 && handle.lastAppliedH > 0) {
-            container.layoutChildrenInBounds(handle.lastAppliedW.toFloat(), handle.lastAppliedH.toFloat())
+        val canBatchNow = handle.lastAppliedW > 0 &&
+            handle.lastAppliedH > 0 &&
+            Win32ControlMessageRouter.batchingHostLayoutDepth == 0
+        Win32ControlMessageRouter.attachChildHwnd(
+            child = childHandle,
+            parentHwnd = currentHostHwnd,
+            deferShowForLayout = canBatchNow
+        )
+        if (canBatchNow) {
+            Win32ControlMessageRouter.batchingHostLayoutDepth++
+            try {
+                container.layoutChildrenInBounds(handle.lastAppliedW.toFloat(), handle.lastAppliedH.toFloat())
+            } finally {
+                Win32ControlMessageRouter.batchingHostLayoutDepth--
+            }
+            val sorted = container.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
+            Win32ControlMessageRouter.layoutChildrenBatch(
+                parentHwnd = currentHostHwnd,
+                children = sorted,
+                offsetX = -container.getScrollX(),
+                offsetY = -container.getScrollY(),
+                recursive = true,
+                useNoRedrawWithManualInvalidate = true
+            )
+        } else {
+            if (handle.lastAppliedW > 0 && handle.lastAppliedH > 0) {
+                container.layoutChildrenInBounds(handle.lastAppliedW.toFloat(), handle.lastAppliedH.toFloat())
+            }
+            InvalidateRect(currentHostHwnd, null, 0)
         }
-        InvalidateRect(currentHostHwnd, null, 0)
         Win32NativeWindowHost.requestCoalescedNonOverlayLayoutSync()
     }
 
@@ -130,10 +181,35 @@ object Win32RetainedControlSupport {
     ) {
         val childHandle = childImpl.nativeWidget as? Win32HwndHandle
         if (childHandle != null) {
-            Win32ControlMessageRouter.detachChildHwnd(childHandle)
+            Win32ControlMessageRouter.detachChildHwnd(
+                child = childHandle,
+                parkToHiddenHost = true,
+                suppressRedraw = true
+            )
         }
         if (handle.lastAppliedW > 0 && handle.lastAppliedH > 0) {
-            container.layoutChildrenInBounds(handle.lastAppliedW.toFloat(), handle.lastAppliedH.toFloat())
+            val canBatchNow = Win32ControlMessageRouter.batchingHostLayoutDepth == 0
+            if (canBatchNow) {
+                Win32ControlMessageRouter.batchingHostLayoutDepth++
+                try {
+                    container.layoutChildrenInBounds(handle.lastAppliedW.toFloat(), handle.lastAppliedH.toFloat())
+                } finally {
+                    Win32ControlMessageRouter.batchingHostLayoutDepth--
+                }
+                handle.hwnd?.let { parentHwnd ->
+                    val sorted = container.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
+                    Win32ControlMessageRouter.layoutChildrenBatch(
+                        parentHwnd = parentHwnd,
+                        children = sorted,
+                        offsetX = -container.getScrollX(),
+                        offsetY = -container.getScrollY(),
+                        recursive = true,
+                        useNoRedrawWithManualInvalidate = true
+                    )
+                }
+            } else {
+                container.layoutChildrenInBounds(handle.lastAppliedW.toFloat(), handle.lastAppliedH.toFloat())
+            }
         }
         handle.hwnd?.let { InvalidateRect(it, null, 0) }
         Win32NativeWindowHost.requestCoalescedNonOverlayLayoutSync()
@@ -145,7 +221,11 @@ object Win32RetainedControlSupport {
     ) {
         for (child in clearedChildren) {
             val childHandle = child.nativeWidget as? Win32HwndHandle ?: continue
-            Win32ControlMessageRouter.detachChildHwnd(childHandle)
+            Win32ControlMessageRouter.detachChildHwnd(
+                child = childHandle,
+                parkToHiddenHost = true,
+                suppressRedraw = true
+            )
         }
         handle.hwnd?.let { InvalidateRect(it, null, 0) }
         Win32NativeWindowHost.requestCoalescedNonOverlayLayoutSync()
@@ -263,6 +343,41 @@ object Win32RetainedControlSupport {
         }
     }
 
+    private fun measureRawTextSize(
+        text: String,
+        fontHandle: HFONT?,
+        maxContentW: Int
+    ): Size {
+        val measureDc = reusableMeasureDc ?: CreateCompatibleDC(null)?.also { reusableMeasureDc = it }
+        val hdc = measureDc ?: GetDC(null) ?: return Size(text.length * 8, 20)
+        return try {
+            val oldFont = if (fontHandle != null) SelectObject(hdc, fontHandle) else null
+            try {
+                val rc = scratchMeasureRect ?: nativeHeap.alloc<RECT>().also { scratchMeasureRect = it }
+                rc.left = 0
+                rc.top = 0
+                rc.right = maxContentW
+                rc.bottom = 0
+                val flags = if (maxContentW > 0) {
+                    DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX
+                } else {
+                    DT_CALCRECT or DT_SINGLELINE or DT_NOPREFIX
+                }
+                DrawTextW(hdc, text, -1, rc.ptr, flags.toUInt())
+                Size(
+                    (rc.right - rc.left).coerceAtLeast(0),
+                    (rc.bottom - rc.top).coerceAtLeast(0)
+                )
+            } finally {
+                if (oldFont != null) SelectObject(hdc, oldFont)
+            }
+        } finally {
+            if (hdc !== reusableMeasureDc) {
+                ReleaseDC(null, hdc)
+            }
+        }
+    }
+
     fun measureTextSize(
         text: String,
         fontHandle: HFONT?,
@@ -273,40 +388,60 @@ object Win32RetainedControlSupport {
         minH: Int = 0
     ): Size {
         if (text.isEmpty()) return Size(minW.coerceAtLeast(extraW), minH.coerceAtLeast(extraH))
-        val hdc = GetDC(null) ?: return Size(
-            (text.length * 8 + extraW).coerceAtLeast(minW),
-            (20 + extraH).coerceAtLeast(minH)
-        )
-        return try {
-            val oldFont = if (fontHandle != null) SelectObject(hdc, fontHandle) else null
-            try {
-                memScoped {
-                    val rc = alloc<RECT>()
-                    rc.left = 0
-                    rc.top = 0
-                    val maxContentW = if (maxWidthPx != null && maxWidthPx > extraW) {
-                        ceil(maxWidthPx - extraW).toInt().coerceAtLeast(16)
-                    } else {
-                        0
-                    }
-                    rc.right = maxContentW
-                    rc.bottom = 0
-                    val flags = if (maxContentW > 0) {
-                        DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX
-                    } else {
-                        DT_CALCRECT or DT_SINGLELINE or DT_NOPREFIX
-                    }
-                    DrawTextW(hdc, text, -1, rc.ptr, flags.toUInt())
-                    Size(
-                        (rc.right - rc.left + extraW).coerceAtLeast(minW),
-                        (rc.bottom - rc.top + extraH).coerceAtLeast(minH)
-                    )
-                }
-            } finally {
-                if (oldFont != null) SelectObject(hdc, oldFont)
-            }
-        } finally {
-            ReleaseDC(null, hdc)
+        val maxContentW = if (maxWidthPx != null && maxWidthPx > extraW) {
+            ceil(maxWidthPx - extraW).toInt().coerceAtLeast(16)
+        } else {
+            0
         }
+        val fontKey = fontHandle?.toLong() ?: 0L
+        if (maxContentW == 0) {
+            val singleKey = SingleLineTextMeasureKey(text, fontKey)
+            val cachedSingle = singleLineTextMeasureCache[singleKey]
+            val rawSingle = if (cachedSingle != null) {
+                cachedSingle
+            } else {
+                val measured = measureRawTextSize(text, fontHandle, 0)
+                if (singleLineTextMeasureCache.size >= 2048) {
+                    singleLineTextMeasureCache.clear()
+                }
+                singleLineTextMeasureCache[singleKey] = measured
+                measured
+            }
+            return Size(
+                (rawSingle.width + extraW).coerceAtLeast(minW),
+                (rawSingle.height + extraH).coerceAtLeast(minH)
+            )
+        }
+        val cacheKey = TextMeasureCacheKey(text, fontKey, maxContentW)
+        textMeasureCache[cacheKey]?.let { cached ->
+            return Size(
+                (cached.width + extraW).coerceAtLeast(minW),
+                (cached.height + extraH).coerceAtLeast(minH)
+            )
+        }
+        if (!text.contains('\n')) {
+            val singleKey = SingleLineTextMeasureKey(text, fontKey)
+            val naturalSize = singleLineTextMeasureCache[singleKey] ?: measureRawTextSize(text, fontHandle, 0).also {
+                if (singleLineTextMeasureCache.size >= 2048) {
+                    singleLineTextMeasureCache.clear()
+                }
+                singleLineTextMeasureCache[singleKey] = it
+            }
+            if (naturalSize.width <= maxContentW) {
+                return Size(
+                    (naturalSize.width + extraW).coerceAtLeast(minW),
+                    (naturalSize.height + extraH).coerceAtLeast(minH)
+                )
+            }
+        }
+        val rawSize = measureRawTextSize(text, fontHandle, maxContentW)
+        if (textMeasureCache.size >= 2048) {
+            textMeasureCache.clear()
+        }
+        textMeasureCache[cacheKey] = rawSize
+        return Size(
+            (rawSize.width + extraW).coerceAtLeast(minW),
+            (rawSize.height + extraH).coerceAtLeast(minH)
+        )
     }
 }

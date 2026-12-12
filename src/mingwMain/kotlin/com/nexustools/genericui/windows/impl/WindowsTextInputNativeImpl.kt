@@ -152,13 +152,18 @@ class WindowsTextInputNativeImpl(
             }
         }
 
+        val initialWin32Text = when {
+            !isEdit -> ""
+            kind == "textarea" -> normalizeToWin32Multiline(textValue)
+            else -> textValue
+        }
         val hwnd = if (replaceExisting) {
             Win32ControlMessageRouter.replaceChildHwndInPlace(
                 handle = nativeWidget,
                 owner = this,
                 newWin32ClassName = win32Class,
                 newDwStyle = style,
-                initialText = if (isEdit) textValue else "",
+                initialText = initialWin32Text,
                 installSubclass = installSub,
                 isNativeEditTarget = isEdit
             )
@@ -168,7 +173,7 @@ class WindowsTextInputNativeImpl(
                 owner = this,
                 win32ClassName = win32Class,
                 dwStyle = style,
-                initialText = if (isEdit) textValue else "",
+                initialText = initialWin32Text,
                 initialWidth = 180,
                 initialHeight = if (kind == "textarea") 96 else 30,
                 installSubclass = installSub,
@@ -252,7 +257,12 @@ class WindowsTextInputNativeImpl(
             else -> {
                 nativeWidget.onCommandCallback = { notifyCode, _, _ ->
                     if (!updating && notifyCode == EN_CHANGE) {
-                        val cur = Win32RetainedControlSupport.readWindowText(nativeWidget.hwnd)
+                        val raw = Win32RetainedControlSupport.readWindowText(nativeWidget.hwnd)
+                        val cur = if (resolveVariantKind() == "textarea") {
+                            normalizeFromWin32Multiline(raw)
+                        } else {
+                            raw
+                        }
                         if (textValue != cur) {
                             textValue = cur
                             nativeWidget.attributes["value"] = cur
@@ -300,12 +310,19 @@ class WindowsTextInputNativeImpl(
                         value.toIntOrNull()?.let { SendMessageW(b, UDM_SETPOS32.toUInt(), 0uL, it.toLong()) }
                     }
                 }
+                "textarea" -> Win32RetainedControlSupport.setWindowTextIfChanged(hwnd, normalizeToWin32Multiline(value))
                 else -> Win32RetainedControlSupport.setWindowTextIfChanged(hwnd, value)
             }
         } finally {
             updating = false
         }
     }
+
+    private fun normalizeToWin32Multiline(value: String): String =
+        value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+
+    private fun normalizeFromWin32Multiline(value: String): String =
+        value.replace("\r\n", "\n").replace("\r", "\n")
 
     override fun setPlaceholder(placeholder: String) {
         super.setPlaceholder(placeholder)

@@ -35,7 +35,10 @@ import platform.windows.NM_RCLICK
 import platform.windows.RECT
 import platform.windows.ReleaseCapture
 import platform.windows.SWP_NOACTIVATE
+import platform.windows.SWP_NOMOVE
+import platform.windows.SWP_NOSIZE
 import platform.windows.SWP_NOZORDER
+import platform.windows.SWP_SHOWWINDOW
 import platform.windows.SW_HIDE
 import platform.windows.SW_SHOWNOACTIVATE
 import platform.windows.SendMessageW
@@ -82,6 +85,10 @@ class WindowsTabContainerNativeImpl(
         private const val ODS_SELECTED_FLAG: Int = 0x0001
         private const val ODT_TAB_TYPE: Int = 101
         private const val WM_CAPTURECHANGED_MSG: Int = 0x0215
+        private const val SWP_NOREDRAW_FLAG: Int = 0x0008
+        private const val SWP_HIDEWINDOW_FLAG: Int = 0x0080
+        private const val SWP_NOOWNERZORDER_FLAG: Int = 0x0200
+        private const val SWP_NOSENDCHANGING_FLAG: Int = 0x0400
 
         private val cachedBrushes = HashMap<UInt, HBRUSH>()
 
@@ -236,11 +243,12 @@ class WindowsTabContainerNativeImpl(
             val isHovered = idx == hoveredTabIndex
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
 
-            val bgRef = when {
-                isSelected -> if (dark) Win32DwmUxThemeBridge.colorRefRgb(50, 54, 62) else Win32DwmUxThemeBridge.colorRefRgb(255, 255, 255)
-                isHovered -> if (dark) Win32DwmUxThemeBridge.colorRefRgb(43, 46, 53) else Win32DwmUxThemeBridge.colorRefRgb(236, 239, 244)
-                else -> if (dark) Win32DwmUxThemeBridge.colorRefRgb(32, 34, 39) else Win32DwmUxThemeBridge.colorRefRgb(243, 244, 246)
+            val bgColor = when {
+                isSelected -> if (dark) RgbaColor(50, 54, 62) else RgbaColor(255, 255, 255)
+                isHovered -> if (dark) RgbaColor(43, 46, 53) else RgbaColor(236, 239, 244)
+                else -> if (dark) RgbaColor(32, 34, 39) else RgbaColor(243, 244, 246)
             }
+            val bgRef = Win32DwmUxThemeBridge.colorRefRgb(bgColor.r, bgColor.g, bgColor.b)
             val fgColor = when {
                 isSelected -> if (dark) RgbaColor(242, 245, 250) else RgbaColor(17, 24, 39)
                 isHovered -> if (dark) RgbaColor(225, 229, 236) else RgbaColor(31, 41, 55)
@@ -295,7 +303,8 @@ class WindowsTabContainerNativeImpl(
                 closable = tabImpl?.closableVal == true,
                 closeHovered = idx == hoveredCloseIndex,
                 closePressed = idx == pressedCloseIndex,
-                isDark = dark
+                isDark = dark,
+                bgColor = bgColor
             )
             1L
         }
@@ -385,6 +394,17 @@ class WindowsTabContainerNativeImpl(
         InvalidateRect(hwnd, null, 0)
     }
 
+    private fun detachHostedTabItemHwnd(tabImpl: TabNativeImpl<*>?) {
+        val tabHandle = (tabImpl as? WindowsTabNativeImpl)?.nativeWidget ?: return
+        if (tabHandle.parentHwnd != null || (tabHandle.dwStyle and WS_VISIBLE.toLong()) != 0L) {
+            Win32ControlMessageRouter.detachChildHwnd(
+                child = tabHandle,
+                parkToHiddenHost = true,
+                suppressRedraw = true
+            )
+        }
+    }
+
     private fun syncTabControlItems() {
         val hwnd = nativeWidget.hwnd ?: return
         syncingSelection = true
@@ -397,7 +417,9 @@ class WindowsTabContainerNativeImpl(
                 val item = alloc<TCITEMW>()
                 item.mask = TCIF_TEXT.toUInt()
                 for (i in tabTitles.indices) {
-                    (tabImpls.getOrNull(i) as? WindowsTabNativeImpl)?.parentTabContainer = this@WindowsTabContainerNativeImpl
+                    val tabImpl = tabImpls.getOrNull(i)
+                    (tabImpl as? WindowsTabNativeImpl)?.parentTabContainer = this@WindowsTabContainerNativeImpl
+                    detachHostedTabItemHwnd(tabImpl)
                     val label = formatTabHeaderText(i)
                     item.pszText = label.wcstr.ptr
                     SendMessageW(hwnd, TCM_INSERTITEMW.toUInt(), i.toULong(), item.ptr.toLong())
@@ -429,25 +451,46 @@ class WindowsTabContainerNativeImpl(
         }
     }
 
-    private fun layoutPagesInDisplayRect() {
+    internal fun layoutPagesInDisplayRect(suppressRedraw: Boolean = false) {
         val hwnd = nativeWidget.hwnd ?: return
         val displayRect = computeContentDisplayRect()
         val insideBatch = Win32ControlMessageRouter.batchingHostLayoutDepth > 0
+        var anyChanged = false
         for (i in contentImpls.indices) {
             val content = contentImpls[i] as? DesktopBaseNativeImpl<*> ?: continue
             val contentHandle = content.nativeWidget as? Win32HwndHandle ?: continue
             val contentHwnd = contentHandle.hwnd ?: continue
             if (contentHandle.parentHwnd != hwnd) {
                 Win32ControlMessageRouter.attachChildHwnd(contentHandle, hwnd)
+                anyChanged = true
             }
             val isActive = i == selectedIndexVal && !isButtonTabIndex(i)
-            ShowWindow(contentHwnd, if (isActive) SW_SHOWNOACTIVATE else SW_HIDE)
+            val wasVisible = (contentHandle.dwStyle and WS_VISIBLE.toLong()) != 0L
+            if (wasVisible != isActive) {
+                SetWindowPos(
+                    contentHwnd,
+                    null,
+                    0,
+                    0,
+                    0,
+                    0,
+                    (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOOWNERZORDER_FLAG or
+                        (if (isActive) SWP_SHOWWINDOW else SWP_HIDEWINDOW_FLAG) or
+                        SWP_NOREDRAW_FLAG or SWP_NOSENDCHANGING_FLAG).toUInt()
+                )
+                Win32ControlMessageRouter.syncCachedVisibleBit(contentHandle, isActive)
+                anyChanged = true
+            }
             if (isActive) {
                 val boundsChanged = content.getBounds() != displayRect
                 if (boundsChanged) {
                     content.setBounds(displayRect)
                 }
-                if (insideBatch || !boundsChanged) {
+                val appliedChanged = contentHandle.lastAppliedX != displayRect.x ||
+                    contentHandle.lastAppliedY != displayRect.y ||
+                    contentHandle.lastAppliedW != displayRect.width ||
+                    contentHandle.lastAppliedH != displayRect.height
+                if (appliedChanged && (insideBatch || !boundsChanged)) {
                     SetWindowPos(
                         contentHwnd,
                         null,
@@ -455,19 +498,26 @@ class WindowsTabContainerNativeImpl(
                         displayRect.y,
                         displayRect.width,
                         displayRect.height,
-                        (SWP_NOZORDER or SWP_NOACTIVATE).toUInt()
+                        (SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOREDRAW_FLAG).toUInt()
                     )
                     contentHandle.lastAppliedX = displayRect.x
                     contentHandle.lastAppliedY = displayRect.y
                     contentHandle.lastAppliedW = displayRect.width
                     contentHandle.lastAppliedH = displayRect.height
+                    anyChanged = true
+                    if (content is com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>) {
+                        content.layoutChildrenInBounds(displayRect.width.toFloat(), displayRect.height.toFloat())
+                    }
+                } else if (!boundsChanged && appliedChanged) {
                     if (content is com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>) {
                         content.layoutChildrenInBounds(displayRect.width.toFloat(), displayRect.height.toFloat())
                     }
                 }
             }
         }
-        InvalidateRect(hwnd, null, 0)
+        if (!suppressRedraw && anyChanged) {
+            InvalidateRect(hwnd, null, 0)
+        }
     }
 
     private fun isButtonTabIndex(index: Int): Boolean =
@@ -475,12 +525,14 @@ class WindowsTabContainerNativeImpl(
 
     override fun addTabNative(tabImpl: TabNativeImpl<*>, contentImpl: NativeImpl<*>, index: Int) {
         (tabImpl as? WindowsTabNativeImpl)?.parentTabContainer = this
+        detachHostedTabItemHwnd(tabImpl)
         super.addTabNative(tabImpl, contentImpl, index)
         syncTabControlItems()
     }
 
     override fun addButtonTabNative(tabImpl: TabNativeImpl<*>, index: Int) {
         (tabImpl as? WindowsTabNativeImpl)?.parentTabContainer = this
+        detachHostedTabItemHwnd(tabImpl)
         super.addButtonTabNative(tabImpl, index)
         syncTabControlItems()
     }
@@ -492,6 +544,7 @@ class WindowsTabContainerNativeImpl(
 
     override fun updateTabNative(index: Int, tabImpl: TabNativeImpl<*>) {
         (tabImpl as? WindowsTabNativeImpl)?.parentTabContainer = this
+        detachHostedTabItemHwnd(tabImpl)
         super.updateTabNative(index, tabImpl)
         syncTabControlItems()
     }
@@ -596,6 +649,7 @@ class WindowsTabContainerNativeImpl(
     }
 
     override fun onNativeBoundsChanged(rect: Rect) {
+        if (Win32ControlMessageRouter.batchingHostLayoutDepth > 0) return
         Win32RetainedControlSupport.onLeafBoundsChanged(nativeWidget, rect)
         if (rect.width > 0 && rect.height > 0) {
             layoutPagesInDisplayRect()

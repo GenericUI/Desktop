@@ -1,8 +1,10 @@
 package com.nexustools.genericui.desktop.core
 
+import com.nexustools.genericui.component.layout.ContainerStackingMode
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.system.surface.SystemInteractiveSurfaceSpec
 
 /**
  * Base desktop native widget handle model encapsulating a platform-specific native pointer/handle
@@ -18,6 +20,8 @@ open class DesktopNativeWidget(
         set(value) {
             if (field != value) {
                 field = value
+                selfStructuralLayoutAttrVersion++
+                selfInteriorLayoutAttrVersion++
                 bumpAttrMutationVersion()
             }
         }
@@ -29,6 +33,8 @@ open class DesktopNativeWidget(
         set(value) {
             if (field != value) {
                 field = value
+                selfStructuralLayoutAttrVersion++
+                selfInteriorLayoutAttrVersion++
                 bumpAttrMutationVersion()
             }
         }
@@ -37,6 +43,8 @@ open class DesktopNativeWidget(
         set(value) {
             if (field != value) {
                 field = value
+                selfStructuralLayoutAttrVersion++
+                selfInteriorLayoutAttrVersion++
                 bumpAttrMutationVersion()
             }
         }
@@ -44,6 +52,8 @@ open class DesktopNativeWidget(
         set(value) {
             if (field != value) {
                 field = value
+                selfStructuralLayoutAttrVersion++
+                selfInteriorLayoutAttrVersion++
                 bumpAttrMutationVersion()
             }
         }
@@ -88,6 +98,60 @@ open class DesktopNativeWidget(
         cachedNormalizedTagName = normalized
         cachedNormalizedTagVer = ver
         return normalized
+    }
+
+    internal fun putQuietVisualAttr(key: String, value: Any?) {
+        withAttrLock {
+            val existed = backingAttributes.containsKey(key)
+            val old = backingAttributes.put(key, value)
+            if (!existed || old != value) {
+                rawAttrWriteVersion++
+            }
+            updateFastAttrFlagsLocked(key)
+        }
+    }
+
+    private fun updateFastAttrFlagsLocked(key: String) {
+        when (key) {
+            "transform", "transform2D" -> {
+                hasTransformAttribute = backingAttributes["transform"] != null || backingAttributes["transform2D"] != null
+            }
+            "backdrop-filter", "-webkit-backdrop-filter", "backdropFilter", "backdropBlurPx" -> {
+                hasBackdropOverrideAttr = backingAttributes["backdrop-filter"] != null ||
+                    backingAttributes["-webkit-backdrop-filter"] != null ||
+                    backingAttributes["backdropFilter"] != null ||
+                    backingAttributes["backdropBlurPx"] != null
+            }
+            "chromiumTabFillet" -> {
+                hasChromiumTabFilletAttr = backingAttributes["chromiumTabFillet"] == true
+            }
+            "styledVisuals" -> {
+                cachedStyledVisuals = backingAttributes["styledVisuals"]
+            }
+            else -> if (isLayoutStringAttrKey(key)) {
+                hasAnyLayoutStringAttr = if (backingAttributes[key] != null) {
+                    true
+                } else {
+                    backingAttributes.entries.any { it.value != null && isLayoutStringAttrKey(it.key) }
+                }
+            }
+        }
+    }
+
+    private fun isLayoutStringAttrKey(key: String): Boolean = when (key) {
+        "display", "flexDirection", "flexWrap", "justifyContent", "alignItems",
+        "position", "zIndex", "aspectRatio",
+        "styleWidth", "styleHeight", "styleMinWidth", "styleMinHeight", "styleMaxWidth", "styleMaxHeight",
+        "styleTop", "styleRight", "styleBottom", "styleLeft",
+        "flexGrow", "flexShrink", "flexBasis", "gapPx", "rowGapPx", "columnGapPx",
+        "data-genericui-tag", "tagName", "htmlTag",
+        "spacerFill", "spacerWeight", "spacerWidthPx", "spacerHeightPx",
+        "data-stack-weight", "data-stack-aspect-ratio", "data-stack-shrink-cross",
+        "borderWidthPx", "isLayeredHost", "layerSizingMode", "layerRole", "layerAlignment",
+        "layerOffsetXPx", "offsetXPx", "layerOffsetYPx", "offsetYPx",
+        "layerLeftPercent", "leftPercent", "layerTopPercent", "topPercent",
+        "layerRightPx", "rightPx", "layerBottomPx", "bottomPx", "layerZIndex" -> true
+        else -> false
     }
 
     fun snapshotAttributesMap(): Map<String, Any?> = withAttrLock {
@@ -158,7 +222,6 @@ open class DesktopNativeWidget(
 
         override fun put(key: String, value: Any?): Any? {
             var changed = false
-            val isTransformKey = key == "transform" || key == "transform2D"
             val prev = withAttrLock {
                 val existed = backingAttributes.containsKey(key)
                 val old = backingAttributes.put(key, value)
@@ -166,27 +229,37 @@ open class DesktopNativeWidget(
                     rawAttrWriteVersion++
                     changed = true
                 }
-                if (isTransformKey) {
-                    hasTransformAttribute = backingAttributes["transform"] != null || backingAttributes["transform2D"] != null
-                }
+                updateFastAttrFlagsLocked(key)
                 old
             }
-            if (changed && !isLayoutOutputOnlyKey(key)) {
-                bumpAttrMutationVersion()
+            if (changed) {
+                if (!isLayoutOutputOnlyKey(key) && !isBoxOffsetOnlyLayoutKey(key)) {
+                    selfVisualAttrVersion++
+                }
+                if (!isLayoutOutputOnlyKey(key) && !isVisualOnlyAttrKey(key)) {
+                    if (!isBoxOffsetOnlyLayoutKey(key)) {
+                        selfStructuralLayoutAttrVersion++
+                    }
+                    if (!isPositionOffsetOnlyLayoutKey(key)) {
+                        selfInteriorLayoutAttrVersion++
+                    }
+                    bumpAttrMutationVersion()
+                }
             }
             if (key == "vblankDispatch") {
                 syncVBlankRegistration(value)
             }
+            if (key == "systemInteractiveSurfaceSpec" && !suppressSystemSpecAutoSync) {
+                if (value is SystemInteractiveSurfaceSpec) {
+                    interactiveSurfaceSpec = DesktopInteractiveSurfaceSpec.fromSystemSpec(value)
+                } else if (value == null) {
+                    interactiveSurfaceSpec = null
+                }
+            }
             if (
-                key == "id" ||
-                key == "class" ||
-                key == "bootstrapClass" ||
-                key == "enumClasses" ||
-                key == "hudVisible" ||
-                key == "data-overlay-host" ||
-                key == "data-overlay-root" ||
-                key == "data-overlay-layer" ||
-                key == "data-overlay-role"
+                key == "data-stacking-mode" ||
+                key == "isIsolatedStageSubtreeRoot" ||
+                key == "systemInteractiveSurfaceSpec"
             ) {
                 resetOverlaySubtreeFlagRecursive()
             }
@@ -195,34 +268,39 @@ open class DesktopNativeWidget(
 
         override fun remove(key: String): Any? {
             var hadKey = false
-            val isTransformKey = key == "transform" || key == "transform2D"
             val prev = withAttrLock {
                 hadKey = backingAttributes.containsKey(key)
                 val old = backingAttributes.remove(key)
                 if (hadKey) {
                     rawAttrWriteVersion++
                 }
-                if (isTransformKey) {
-                    hasTransformAttribute = backingAttributes["transform"] != null || backingAttributes["transform2D"] != null
-                }
+                updateFastAttrFlagsLocked(key)
                 old
             }
-            if (prev != null && !isLayoutOutputOnlyKey(key)) {
-                bumpAttrMutationVersion()
+            if (hadKey) {
+                if (!isLayoutOutputOnlyKey(key) && !isBoxOffsetOnlyLayoutKey(key)) {
+                    selfVisualAttrVersion++
+                }
+                if (prev != null && !isLayoutOutputOnlyKey(key) && !isVisualOnlyAttrKey(key)) {
+                    if (!isBoxOffsetOnlyLayoutKey(key)) {
+                        selfStructuralLayoutAttrVersion++
+                    }
+                    if (!isPositionOffsetOnlyLayoutKey(key)) {
+                        selfInteriorLayoutAttrVersion++
+                    }
+                    bumpAttrMutationVersion()
+                }
             }
             if (key == "vblankDispatch") {
                 syncVBlankRegistration(null)
             }
+            if (key == "systemInteractiveSurfaceSpec" && !suppressSystemSpecAutoSync) {
+                interactiveSurfaceSpec = null
+            }
             if (
-                key == "id" ||
-                key == "class" ||
-                key == "bootstrapClass" ||
-                key == "enumClasses" ||
-                key == "hudVisible" ||
-                key == "data-overlay-host" ||
-                key == "data-overlay-root" ||
-                key == "data-overlay-layer" ||
-                key == "data-overlay-role"
+                key == "data-stacking-mode" ||
+                key == "isIsolatedStageSubtreeRoot" ||
+                key == "systemInteractiveSurfaceSpec"
             ) {
                 resetOverlaySubtreeFlagRecursive()
             }
@@ -235,16 +313,43 @@ open class DesktopNativeWidget(
                     rawAttrWriteVersion++
                 }
                 hasTransformAttribute = false
+                hasBackdropOverrideAttr = false
+                hasChromiumTabFilletAttr = false
+                cachedStyledVisuals = null
+                hasAnyLayoutStringAttr = false
                 backingAttributes.clear()
             }
+            selfVisualAttrVersion++
+            selfStructuralLayoutAttrVersion++
+            selfInteriorLayoutAttrVersion++
             bumpAttrMutationVersion()
             syncVBlankRegistration(null)
             resetOverlaySubtreeFlagRecursive()
         }
     }
 
+    private fun isBoxOffsetOnlyLayoutKey(key: String): Boolean =
+        key == "styleWidth" || key == "styleHeight" ||
+            key == "styleTop" || key == "styleRight" ||
+            key == "styleBottom" || key == "styleLeft" ||
+            key == "top" || key == "left" ||
+            key == "layerLeftPercent" || key == "layerTopPercent"
+
+    private fun isPositionOffsetOnlyLayoutKey(key: String): Boolean =
+        key == "styleTop" || key == "styleRight" ||
+            key == "styleBottom" || key == "styleLeft" ||
+            key == "top" || key == "left" ||
+            key == "layerLeftPercent" || key == "layerTopPercent"
+
     private fun isLayoutOutputOnlyKey(key: String): Boolean =
-        key == "vblankDispatch" ||
+        key == "scrollX" ||
+            key == "scrollY" ||
+            key == "scrollWidth" ||
+            key == "scrollHeight" ||
+            key == "hovered" ||
+            key == "focused" ||
+            key == "activePressed" ||
+            key == "vblankDispatch" ||
             key == "contentOffsetX" ||
             key == "contentOffsetY" ||
             key == "tabContentOffsetX" ||
@@ -257,7 +362,52 @@ open class DesktopNativeWidget(
             key == "trailingSpacerPx" ||
             key == "totalContentExtentPx" ||
             key == "hostSyncedScrollOffsetPx" ||
-            key == "hostSyncedScrollVer"
+            key == "hostSyncedScrollVer" ||
+            isPureMetadataAttribute(key)
+
+    private fun isVisualOnlyAttrKey(key: String): Boolean =
+        key == "computedStyle" ||
+            key == "componentStyle" ||
+            key == "styleSnapshot" ||
+            key == "styledVisuals" ||
+            key == "styledContainerVisuals" ||
+            key == "styledButtonVisuals" ||
+            key == "styledComponentVisuals" ||
+            key == "styledTextInputVisuals" ||
+            key == "baseVisuals" ||
+            key == "hoverVisuals" ||
+            key == "focusVisuals" ||
+            key == "activeVisuals" ||
+            key == "disabledVisuals" ||
+            key == "backgroundColor" ||
+            key == "backgroundGradient" ||
+            key == "backgroundImageUrl" ||
+            key == "textColor" ||
+            key == "accentColor" ||
+            key == "borderColor" ||
+            key == "borderRadiusPx" ||
+            key == "borderStyle" ||
+            key == "boxShadow" ||
+            key == "boxShadowColor" ||
+            key == "boxShadowBlurPx" ||
+            key == "focusRingColor" ||
+            key == "focusRingWidthPx" ||
+            key == "textShadow" ||
+            key == "backdropFilter" ||
+            key == "backdropBlurPx" ||
+            key == "cssFilter" ||
+            key == "opacity" ||
+            key == "cursor" ||
+            key == "customCursor" ||
+            key == "pointerEvents" ||
+            key == "transition" ||
+            key == "hardwareLayerCached" ||
+            key == "animatedBuffer" ||
+            key == "animatedFrameState" ||
+            key == "useSystemControlAppearance" ||
+            key == "iconBuffer" ||
+            key == "antialiasing" ||
+            isPureMetadataAttribute(key)
 
     @Suppress("UNCHECKED_CAST")
     var vblankDispatch: ((Double?) -> Unit)?
@@ -277,27 +427,21 @@ open class DesktopNativeWidget(
     var hasWidthUtilityClass: Boolean = false
     var hasRootConstraintUtilityClass: Boolean = false
     var hasTransformAttribute: Boolean = false
+    var hasBackdropOverrideAttr: Boolean = false
+    var hasChromiumTabFilletAttr: Boolean = false
+    var cachedStyledVisuals: Any? = null
+    var hasAnyLayoutStringAttr: Boolean = false
     var subtreeMutationVersion: Long = 1L
     var selfAttrMutationVersion: Long = 0L
+    var selfStructuralLayoutAttrVersion: Long = 0L
+    var selfInteriorLayoutAttrVersion: Long = 0L
+    var selfVisualAttrVersion: Long = 0L
     var subtreeAttrMutationVersion: Long = 0L
+    var childSubtreeAttrMutationVersion: Long = 0L
+    var childSubtreeMutationVersion: Long = 0L
     internal var cachedOverlaySubtreeFlag: Int = -1
+    internal var suppressSystemSpecAutoSync: Boolean = false
     var interactiveSurfaceSpec: DesktopInteractiveSurfaceSpec? = null
-        set(value) {
-            field = value
-            if (value != null) {
-                isIsolatedStageSubtreeRoot = true
-            }
-            resetOverlaySubtreeFlagRecursive()
-            val ver = ++globalTreeMutationVersion
-            ++globalLayoutMutationVersion
-            ++globalNonOverlayMutationVersion
-            var cur: DesktopNativeWidget? = this
-            while (cur != null) {
-                cur.subtreeMutationVersion = ver
-                cur = cur.parentWidget
-            }
-        }
-    var stageOverlaySpec: DesktopStageOverlaySpec? = null
         set(value) {
             field = value
             if (value != null) {
@@ -374,8 +518,7 @@ open class DesktopNativeWidget(
         }
     }
 
-    fun rebuildClassTokensCache(classPrefix: String = "") {
-        resetOverlaySubtreeFlagRecursive()
+    fun rebuildClassTokensCache(classPrefix: String = "", bumpLayoutVersion: Boolean = true) {
         val out = LinkedHashSet<String>()
         if (classPrefix.isNotEmpty()) {
             addSpaceTokens(classPrefix, out)
@@ -399,7 +542,9 @@ open class DesktopNativeWidget(
         if (!attrCls.isNullOrEmpty()) {
             addSpaceTokens(attrCls, out)
         }
-        cachedAllClassTokens = if (out.isEmpty()) emptySet() else out
+        val nextTokens: Set<String> = if (out.isEmpty()) emptySet() else out
+        if (nextTokens == cachedAllClassTokens) return
+        cachedAllClassTokens = nextTokens
         var hasResponsive = false
         var hasFragment = false
         var hasHeightUtil = false
@@ -468,12 +613,22 @@ open class DesktopNativeWidget(
                 hasRootConstraint = true
             }
         }
+        val layoutFlagsChanged = hasResponsiveLayoutClass != hasResponsive ||
+            hasFragmentClassToken != hasFragment ||
+            hasHeightUtilityClass != hasHeightUtil ||
+            hasWidthUtilityClass != hasWidthUtil ||
+            hasRootConstraintUtilityClass != hasRootConstraint
         hasResponsiveLayoutClass = hasResponsive
         hasFragmentClassToken = hasFragment
         hasHeightUtilityClass = hasHeightUtil
         hasWidthUtilityClass = hasWidthUtil
         hasRootConstraintUtilityClass = hasRootConstraint
-        selfAttrMutationVersion++
+        selfVisualAttrVersion++
+        if (bumpLayoutVersion || layoutFlagsChanged) {
+            selfStructuralLayoutAttrVersion++
+            selfInteriorLayoutAttrVersion++
+            bumpAttrMutationVersion()
+        }
     }
 
     fun isSelfPointerEventsNone(): Boolean {
@@ -513,37 +668,8 @@ open class DesktopNativeWidget(
             topRoot = cur
             if (cur.isIsolatedStageSubtreeRoot ||
                 cur.interactiveSurfaceSpec != null ||
-                cur.stageOverlaySpec != null ||
-                cur.nativeClassName.contains("overlay", ignoreCase = true) ||
-                cur.attributes["data-overlay-host"] == "true" ||
-                cur.attributes["data-overlay-root"] == "true" ||
-                cur.attributes["data-overlay-layer"] == "true" ||
-                cur.attributes.containsKey(DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE)
+                cur.attributes["data-stacking-mode"] == ContainerStackingMode.LAYERED.name.lowercase()
             ) {
-                found = true
-                break
-            }
-            if (cur.cachedAllClassTokens.isEmpty() && (
-                    cur.attributes.containsKey("class") ||
-                        cur.attributes.containsKey("bootstrapClass") ||
-                        cur.attributes.containsKey("enumClasses") ||
-                        cur.attributes.containsKey("nativeImpl")
-                )
-            ) {
-                cur.rebuildClassTokensCache(
-                    (cur.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)?.componentClassPrefix ?: ""
-                )
-            }
-            val tokens = cur.cachedAllClassTokens
-            if (
-                "gui-overlay" in tokens ||
-                "gui-overlay-host" in tokens
-            ) {
-                found = true
-                break
-            }
-            val htmlTag = cur.attributes["htmlTag"] as? String
-            if (htmlTag != null && htmlTag.contains("overlay", ignoreCase = true)) {
                 found = true
                 break
             }
@@ -561,7 +687,6 @@ open class DesktopNativeWidget(
         this.attributes["isLazyList"] == true &&
             !child.isIsolatedStageSubtreeRoot &&
             child.interactiveSurfaceSpec == null &&
-            child.stageOverlaySpec == null &&
             child.children.isEmpty()
 
     fun addChildWidget(child: DesktopNativeWidget, index: Int = -1) {
@@ -692,6 +817,9 @@ open class DesktopNativeWidget(
                 break
             }
             cur.subtreeAttrMutationVersion = ver
+            if (cur !== this) {
+                cur.childSubtreeAttrMutationVersion = ver
+            }
             cur = cur.parentWidget
         }
         return ver
@@ -712,6 +840,9 @@ open class DesktopNativeWidget(
                 break
             }
             cur.subtreeMutationVersion = ver
+            if (cur !== this) {
+                cur.childSubtreeMutationVersion = ver
+            }
             cur = cur.parentWidget
         }
         return ver
@@ -765,8 +896,8 @@ open class DesktopNativeWidget(
         } else {
             if (!visualOnly) {
                 ++globalNonOverlayMutationVersion
+                onNativeTreeInvalidated?.invoke()
             }
-            onNativeTreeInvalidated?.invoke()
             onNativeTreeInvalidatedWidget?.invoke(this)
         }
     }
@@ -787,10 +918,14 @@ open class DesktopNativeWidget(
         var onCursorUpdated: (() -> Unit)? = null
         var overlayInvalidationListener: ((DesktopNativeWidget) -> Unit)? = null
         var overlayLayoutInvalidationListener: ((DesktopNativeWidget) -> Unit)? = null
+        var hasPendingOverlayLayout: Boolean = false
+        var onFlushPendingOverlayLayout: (() -> Unit)? = null
         @kotlin.concurrent.Volatile
         var onVBlankWidgetsChanged: (() -> Unit)? = null
         @kotlin.concurrent.Volatile
         var onSurfaceFrameReadyGlobal: ((DesktopNativeWidget) -> Unit)? = null
+        @kotlin.concurrent.Volatile
+        var onInteractiveSurfaceResetGlobal: ((DesktopNativeWidget) -> Unit)? = null
         val activeVBlankWidgets: MutableSet<DesktopNativeWidget> = linkedSetOf()
         private val vblankSpinLock = kotlin.concurrent.AtomicInt(0)
         private val pointerIdSpinLock = kotlin.concurrent.AtomicInt(0)
@@ -824,6 +959,10 @@ open class DesktopNativeWidget(
         fun notifySurfaceFrameReady(widget: DesktopNativeWidget) {
             widget.onSurfaceFrameReady?.invoke()
             onSurfaceFrameReadyGlobal?.invoke(widget)
+        }
+
+        fun notifyInteractiveSurfaceReset(widget: DesktopNativeWidget) {
+            onInteractiveSurfaceResetGlobal?.invoke(widget)
         }
 
         fun resolvePreferredVBlankRateHz(): Double? {
@@ -918,5 +1057,23 @@ open class DesktopNativeWidget(
                 pointerIdSpinLock.value = 0
             }
         }
+
+        internal fun isPureMetadataAttribute(key: String): Boolean =
+            key.startsWith("aria-") ||
+                key == "title" ||
+                key == "data-value" ||
+                key == "data-min" ||
+                key == "data-max" ||
+                key == "data-step" ||
+                key == "data-played-fraction" ||
+                key == "data-buffered-fraction" ||
+                key == "data-buffered-end" ||
+                key == "data-buffered-ranges" ||
+                key == "data-playing" ||
+                key == "data-fullscreen" ||
+                key == "data-hud-opacity" ||
+                key == "hudVisible" ||
+                key == "subtitleText" ||
+                key == "popupOpen"
     }
 }

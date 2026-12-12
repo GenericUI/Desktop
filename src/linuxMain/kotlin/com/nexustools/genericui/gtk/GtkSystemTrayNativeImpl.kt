@@ -15,7 +15,10 @@ import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.linux.LinuxReentrantLock
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
+import com.nexustools.genericui.net.GenericUiHttpClient
+import com.nexustools.genericui.net.RemoteImageRequiresAsyncLoadException
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.coroutines.Job
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
@@ -49,14 +52,35 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     private var menuRevision: UInt = 1u
     private var menuRootNode: DbusMenuNode = DbusMenuNode(id = 0, label = "", enabled = true, isSeparator = false, checkable = false, isRadio = false, checked = false, hasSubmenu = true, itemImpl = null, children = emptyList())
     private var menuNodesById: Map<Int, DbusMenuNode> = mapOf(0 to menuRootNode)
+    private var iconLoadJob: Job? = null
 
     init {
         activeTrayInstances.add(this)
     }
 
     override fun setIcon(iconPathOrUrl: String?) {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         super.setIcon(iconPathOrUrl)
         scheduleOrEmitDbusSignal("NewIcon")
+        val trimmed = iconPathOrUrl?.trim()
+        if (!trimmed.isNullOrEmpty() &&
+            (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) &&
+            GenericUiHttpClient.peekFreshBytes(trimmed) == null
+        ) {
+            iconLoadJob = ImageLoader.launchLoad(
+                source = ImageSource.fromUrl(trimmed),
+                options = ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true),
+                onLoaded = {
+                    if (!isDisposed && iconPath?.trim() == trimmed) {
+                        GenericUiThreading.runOnUi {
+                            if (!isDisposed) scheduleOrEmitDbusSignal("NewIcon")
+                        }
+                    }
+                },
+                onError = {}
+            )
+        }
     }
 
     override fun setTooltip(tooltip: String?) {
@@ -83,6 +107,8 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     }
 
     override fun dispose() {
+        iconLoadJob?.cancel()
+        iconLoadJob = null
         activeTrayInstances.remove(this)
         super.dispose()
         var conn: COpaquePointer? = null
@@ -364,10 +390,14 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                 raw.startsWith("/") -> ImageSource.fromFile(raw)
                 else -> ImageSource.fromResource(raw)
             }
-            val buffer = ImageLoader.activeNativeCodec?.decode(
-                src,
-                ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true)
-            )
+            val buffer = try {
+                ImageLoader.activeNativeCodec?.decode(
+                    src,
+                    ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true)
+                )
+            } catch (_: RemoteImageRequiresAsyncLoadException) {
+                null
+            }
             if (buffer == null) {
                 LinuxGlibGioBindings.variantNewArray(pixmapType, emptyList())
             } else {

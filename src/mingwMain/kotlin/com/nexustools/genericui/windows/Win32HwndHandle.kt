@@ -4,7 +4,9 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
+import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
+import com.nexustools.genericui.style.css.StyledVisualSpec
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toLong
@@ -101,6 +103,9 @@ class Win32HwndHandle(
     var hadTabStop: Boolean = false
         internal set
 
+    var lastSyncedEffectiveFocusable: Boolean? = null
+        internal set
+
     override fun onEffectiveFocusableChanged(focusable: Boolean) {
         Win32ControlMessageRouter.syncFocusable(this)
     }
@@ -124,6 +129,20 @@ class Win32HwndHandle(
         internal set
 
     internal var customPaintCallback: ((hwnd: HWND, hdc: HDC, width: Int, height: Int) -> Unit)? = null
+    internal var surfaceBackdropResolver: ((isDark: Boolean) -> RgbaColor?)? = null
+    internal var lastSyncedBgColor: RgbaColor? = null
+    internal var lastSyncedBgGradient: Any? = null
+    internal var lastSyncedVisualSpec: StyledVisualSpec? = null
+    internal var lastLayoutBatchSubtreeVer: Long = -1L
+    internal var lastLayoutBatchSubtreeAttrVer: Long = -1L
+    internal var lastLayoutBatchScrollX: Int = Int.MIN_VALUE
+    internal var lastLayoutBatchScrollY: Int = Int.MIN_VALUE
+    internal var cachedTransparentStageCtlColor: Boolean = false
+    internal var cachedTransparentStageTreeVer: Long = -1L
+    internal var cachedTransparentStageStyleVer: Long = -1L
+    internal var cachedIsLayeredStageResult: Boolean = false
+    internal var cachedIsLayeredStageSubtreeVer: Long = -1L
+    internal var cachedIsLayeredStageSelfAttrVer: Long = -1L
     internal var customMessageCallback: ((hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT?)? = null
     internal var onCommandCallback: ((notifyCode: Int, wParam: WPARAM, lParam: LPARAM) -> Unit)? = null
     internal var onNotifyCallback: ((code: UInt, nmhdrPtr: kotlinx.cinterop.CPointer<NMHDR>) -> LRESULT?)? = null

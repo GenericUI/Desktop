@@ -24,6 +24,7 @@ import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssCustomCursor
+import com.nexustools.genericui.style.css.CssProperty
 import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.css.StyledVisualSpec
@@ -101,6 +102,7 @@ open class SwingBaseNativeImpl(
 
     companion object {
         const val CLIENT_PROPERTY_KEY: String = "genericUiNativeImpl"
+        private val savedAwtFocusable: WeakHashMap<Component, Boolean> = WeakHashMap()
     }
 
     open val componentTagName: String
@@ -114,7 +116,6 @@ open class SwingBaseNativeImpl(
 
     private var opacityVal: Float = 1.0f
     private var focusableState: Boolean = true
-    private val savedAwtFocusable: WeakHashMap<Component, Boolean> = WeakHashMap()
     private var paddingInsets: EdgeInsets = EdgeInsets.ZERO
     private var marginInsets: EdgeInsets = EdgeInsets.ZERO
     private var logicalBounds: Rect = Rect(0, 0, 200, 40)
@@ -295,7 +296,12 @@ open class SwingBaseNativeImpl(
         nativeWidget.putClientProperty(CLIENT_PROPERTY_KEY, this)
         nativeWidget.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: java.awt.event.KeyEvent) {
-                if (nativeWidget.isEnabled) onKeyDownListener?.invoke(toKeyEvent(e))
+                if (nativeWidget.isEnabled) {
+                    val ke = toKeyEvent(e)
+                    if (!com.nexustools.genericui.system.input.WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
+                        onKeyDownListener?.invoke(ke)
+                    }
+                }
             }
 
             override fun keyReleased(e: java.awt.event.KeyEvent) {
@@ -304,15 +310,41 @@ open class SwingBaseNativeImpl(
         })
     }
 
-    private fun isPointerEventsDisabled(): Boolean {
-        if (styleSnapshot.pointerEvents == BootstrapPointerEvents.NONE) return true
-        if (attributesMap["layerPassThrough"]?.equals("true", ignoreCase = true) == true) return true
-        if (rawLayoutComponentStyle?.pointerEvents == CssPointerEvents.NONE) return true
-        if (lastComputedStyle?.pointerEvents == CssPointerEvents.NONE || rawLayoutComputedStyle?.pointerEvents == CssPointerEvents.NONE) {
-            return true
+    internal fun resolveEffectivePointerEvents(): String? {
+        val sheet = rawLayoutComputedStyle ?: lastComputedStyle
+        val comp = rawLayoutComponentStyle ?: lastComponentStyle
+        val sheetPeImportant = sheet != null &&
+            sheet.isImportant(CssProperty.POINTER_EVENTS) &&
+            (sheet.pointerEvents != null || sheet.hasProperty(CssProperty.POINTER_EVENTS) || !sheet.pointerEventsEnabled)
+        val compPeImportant = comp?.pointerEvents != null && comp.isImportant(CssProperty.POINTER_EVENTS)
+        if (sheetPeImportant && !compPeImportant) {
+            return if (sheet!!.pointerEventsEnabled) "auto" else "none"
         }
-        return "gui-layer-pass-through" in styleSnapshot.customClasses
+        comp?.pointerEvents?.let { return it.cssValue }
+        if (sheet != null && (sheet.pointerEvents != null || sheet.hasProperty(CssProperty.POINTER_EVENTS) || !sheet.pointerEventsEnabled)) {
+            return if (sheet.pointerEventsEnabled) "auto" else "none"
+        }
+        if (styleSnapshot.pointerEvents == BootstrapPointerEvents.NONE || "pe-none" in styleSnapshot.customClasses) {
+            return "none"
+        }
+        if (styleSnapshot.pointerEvents == BootstrapPointerEvents.AUTO || "pe-auto" in styleSnapshot.customClasses) {
+            return "auto"
+        }
+        val attr = (attributesMap["pointer-events"] ?: attributesMap["pointerEvents"])?.trim()?.lowercase()
+        if (attr == "none" || attr == "auto") {
+            return attr
+        }
+        return null
     }
+
+    private fun isPointerEventsDisabled(): Boolean {
+        if (attributesMap["layerPassThrough"]?.equals("true", ignoreCase = true) == true) return true
+        if ("gui-layer-pass-through" in styleSnapshot.customClasses) return true
+        return resolveEffectivePointerEvents() == "none"
+    }
+
+    internal fun isExplicitPointerEventsAuto(): Boolean =
+        !isPointerEventsDisabled() && resolveEffectivePointerEvents() == "auto"
 
     internal fun isPointerEventsDisabledForHitTest(): Boolean = isPointerEventsDisabled()
 
@@ -335,8 +367,10 @@ open class SwingBaseNativeImpl(
 
     protected fun syncPointerListeners() {
         val blocked = isPointerEventsDisabled()
+        val explicitAuto = isExplicitPointerEventsAuto()
         val needMouse = !blocked && (
-            onClickListener != null ||
+            explicitAuto ||
+                onClickListener != null ||
                 onDoubleClickListener != null ||
                 onContextMenuListener != null ||
                 onPointerDownListener != null ||
@@ -348,7 +382,7 @@ open class SwingBaseNativeImpl(
             onPointerMoveListener != null ||
                 onPointerEnterListener != null
             )
-        val needWheel = !blocked && onWheelListener != null
+        val needWheel = !blocked && (explicitAuto || onWheelListener != null)
 
         if (needMouse && !mouseListenerAttached) {
             nativeWidget.addMouseListener(swingMouseAdapter)
@@ -380,14 +414,13 @@ open class SwingBaseNativeImpl(
     internal fun currentStyleSnapshotForSurface(): BootstrapStyleSnapshot = styleSnapshot
 
     internal fun isInCustomStyleEngineSubtree(): Boolean {
-        if (attributesMap["data-style-engine"] == "custom") return true
-        var cur: Component? = nativeWidget.parent
+        var cur: Component? = nativeWidget
         while (cur != null) {
             if (cur is JComponent) {
-                val ancestor = cur.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
-                if (ancestor != null) {
-                    if (ancestor.componentClassPrefix.contains("unalien", ignoreCase = true)) return false
-                    if (ancestor.attributesMap["data-style-engine"] == "custom") return true
+                val impl = cur.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
+                when (impl?.attributesMap?.get("data-style-engine")?.trim()?.lowercase()) {
+                    "custom" -> return true
+                    "native" -> return false
                 }
             }
             cur = cur.parent
@@ -521,15 +554,17 @@ open class SwingBaseNativeImpl(
 
     internal fun refreshDescendantThemeAppearance() {
         val container = nativeWidget as? Container ?: return
+        fun snapshotChildren(c: Container): List<Component> =
+            synchronized(c.treeLock) { c.components?.filterNotNull() ?: emptyList() }
         fun refreshChildren(c: Component) {
             if (c is JComponent) {
                 (c.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl)?.refreshThemeAppearance()
             }
             if (c is Container) {
-                for (child in c.components) refreshChildren(child)
+                for (child in snapshotChildren(c)) refreshChildren(child)
             }
         }
-        for (child in container.components) refreshChildren(child)
+        for (child in snapshotChildren(container)) refreshChildren(child)
     }
 
     internal open fun refreshThemeAppearance() {
@@ -659,7 +694,7 @@ open class SwingBaseNativeImpl(
             } else if (isDark) {
                 Color(30, 30, 34)
             } else {
-                defaultComponentBackground ?: Color(245, 245, 247)
+                Color(245, 245, 247)
             }
             nativeWidget.isOpaque = true
         } else if (nativeWidget is JButton || preserveNativeChrome) {
@@ -766,8 +801,21 @@ open class SwingBaseNativeImpl(
         val pointSize = sizePx.toInt().coerceAtLeast(1)
         val candidate = Font(familyName, styleMask, pointSize).deriveFont(sizePx)
         val resolvedFont = if (!widgetText.isNullOrEmpty() && candidate.canDisplayUpTo(widgetText) != -1) {
-            val sansFallback = Font(Font.SANS_SERIF, styleMask, pointSize).deriveFont(sizePx)
-            if (sansFallback.canDisplayUpTo(widgetText) == -1) sansFallback else candidate
+            val symbolFallbacks = listOf(
+                Font.SANS_SERIF,
+                "Segoe UI Symbol",
+                "Segoe UI Emoji",
+                "Apple Symbols",
+                "Noto Sans Symbols",
+                "Noto Sans Symbols 2",
+                "DejaVu Sans",
+                "Arial Unicode MS",
+                Font.DIALOG
+            )
+            symbolFallbacks.firstNotNullOfOrNull { fallbackName ->
+                val f = Font(fallbackName, styleMask, pointSize).deriveFont(sizePx)
+                if (f.canDisplayUpTo(widgetText) == -1) f else null
+            } ?: candidate
         } else {
             candidate
         }
@@ -847,7 +895,7 @@ open class SwingBaseNativeImpl(
             }
         }
         when (name) {
-            "layerPassThrough" -> syncPointerListeners()
+            "layerPassThrough", "pointer-events", "pointerEvents" -> syncPointerListeners()
             "data-titlebar-theme", "data-style-engine" -> {
                 refreshThemeAppearance()
                 refreshDescendantThemeAppearance()
@@ -957,6 +1005,7 @@ open class SwingBaseNativeImpl(
         } else if (effectiveVis == CssVisibility.VISIBLE) {
             nativeWidget.isVisible = true
         }
+        syncPointerListeners()
         syncSwingAppearance()
         invalidateLayoutHierarchy()
     }
@@ -1073,7 +1122,7 @@ open class SwingBaseNativeImpl(
     override fun setFocusable(focusable: Boolean) {
         if (focusableState == focusable) return
         focusableState = focusable
-        applyAwtFocusableRecursive(nativeWidget, focusable)
+        applyAwtFocusableRecursive(nativeWidget, isEffectivelyFocusableInSwing())
         if (!focusable) {
             setFocusedState(false)
             if (isFocusOwnerInSubtree(nativeWidget)) {
@@ -1207,7 +1256,15 @@ open class SwingBaseNativeImpl(
     override fun getBounds(): Rect {
         val b = nativeWidget.bounds
         return if (b.width > 0 || b.height > 0) {
-            Rect(b.x, b.y, b.width, b.height)
+            var wx = b.x
+            var wy = b.y
+            var anc: Container? = nativeWidget.parent
+            while (anc != null && anc !is java.awt.Window) {
+                wx += anc.x
+                wy += anc.y
+                anc = anc.parent
+            }
+            Rect(wx, wy, b.width, b.height)
         } else {
             logicalBounds
         }
@@ -1275,6 +1332,8 @@ open class SwingBaseNativeImpl(
     }
 
     override fun applyComputedStyle(style: ComputedStyle) {
+        val prevSurfaceBg = lastComputedStyle?.backgroundColor
+        val prevSurfaceFg = lastComputedStyle?.textColor
         rawLayoutComputedStyle = style
         val allowTypography = allowsSystemTypographyStyles()
         val allowAesthetic = allowsSystemAestheticStyles()
@@ -1315,8 +1374,11 @@ open class SwingBaseNativeImpl(
         if (hFixed != null) explicitPreferredHeightPx = hFixed.takeIf { it > 0 }
 
         applyAwtCursor(resolveEffectiveAwtCursor())
+        syncPointerListeners()
         syncSwingAppearance()
-        if (SwingSurfacePaintUtil.shouldPaintSystemSurfaceChrome(
+        if ((prevSurfaceBg != lastComputedStyle?.backgroundColor || prevSurfaceFg != lastComputedStyle?.textColor) &&
+            (nativeWidget as? Container)?.componentCount?.let { it > 0 } == true &&
+            SwingSurfacePaintUtil.shouldPaintSystemSurfaceChrome(
                 nativeImpl = this,
                 tagName = componentTagName,
                 classPrefix = componentClassPrefix,

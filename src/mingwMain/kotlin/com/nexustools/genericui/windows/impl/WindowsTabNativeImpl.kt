@@ -15,6 +15,8 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.res.DataUrlCodec
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.StyledVisualSpec
@@ -29,14 +31,18 @@ import com.nexustools.genericui.windows.WindowsWicImageCodecNativeImpl
 import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.UIntVar
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.plus
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
+import platform.posix.memcpy
 import platform.windows.BITMAPINFO
 import platform.windows.BITMAPINFOHEADER
 import platform.windows.BI_RGB
@@ -113,6 +119,66 @@ class WindowsTabNativeImpl(
         private var scratchDibPixels: CPointer<UIntVar>? = null
         private var scratchDibW: Int = 0
         private var scratchDibH: Int = 0
+        private var scratchCopyWords: IntArray = IntArray(0)
+
+        private data class TabIconCacheKey(
+            val bufferRef: ImageBuffer,
+            val dw: Int,
+            val dh: Int,
+            val applyTint: Boolean,
+            val fgArgb: Int,
+            val bgArgb: Int
+        )
+
+        private val cachedTabIconRgba = HashMap<TabIconCacheKey, IntArray>(64)
+        private val cachedIconMonoFlag = HashMap<ImageBuffer, Boolean>(64)
+
+        private fun obtainScratchCopyWords(needed: Int): IntArray {
+            if (scratchCopyWords.size < needed) {
+                scratchCopyWords = IntArray(needed)
+            }
+            return scratchCopyWords
+        }
+
+        private fun copyWordsToDib(
+            dibPixels: CPointer<UIntVar>,
+            stride: Int,
+            words: IntArray,
+            w: Int,
+            h: Int
+        ) {
+            words.usePinned { pinned ->
+                val srcPtr = pinned.addressOf(0)
+                if (stride == w) {
+                    memcpy(dibPixels, srcPtr, (w * h * 4).toULong())
+                } else {
+                    val rowBytes = (w * 4).toULong()
+                    for (py in 0 until h) {
+                        memcpy(dibPixels + py * stride, srcPtr + py * w, rowBytes)
+                    }
+                }
+            }
+        }
+
+        private fun copyDibToWords(
+            dibPixels: CPointer<UIntVar>,
+            stride: Int,
+            words: IntArray,
+            w: Int,
+            h: Int
+        ) {
+            words.usePinned { pinned ->
+                val dstPtr = pinned.addressOf(0)
+                if (stride == w) {
+                    memcpy(dstPtr, dibPixels, (w * h * 4).toULong())
+                } else {
+                    val rowBytes = (w * 4).toULong()
+                    for (py in 0 until h) {
+                        memcpy(dstPtr + py * w, dibPixels + py * stride, rowBytes)
+                    }
+                }
+            }
+        }
 
         private fun ensureScratchDib(refDc: HDC, w: Int, h: Int): CPointer<UIntVar>? {
             if (scratchDibDc != null && scratchDibPixels != null && scratchDibW >= w && scratchDibH >= h) {
@@ -322,7 +388,8 @@ class WindowsTabNativeImpl(
             rect: Rect,
             iconBuffer: ImageBuffer,
             tintToTheme: Boolean,
-            fgColor: RgbaColor
+            fgColor: RgbaColor,
+            bgColor: RgbaColor? = null
         ) {
             val dw = rect.width
             val dh = rect.height
@@ -330,6 +397,81 @@ class WindowsTabNativeImpl(
             val dibPixels = ensureScratchDib(hdc, dw, dh) ?: return
             val dibDc = scratchDibDc ?: return
             val stride = scratchDibW
+
+            if (bgColor != null) {
+                val rgba = iconBuffer.asRgba8888()
+                val sw = rgba.width
+                val sh = rgba.height
+                val srcBytes = rgba.bytes
+                if (sw <= 0 || sh <= 0) return
+                val isMono = if (tintToTheme) {
+                    cachedIconMonoFlag[iconBuffer] ?: isMonoColorRgba(srcBytes, sw, sh).also { mono ->
+                        if (cachedIconMonoFlag.size >= 64) cachedIconMonoFlag.clear()
+                        cachedIconMonoFlag[iconBuffer] = mono
+                    }
+                } else {
+                    false
+                }
+                val applyTint = tintToTheme && isMono
+                val fgArgb = (fgColor.a shl 24) or (fgColor.r shl 16) or (fgColor.g shl 8) or fgColor.b
+                val bgWord = (0xFF shl 24) or (bgColor.r shl 16) or (bgColor.g shl 8) or bgColor.b
+                val cacheKey = TabIconCacheKey(iconBuffer, dw, dh, applyTint, if (applyTint) fgArgb else 0, bgWord)
+                val cached = cachedTabIconRgba[cacheKey] ?: run {
+                    val out = IntArray(dw * dh) { bgWord }
+                    val downscaleRatio = max(sw.toFloat() / dw.toFloat(), sh.toFloat() / dh.toFloat())
+                    val supersample = downscaleRatio > 1.4f
+                    for (py in 0 until dh) {
+                        val rowOff = py * dw
+                        for (px in 0 until dw) {
+                            if (supersample) {
+                                var accR = 0
+                                var accG = 0
+                                var accB = 0
+                                var accA = 0
+                                for (sySub in 0 until 2) {
+                                    val sy = (((py + (sySub + 0.5f) * 0.5f) / dh.toFloat()) * sh).toInt().coerceIn(0, sh - 1)
+                                    val sRow = sy * sw * 4
+                                    for (sxSub in 0 until 2) {
+                                        val sx = (((px + (sxSub + 0.5f) * 0.5f) / dw.toFloat()) * sw).toInt().coerceIn(0, sw - 1)
+                                        val off = sRow + sx * 4
+                                        val a = srcBytes[off + 3].toInt() and 0xFF
+                                        accR += (srcBytes[off].toInt() and 0xFF) * a
+                                        accG += (srcBytes[off + 1].toInt() and 0xFF) * a
+                                        accB += (srcBytes[off + 2].toInt() and 0xFF) * a
+                                        accA += a
+                                    }
+                                }
+                                val sa = accA / 4
+                                if (sa <= 0) continue
+                                val sr = if (applyTint) fgColor.r else (accR / accA).coerceIn(0, 255)
+                                val sg = if (applyTint) fgColor.g else (accG / accA).coerceIn(0, 255)
+                                val sb = if (applyTint) fgColor.b else (accB / accA).coerceIn(0, 255)
+                                val effA = if (applyTint) (sa * fgColor.a + 127) / 255 else sa
+                                out[rowOff + px] = blendPixelOverWord(bgWord, sr, sg, sb, effA).toInt()
+                            } else {
+                                val sx = (((px + 0.5f) / dw.toFloat()) * sw).toInt().coerceIn(0, sw - 1)
+                                val sy = (((py + 0.5f) / dh.toFloat()) * sh).toInt().coerceIn(0, sh - 1)
+                                val off = (sy * sw + sx) * 4
+                                val sa = srcBytes[off + 3].toInt() and 0xFF
+                                if (sa <= 0) continue
+                                val sr = if (applyTint) fgColor.r else (srcBytes[off].toInt() and 0xFF)
+                                val sg = if (applyTint) fgColor.g else (srcBytes[off + 1].toInt() and 0xFF)
+                                val sb = if (applyTint) fgColor.b else (srcBytes[off + 2].toInt() and 0xFF)
+                                val effA = if (applyTint) (sa * fgColor.a + 127) / 255 else sa
+                                out[rowOff + px] = blendPixelOverWord(bgWord, sr, sg, sb, effA).toInt()
+                            }
+                        }
+                    }
+                    if (cachedTabIconRgba.size >= 64) {
+                        cachedTabIconRgba.clear()
+                    }
+                    cachedTabIconRgba[cacheKey] = out
+                    out
+                }
+                copyWordsToDib(dibPixels, stride, cached, dw, dh)
+                BitBlt(hdc, rect.x, rect.y, dw, dh, dibDc, 0, 0, SRCCOPY)
+                return
+            }
 
             BitBlt(dibDc, 0, 0, dw, dh, hdc, rect.x, rect.y, SRCCOPY)
             GdiFlush()
@@ -339,12 +481,22 @@ class WindowsTabNativeImpl(
             val sh = rgba.height
             val srcBytes = rgba.bytes
             if (sw <= 0 || sh <= 0) return
-            val applyTint = tintToTheme && isMonoColorRgba(srcBytes, sw, sh)
+            val isMono = if (tintToTheme) {
+                cachedIconMonoFlag[iconBuffer] ?: isMonoColorRgba(srcBytes, sw, sh).also { mono ->
+                    if (cachedIconMonoFlag.size >= 64) cachedIconMonoFlag.clear()
+                    cachedIconMonoFlag[iconBuffer] = mono
+                }
+            } else {
+                false
+            }
+            val applyTint = tintToTheme && isMono
             val downscaleRatio = max(sw.toFloat() / dw.toFloat(), sh.toFloat() / dh.toFloat())
             val supersample = downscaleRatio > 1.4f
+            val workWords = obtainScratchCopyWords(dw * dh)
+            copyDibToWords(dibPixels, stride, workWords, dw, dh)
 
             for (py in 0 until dh) {
-                val rowOff = py * stride
+                val rowOff = py * dw
                 for (px in 0 until dw) {
                     var accR = 0
                     var accG = 0
@@ -370,7 +522,7 @@ class WindowsTabNativeImpl(
                         val sg = if (applyTint) fgColor.g else (accG / accA).coerceIn(0, 255)
                         val sb = if (applyTint) fgColor.b else (accB / accA).coerceIn(0, 255)
                         val effA = if (applyTint) (sa * fgColor.a + 127) / 255 else sa
-                        dibPixels[rowOff + px] = blendPixelOverWord(dibPixels[rowOff + px].toInt(), sr, sg, sb, effA)
+                        workWords[rowOff + px] = blendPixelOverWord(workWords[rowOff + px], sr, sg, sb, effA).toInt()
                     } else {
                         val sx = (((px + 0.5f) / dw.toFloat()) * sw).toInt().coerceIn(0, sw - 1)
                         val sy = (((py + 0.5f) / dh.toFloat()) * sh).toInt().coerceIn(0, sh - 1)
@@ -381,11 +533,11 @@ class WindowsTabNativeImpl(
                         val sg = if (applyTint) fgColor.g else (srcBytes[off + 1].toInt() and 0xFF)
                         val sb = if (applyTint) fgColor.b else (srcBytes[off + 2].toInt() and 0xFF)
                         val effA = if (applyTint) (sa * fgColor.a + 127) / 255 else sa
-                        dibPixels[rowOff + px] = blendPixelOverWord(dibPixels[rowOff + px].toInt(), sr, sg, sb, effA)
+                        workWords[rowOff + px] = blendPixelOverWord(workWords[rowOff + px], sr, sg, sb, effA).toInt()
                     }
                 }
             }
-            GdiFlush()
+            copyWordsToDib(dibPixels, stride, workWords, dw, dh)
             BitBlt(hdc, rect.x, rect.y, dw, dh, dibDc, 0, 0, SRCCOPY)
         }
 
@@ -395,7 +547,8 @@ class WindowsTabNativeImpl(
             hovered: Boolean,
             pressed: Boolean,
             fgColor: RgbaColor,
-            isDark: Boolean
+            isDark: Boolean,
+            bgColor: RgbaColor? = null
         ) {
             val cw = rect.width
             val ch = rect.height
@@ -404,8 +557,15 @@ class WindowsTabNativeImpl(
             val dibDc = scratchDibDc ?: return
             val stride = scratchDibW
 
-            BitBlt(dibDc, 0, 0, cw, ch, hdc, rect.x, rect.y, SRCCOPY)
-            GdiFlush()
+            val workWords = obtainScratchCopyWords(cw * ch)
+            if (bgColor != null) {
+                val bgWord = (0xFF shl 24) or (bgColor.r shl 16) or (bgColor.g shl 8) or bgColor.b
+                workWords.fill(bgWord, 0, cw * ch)
+            } else {
+                BitBlt(dibDc, 0, 0, cw, ch, hdc, rect.x, rect.y, SRCCOPY)
+                GdiFlush()
+                copyDibToWords(dibPixels, stride, workWords, cw, ch)
+            }
 
             val cx = cw * 0.5f
             val cy = ch * 0.5f
@@ -423,11 +583,11 @@ class WindowsTabNativeImpl(
             val arm = (min(cw, ch) * 0.22f).coerceIn(2.6f, 4.0f)
 
             for (py in 0 until ch) {
-                val rowOff = py * stride
+                val rowOff = py * cw
                 val fpy = py + 0.5f
                 for (px in 0 until cw) {
                     val fpx = px + 0.5f
-                    var curWord = dibPixels[rowOff + px].toInt()
+                    var curWord = workWords[rowOff + px]
                     if (bgCol != null) {
                         val distC = sqrt((fpx - cx) * (fpx - cx) + (fpy - cy) * (fpy - cy))
                         val circleCov = (bgRadius + 0.5f - distC).coerceIn(0f, 1f)
@@ -444,10 +604,10 @@ class WindowsTabNativeImpl(
                         val ga = (glyphCol.a * strokeCov).roundToInt().coerceIn(0, 255)
                         curWord = blendPixelOverWord(curWord, glyphCol.r, glyphCol.g, glyphCol.b, ga).toInt()
                     }
-                    dibPixels[rowOff + px] = curWord.toUInt()
+                    workWords[rowOff + px] = curWord
                 }
             }
-            GdiFlush()
+            copyWordsToDib(dibPixels, stride, workWords, cw, ch)
             BitBlt(hdc, rect.x, rect.y, cw, ch, dibDc, 0, 0, SRCCOPY)
         }
 
@@ -467,7 +627,8 @@ class WindowsTabNativeImpl(
             closable: Boolean,
             closeHovered: Boolean,
             closePressed: Boolean,
-            isDark: Boolean
+            isDark: Boolean,
+            bgColor: RgbaColor? = null
         ) {
             val metrics = computeTabHeaderMetrics(
                 rectLeft = rectLeft,
@@ -480,10 +641,10 @@ class WindowsTabNativeImpl(
                 closable = closable
             )
             if (iconBuffer != null && metrics.iconRect != null) {
-                drawIconToHdc(hdc, metrics.iconRect, iconBuffer, tintToTheme, fgColor)
+                drawIconToHdc(hdc, metrics.iconRect, iconBuffer, tintToTheme, fgColor, bgColor = bgColor)
             }
             if (metrics.closeRect != null) {
-                drawCloseButtonToHdc(hdc, metrics.closeRect, closeHovered, closePressed, fgColor, isDark)
+                drawCloseButtonToHdc(hdc, metrics.closeRect, closeHovered, closePressed, fgColor, isDark, bgColor = bgColor)
             }
             if (label.isNotEmpty() && metrics.textRect.width > 2 && metrics.textRect.height > 2) {
                 val effFont = fontHandle ?: GetStockObject(DEFAULT_GUI_FONT)?.reinterpret<platform.windows.HFONT__>()
@@ -527,11 +688,7 @@ class WindowsTabNativeImpl(
         )
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
-            val bg = if (selectedVal) {
-                if (dark) RgbaColor(54, 58, 66) else RgbaColor(255, 255, 255)
-            } else {
-                if (dark) RgbaColor(36, 39, 45) else RgbaColor(238, 240, 244)
-            }
+            val bg = resolveTabSurfaceBg(dark)
             val fg = if (selectedVal) {
                 if (dark) RgbaColor(242, 245, 250) else RgbaColor(25, 28, 34)
             } else {
@@ -572,9 +729,11 @@ class WindowsTabNativeImpl(
                 closable = closableVal,
                 closeHovered = closeHovered,
                 closePressed = closePressed,
-                isDark = dark
+                isDark = dark,
+                bgColor = bg
             )
         }
+        nativeWidget.surfaceBackdropResolver = { dark -> resolveTabSurfaceBg(dark) }
         nativeWidget.customMessageCallback = { hwnd, msg, _, lParam ->
             val mx = (lParam and 0xFFFFL).toShort().toInt()
             val my = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
@@ -625,6 +784,12 @@ class WindowsTabNativeImpl(
             }
         }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
+    }
+
+    private fun resolveTabSurfaceBg(dark: Boolean): RgbaColor = if (selectedVal) {
+        if (dark) RgbaColor(54, 58, 66) else RgbaColor(255, 255, 255)
+    } else {
+        if (dark) RgbaColor(36, 39, 45) else RgbaColor(238, 240, 244)
     }
 
     internal fun currentCloseButtonRect(): Rect? {
@@ -718,6 +883,39 @@ class WindowsTabNativeImpl(
     override fun setIconNative(icon: String?) {
         super.setIconNative(icon)
         reloadTabIcon(icon)
+    }
+
+    override fun setIconResourceNative(resId: ResourceID?) {
+        super.setIconResourceNative(resId)
+        val gen = ++iconLoadGeneration
+        if (resId == null) {
+            decodedIconBuffer = null
+            notifyTabChanged()
+            return
+        }
+        val targetPx = iconSizePxVal.coerceIn(12, 32)
+        val options = ImageDecodeOptions(
+            preferredPixelFormat = PixelFormat.RGBA_8888,
+            targetWidth = targetPx,
+            targetHeight = targetPx,
+            antialiasing = true
+        )
+        val bytes = ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }
+            ?: iconVal?.let { DesktopConfigDirectoryHelper.readResourceOrLocalFile(it) ?: Win32NativeWindowHost.resolveGenericUiIconBytes(it) }
+        val active = ImageLoader.activeNativeCodec
+        val syncDecoded = if (bytes != null && bytes.isNotEmpty()) {
+            val source = ImageSource.fromBytes(bytes, ImageFormat.detectFromHeader(bytes))
+            active?.decode(source, options)
+                ?: if (active !is WindowsWicImageCodecNativeImpl) fallbackIconCodec.decode(source, options) else null
+        } else {
+            val source = ImageSource.fromResource(resId)
+            active?.decode(source, options)
+                ?: if (active !is WindowsWicImageCodecNativeImpl) fallbackIconCodec.decode(source, options) else null
+        }
+        if (gen == iconLoadGeneration) {
+            decodedIconBuffer = syncDecoded
+            notifyTabChanged()
+        }
     }
 
     override fun setIconSizePxNative(sizePx: Int) {

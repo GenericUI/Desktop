@@ -7,11 +7,17 @@ import com.nexustools.genericui.enums.ui.ObjectFit
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
+import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.image.ImageSource
+import com.nexustools.genericui.linux.LinuxTabIconHelper
 import com.nexustools.genericui.linux.style.LinuxBackdropFilterController
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.reinterpret
@@ -177,6 +183,49 @@ open class KdeImageNativeImpl(
         } finally {
             KdeDynamicBindings.destroyQImage(qImg)
         }
+    }
+
+    private fun startImageLoad(source: ImageSource) {
+        val gen = loadGeneration
+        LinuxTabIconHelper.ensureLinuxImageCodec()
+        markLoading(true)
+        activeLoadJob = ImageLoader.launchLoad(
+            source = source,
+            options = ImageDecodeOptions(antialiasing = antialiasingState),
+            onLoaded = { buf ->
+                GenericUiThreading.runOnUi {
+                    if (gen == loadGeneration && !isDisposed && !nativeWidget.kdeDestroyed) {
+                        notifyAsyncLoadSucceeded(buf)
+                        nativeWidget.requestRepaint()
+                    }
+                }
+            },
+            onError = {
+                GenericUiThreading.runOnUi {
+                    if (gen == loadGeneration && !isDisposed && !nativeWidget.kdeDestroyed) {
+                        notifyAsyncLoadFailed()
+                        nativeWidget.requestRepaint()
+                    }
+                }
+            }
+        )
+    }
+
+    override fun setSourceUrl(url: String?) {
+        super.setSourceUrl(url)
+        val trimmed = url?.trim()
+        if (!trimmed.isNullOrEmpty() && loadedImageBuffer == null) {
+            startImageLoad(ImageSource.fromUrl(trimmed))
+        }
+        nativeWidget.requestRepaint()
+    }
+
+    override fun setSourceResource(resId: ResourceID?) {
+        super.setSourceResource(resId)
+        if (resId != null && loadedImageBuffer == null) {
+            startImageLoad(ImageSource.fromResource(resId))
+        }
+        nativeWidget.requestRepaint()
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {

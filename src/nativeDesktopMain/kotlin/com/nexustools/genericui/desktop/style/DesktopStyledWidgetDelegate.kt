@@ -123,7 +123,7 @@ class DesktopStyledWidgetDelegate(
         )
     }
 
-    fun syncToWidget(visualOnly: Boolean = false) {
+    fun syncToWidget(visualOnly: Boolean = false, notifyHost: Boolean = true) {
         controller.invalidate()
         val resolved = resolveCurrentVisuals()
         val attrs = owner.nativeWidget.attributes
@@ -146,7 +146,12 @@ class DesktopStyledWidgetDelegate(
         setOrRemoveAttr("focusRingWidthPx", resolved.focusRingWidthPx)
 
         resolved.opacity?.let { op ->
-            onOpacitySynced(op.coerceIn(0f, 1f))
+            val clampedOp = op.coerceIn(0f, 1f)
+            if (notifyHost) {
+                onOpacitySynced(clampedOp)
+            } else {
+                owner.setOpacityInternal(clampedOp, notifyTree = false)
+            }
         }
         resolved.padding?.let { pad ->
             owner.nativeWidget.padding = pad
@@ -182,8 +187,10 @@ class DesktopStyledWidgetDelegate(
             prevResolved?.gapPx != resolved.gapPx
         val effectiveVisualOnly = visualOnly || !layoutPropsChanged
 
-        onStyleSynced()
-        owner.nativeWidget.notifyTreeInvalidated(visualOnly = effectiveVisualOnly)
+        if (notifyHost) {
+            onStyleSynced()
+            owner.nativeWidget.notifyTreeInvalidated(visualOnly = effectiveVisualOnly)
+        }
     }
 
     private fun syncControllerInputs() {

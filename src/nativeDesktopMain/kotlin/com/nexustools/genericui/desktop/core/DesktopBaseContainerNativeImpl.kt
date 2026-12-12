@@ -32,6 +32,8 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
         private set
     protected var overflowYState: OverflowBehavior = OverflowBehavior.HIDDEN
         private set
+    private var overflowPolicyInitialized: Boolean = false
+    private var overflowMetricsInitialized: Boolean = false
     protected var overflowViewportWidth: Int = 0
         private set
     protected var overflowViewportHeight: Int = 0
@@ -82,7 +84,37 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
         layoutController?.layoutInBounds(width, height)
     }
 
+    internal fun measureHeightAndLayoutForWidth(width: Int, minHeight: Int): Int {
+        val ctrl = layoutController
+        if (ctrl != null) {
+            return ctrl.measureHeightAndLayoutForWidth(width, minHeight)
+        }
+        val h = measureIntrinsicSize(width.toFloat(), null).height.coerceAtLeast(minHeight)
+        layoutChildrenInBounds(width.toFloat(), h.toFloat())
+        return h
+    }
+
+    internal fun canRelayoutAbsoluteDescendantsOnly(): Boolean =
+        layoutController?.canRelayoutAbsoluteDescendantsOnly() == true
+
     protected open fun defaultOverflowBehavior(): OverflowBehavior = OverflowBehavior.HIDDEN
+
+    private fun coercePairedOverflowAxis(axis: OverflowBehavior, other: OverflowBehavior): OverflowBehavior {
+        if (axis != OverflowBehavior.VISIBLE) return axis
+        return when (other) {
+            OverflowBehavior.CLIP -> OverflowBehavior.CLIP
+            OverflowBehavior.AUTO, OverflowBehavior.SCROLL, OverflowBehavior.HIDDEN -> OverflowBehavior.AUTO
+            OverflowBehavior.VISIBLE -> OverflowBehavior.VISIBLE
+        }
+    }
+
+    private fun overflowAttrName(behavior: OverflowBehavior): String = when (behavior) {
+        OverflowBehavior.VISIBLE -> "visible"
+        OverflowBehavior.HIDDEN -> "hidden"
+        OverflowBehavior.CLIP -> "clip"
+        OverflowBehavior.SCROLL -> "scroll"
+        OverflowBehavior.AUTO -> "auto"
+    }
 
     private fun syncOverflowPolicyFromStyles() {
         val defaultOv = defaultOverflowBehavior()
@@ -95,10 +127,10 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
         val sheetY = sheet?.overflowY ?: sheet?.overflow
         val rawX = compX ?: bootOv ?: sheetX ?: defaultOv
         val rawY = compY ?: bootOv ?: sheetY ?: defaultOv
-        val paired = (sheet ?: ComputedStyle.EMPTY)
-            .copy(overflow = null, overflowX = rawX, overflowY = rawY)
-            .resolveEffectiveOverflowAxes(defaultOv)
-        syncOverflowPolicy(paired.first, paired.second)
+        syncOverflowPolicy(
+            coercePairedOverflowAxis(rawX, rawY),
+            coercePairedOverflowAxis(rawY, rawX)
+        )
     }
 
     override fun applyComponentStyle(style: ComponentStyle) {
@@ -128,10 +160,14 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
     ) {}
 
     override fun syncOverflowPolicy(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
+        if (overflowPolicyInitialized && overflowXState == overflowX && overflowYState == overflowY) {
+            return
+        }
+        overflowPolicyInitialized = true
         overflowXState = overflowX
         overflowYState = overflowY
-        nativeWidget.attributes["overflowX"] = overflowX.name.lowercase()
-        nativeWidget.attributes["overflowY"] = overflowY.name.lowercase()
+        nativeWidget.attributes["overflowX"] = overflowAttrName(overflowX)
+        nativeWidget.attributes["overflowY"] = overflowAttrName(overflowY)
         var nextX = overflowScrollX
         var nextY = overflowScrollY
         if (overflowX == OverflowBehavior.CLIP || overflowX == OverflowBehavior.VISIBLE) nextX = 0
@@ -181,12 +217,28 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
         val safeVh = viewportHeight.coerceAtLeast(0)
         val safeCw = max(safeVw, contentWidth.coerceAtLeast(0))
         val safeCh = max(safeVh, contentHeight.coerceAtLeast(0))
+        if (overflowMetricsInitialized &&
+            overflowViewportWidth == safeVw &&
+            overflowViewportHeight == safeVh &&
+            overflowScrollWidth == safeCw &&
+            overflowScrollHeight == safeCh
+        ) {
+            return
+        }
+        val firstInit = !overflowMetricsInitialized
+        val scrollWChanged = firstInit || overflowScrollWidth != safeCw
+        val scrollHChanged = firstInit || overflowScrollHeight != safeCh
+        overflowMetricsInitialized = true
         overflowViewportWidth = safeVw
         overflowViewportHeight = safeVh
         overflowScrollWidth = safeCw
         overflowScrollHeight = safeCh
-        nativeWidget.attributes["scrollWidth"] = safeCw
-        nativeWidget.attributes["scrollHeight"] = safeCh
+        if (scrollWChanged) {
+            nativeWidget.attributes["scrollWidth"] = safeCw
+        }
+        if (scrollHChanged) {
+            nativeWidget.attributes["scrollHeight"] = safeCh
+        }
 
         val maxX = max(0, safeCw - safeVw)
         val maxY = max(0, safeCh - safeVh)

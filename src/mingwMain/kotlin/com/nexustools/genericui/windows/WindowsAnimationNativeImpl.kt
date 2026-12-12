@@ -305,20 +305,23 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
         return null
     }
 
+    internal fun clearVBlankPostedInFlight() {
+        stateLock.withLock {
+            vblankPostedInFlight = false
+            vblankPostedHwndKey = 0L
+        }
+    }
+
     /**
      * Called by `Win32NativeWindowHost` `WndProc` on `WM_APP_VBLANK`.
      */
-    internal fun handleWmAppVBlank() {
+    internal fun handleWmAppVBlank(nowMsOverride: Double? = null) {
         try {
             if (isDisposed) return
-            val nowMs = queryHighResTimestampMs()
+            val nowMs = nowMsOverride ?: queryHighResTimestampMs()
             dispatchFrameAtTimestamp(nowMs)
-            Win32NativeWindowHost.stepLiveVBlankFrame(nowMsOverride = nowMs)
         } finally {
-            stateLock.withLock {
-                vblankPostedInFlight = false
-                vblankPostedHwndKey = 0L
-            }
+            clearVBlankPostedInFlight()
         }
     }
 

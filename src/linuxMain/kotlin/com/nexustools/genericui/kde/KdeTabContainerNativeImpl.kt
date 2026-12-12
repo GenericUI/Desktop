@@ -90,7 +90,10 @@ open class KdeTabContainerNativeImpl(
             KdeDynamicBindings.tabBarSetClosable(barPtr, anyClosable)
 
             val iconSizePx = tabImpls.filterIsInstance<KdeTabNativeImpl>()
-                .filter { !it.iconVal.isNullOrBlank() && LinuxTabIconHelper.looksLikeImageOrVectorSpec(it.iconVal.orEmpty()) }
+                .filter {
+                    it.iconResVal != null ||
+                        (!it.iconVal.isNullOrBlank() && LinuxTabIconHelper.looksLikeImageOrVectorSpec(it.iconVal.orEmpty()))
+                }
                 .maxOfOrNull { it.iconSizePxVal.coerceIn(12, 32) }
                 ?: 16
             KdeDynamicBindings.tabBarSetIconSize(barPtr, iconSizePx, iconSizePx)
@@ -163,7 +166,7 @@ open class KdeTabContainerNativeImpl(
 
     private fun applyTabIconAtIndex(index: Int, tab: KdeTabNativeImpl, barPtr: COpaquePointer) {
         val iconSpec = tab.iconVal?.trim().orEmpty()
-        if (iconSpec.isEmpty() || !LinuxTabIconHelper.looksLikeImageOrVectorSpec(iconSpec)) {
+        if (tab.iconResVal == null && (iconSpec.isEmpty() || !LinuxTabIconHelper.looksLikeImageOrVectorSpec(iconSpec))) {
             KdeDynamicBindings.tabBarClearTabIcon(barPtr, index)
             return
         }
@@ -184,7 +187,11 @@ open class KdeTabContainerNativeImpl(
     private fun formatTabTitle(raw: String, tab: KdeTabNativeImpl?): String {
         val dirty = tab?.nativeWidget?.attributes?.get("dirty") == true
         val badge = tab?.nativeWidget?.attributes?.get("badgeText") as? String
-        val rawIcon = tab?.iconVal?.trim()?.takeIf { it.isNotEmpty() && !LinuxTabIconHelper.looksLikeImageOrVectorSpec(it) }
+        val rawIcon = if (tab?.iconResVal != null) {
+            null
+        } else {
+            tab?.iconVal?.trim()?.takeIf { it.isNotEmpty() && !LinuxTabIconHelper.looksLikeImageOrVectorSpec(it) }
+        }
         return buildString {
             if (rawIcon != null) append(rawIcon).append(' ')
             append(raw)

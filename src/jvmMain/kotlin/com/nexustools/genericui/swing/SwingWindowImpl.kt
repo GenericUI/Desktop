@@ -19,6 +19,7 @@ import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
 import com.nexustools.genericui.window.WindowAspectRatioHelper
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.window.WindowConfiguration
 import java.awt.AWTEvent
 import java.awt.BorderLayout
@@ -101,6 +102,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     }
 
     init {
+        SwingApplicationImpl.trackWindowImpl(this)
         nativeWidget.add(centerContentHost, BorderLayout.CENTER)
         nativeWidget.putClientProperty("windowIcon", defaultWindowIconPath)
         jFrame?.addComponentListener(object : ComponentAdapter() {
@@ -469,8 +471,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 if (!c.isVisible) continue
                 val jc = c as? JComponent
                 val impl = jc?.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
-                val isFullFill = jc?.getClientProperty("data-overlay-host-root") == "true" ||
-                    jc?.getClientProperty("data-overlay-root") == "true" ||
+                val isFullFill = jc?.getClientProperty("layerSizingMode")?.toString()?.equals("FILL", ignoreCase = true) == true ||
                     impl?.buildLayoutStyleInput()?.let { inp ->
                         "gui-layer-fill" in inp.classes ||
                             inp.attributes["layerSizingMode"].equals("FILL", ignoreCase = true) ||
@@ -552,7 +553,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 val impl = jc?.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
                 val z = impl?.buildLayoutStyleInput()?.let {
                     it.componentStyle?.zIndex ?: it.computedStyle?.zIndex ?: it.attributes["layerZIndex"]?.toIntOrNull()
-                } ?: if (jc?.getClientProperty("data-overlay-host-root") == "true" || jc?.getClientProperty("data-overlay-root") == "true") 1000 else 0
+                } ?: jc?.getClientProperty("layerZIndex")?.toString()?.toIntOrNull() ?: 0
                 zEntries.add(Triple(c, z, i))
             }
 
@@ -634,9 +635,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         val result = ArrayList<JComponent>()
         fun walk(comp: Component) {
             if (comp is JComponent) {
-                val isHostRoot = comp.getClientProperty("data-overlay-host-root") == "true"
+                val chromeRole = comp.getClientProperty("data-window-chrome-role")?.toString()?.trim()?.lowercase()
+                val isLayeredHost = comp.getClientProperty("isLayeredHost") == "true" ||
+                    comp.getClientProperty("data-stacking-mode") == "layered"
                 val hasTitleTheme = comp.getClientProperty("data-titlebar-theme") != null
-                if (hasTitleTheme && !isHostRoot) {
+                if (chromeRole == WindowChromeRole.TITLE_BAR.attributeValue || (hasTitleTheme && !isLayeredHost)) {
                     result.add(comp)
                 }
             }
@@ -751,6 +754,37 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         )
     }
 
+    private fun isWindowDragTarget(frame: JFrame, me: MouseEvent): Boolean {
+        val rawSrc = me.source as? Component
+        val deepComp: Component? = when {
+            rawSrc is java.awt.Container -> {
+                val pt = SwingUtilities.convertPoint(me.component ?: rawSrc, me.x, me.y, rawSrc)
+                SwingUtilities.getDeepestComponentAt(rawSrc, pt.x, pt.y) ?: rawSrc
+            }
+            rawSrc != null -> rawSrc
+            else -> {
+                val pt = SwingUtilities.convertPoint(me.component ?: nativeWidget, me.x, me.y, nativeWidget)
+                SwingUtilities.getDeepestComponentAt(nativeWidget, pt.x, pt.y)
+            }
+        }
+        var cur: Component? = deepComp
+        while (cur != null && cur !== nativeWidget && cur !== centerContentHost && cur !== frame.contentPane && cur !== frame) {
+            if (cur is JComponent) {
+                if (cur.getClientProperty("data-window-drag-region")?.toString()?.equals("true", ignoreCase = true) == true) {
+                    return true
+                }
+                val chromeRole = (cur.getClientProperty("data-window-chrome-role") as? String)?.trim()?.lowercase()
+                if (chromeRole == WindowChromeRole.DRAG_REGION.attributeValue ||
+                    chromeRole == WindowChromeRole.TITLE_BAR.attributeValue
+                ) {
+                    return true
+                }
+            }
+            cur = cur.parent
+        }
+        return false
+    }
+
     private fun isProtectedInteractiveTarget(frame: JFrame, me: MouseEvent): Boolean {
         val rawSrc = me.source as? Component
         val deepComp: Component? = when {
@@ -768,7 +802,14 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         while (cur != null && cur !== nativeWidget && cur !== centerContentHost && cur !== frame.contentPane && cur !== frame) {
             if (cur is JComponent) {
                 val controlAttr = cur.getClientProperty("data-window-control") as? String
-                if (!controlAttr.isNullOrBlank()) return true
+                val chromeRole = (cur.getClientProperty("data-window-chrome-role") as? String)?.trim()?.lowercase()
+                if (!controlAttr.isNullOrBlank() ||
+                    chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
+                    chromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
+                    chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+                ) {
+                    return true
+                }
                 val impl = cur.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
                 if (impl != null && impl.hasInteractiveNonDragClickHandler()) {
                     return true
@@ -852,7 +893,8 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 } else if (me.component === nativeWidget ||
                     me.component === centerContentHost ||
                     me.component === frame ||
-                    me.component === frame.contentPane
+                    me.component === frame.contentPane ||
+                    isWindowDragTarget(frame, me)
                 ) {
                     resizeEdgeMask = 0
                     dragMoveLatchActive = true
@@ -1482,6 +1524,8 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
 
     override fun getTitleCapabilities(): TitleCapabilities = DEFAULT_TITLE_CAPABILITIES
 
+    internal fun getMenuBarComponent(): Component? = menuBarImpl?.nativeWidget as? Component
+
     override fun setMenuBarNative(menuBarImpl: MenuBarNativeImpl<*>?) {
         this.menuBarImpl = menuBarImpl
         val swingMenuBar = menuBarImpl?.nativeWidget as? JMenuBar
@@ -1668,6 +1712,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     }
 
     override fun dispose() {
+        SwingApplicationImpl.untrackWindowImpl(this)
         windowIconLoadJob?.cancel()
         windowIconLoadJob = null
         runOnEdt {

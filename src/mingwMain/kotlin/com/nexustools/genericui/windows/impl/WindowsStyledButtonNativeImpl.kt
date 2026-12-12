@@ -3,12 +3,15 @@
 package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopStyledButtonNativeImpl
+import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.windows.Win32ControlMessageRouter
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
+import com.nexustools.genericui.windows.Win32StyledWidgetHelper
 import platform.windows.InvalidateRect
 import platform.windows.IsWindow
 import platform.windows.WS_CHILD
@@ -23,6 +26,8 @@ class WindowsStyledButtonNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIStyledButtonW"),
     classPrefix: String = "styled-btn"
 ) : DesktopStyledButtonNativeImpl<Win32HwndHandle>(widget, classPrefix) {
+
+    private var tintImageToThemeVal: Boolean = true
 
     init {
         nativeWidget.attributes["nativeImpl"] = this
@@ -39,13 +44,28 @@ class WindowsStyledButtonNativeImpl(
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
 
-    private fun computeDisplayLabel(): String {
-        val text = getText()
-        val icon = getIcon()
-        return when {
-            !icon.isNullOrBlank() && text.isBlank() -> icon
-            !icon.isNullOrBlank() && icon.length <= 2 -> "$icon $text"
-            else -> text
+    private fun resolveIconSizePx(): Int = when (styleSnapshot.size) {
+        BootstrapSize.SMALL -> 14
+        BootstrapSize.LARGE -> 18
+        else -> 16
+    }
+
+    private fun computeDisplayLabel(): String =
+        Win32StyledWidgetHelper.computeButtonDisplayLabel(this)
+
+    private fun syncStyledButtonIconBuffer() {
+        val visuals = resolveCurrentVisuals()
+        val buf = WindowsButtonNativeImpl.decodeButtonIconBuffer(
+            resId = getIconResource(),
+            iconSpec = getIcon(),
+            targetSizePx = resolveIconSizePx(),
+            tintToTheme = tintImageToThemeVal,
+            tintColor = visuals.textColor
+        )
+        if (buf != null) {
+            nativeWidget.attributes["iconBuffer"] = buf
+        } else {
+            nativeWidget.attributes.remove("iconBuffer")
         }
     }
 
@@ -58,6 +78,20 @@ class WindowsStyledButtonNativeImpl(
     override fun setIcon(icon: String?) {
         super.setIcon(icon)
         Win32RetainedControlSupport.setWindowTextIfChanged(nativeWidget.hwnd, computeDisplayLabel())
+        syncStyledButtonIconBuffer()
+        nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
+    }
+
+    override fun setIconResource(resId: ResourceID?) {
+        super.setIconResource(resId)
+        Win32RetainedControlSupport.setWindowTextIfChanged(nativeWidget.hwnd, computeDisplayLabel())
+        syncStyledButtonIconBuffer()
+        nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
+    }
+
+    override fun setTintImageToTheme(tintToTheme: Boolean) {
+        tintImageToThemeVal = tintToTheme
+        syncStyledButtonIconBuffer()
         nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 
@@ -67,16 +101,20 @@ class WindowsStyledButtonNativeImpl(
         nativeWidget.hwnd?.let { if (IsWindow(it) != 0) InvalidateRect(it, null, 0) }
     }
 
-    override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size =
-        Win32RetainedControlSupport.measureTextSize(
-            text = computeDisplayLabel(),
+    override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
+        val label = computeDisplayLabel()
+        val hasIcon = getIconResource() != null || nativeWidget.attributes["iconBuffer"] != null
+        val iconExtra = if (hasIcon) resolveIconSizePx() + (if (label.isNotEmpty()) 6 else 0) else 0
+        return Win32RetainedControlSupport.measureTextSize(
+            text = label,
             fontHandle = nativeWidget.fontHandle,
             maxWidthPx = maxWidth,
-            extraW = 28,
+            extraW = 28 + iconExtra,
             extraH = 14,
-            minW = 40,
+            minW = if (label.isEmpty() && hasIcon) 32 else 40,
             minH = 28
         )
+    }
 
     override fun onNativeBoundsChanged(rect: Rect) {
         Win32RetainedControlSupport.onLeafBoundsChanged(nativeWidget, rect)
@@ -117,7 +155,6 @@ class WindowsStyledButtonNativeImpl(
 
     override fun onNativeStyleSynced() {
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
-        nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 
     override fun dispose() {

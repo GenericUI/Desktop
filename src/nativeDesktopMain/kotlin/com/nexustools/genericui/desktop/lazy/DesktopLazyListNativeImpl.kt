@@ -23,7 +23,7 @@ open class DesktopLazyListNativeImpl<out W : DesktopNativeWidget>(
     private val materializedLock: PlatformReentrantLock = PlatformReentrantLock()
     protected var onViewportScrollChangedListener: ((Float, Float) -> Unit)? = null
     protected var explicitViewportWindowProvided: Boolean = false
-    private var viewportScrollScopeDepth: Int = 0
+    protected var viewportScrollScopeDepth: Int = 0
     var viewportVersion: Long = 0L
         private set
 
@@ -57,9 +57,14 @@ open class DesktopLazyListNativeImpl<out W : DesktopNativeWidget>(
     }
 
     override fun setEstimatedItemExtent(extentPx: Float, overscanItems: Int) {
-        viewportEngine.estimatedItemExtentPx = extentPx.coerceAtLeast(1f)
-        viewportEngine.overscanItems = overscanItems.coerceAtLeast(0)
-        nativeWidget.attributes["estimatedItemExtentPx"] = viewportEngine.estimatedItemExtentPx
+        val clampedExtent = extentPx.coerceAtLeast(1f)
+        val clampedOverscan = overscanItems.coerceAtLeast(0)
+        val changed = viewportEngine.estimatedItemExtentPx != clampedExtent || viewportEngine.overscanItems != clampedOverscan
+        viewportEngine.estimatedItemExtentPx = clampedExtent
+        viewportEngine.overscanItems = clampedOverscan
+        if (changed || nativeWidget.attributes["estimatedItemExtentPx"] != clampedExtent) {
+            nativeWidget.putQuietVisualAttr("estimatedItemExtentPx", clampedExtent)
+        }
     }
 
     override fun updateViewportMetrics(
@@ -79,15 +84,17 @@ open class DesktopLazyListNativeImpl<out W : DesktopNativeWidget>(
         this.leadingSpacerPx = leadingSpacerPx.coerceAtLeast(0f)
         this.trailingSpacerPx = trailingSpacerPx.coerceAtLeast(0f)
         this.totalContentExtentPx = totalContentExtentPx.coerceAtLeast(0f)
-        nativeWidget.attributes["firstActiveIndex"] = firstActiveIndex
-        nativeWidget.attributes["lastActiveIndex"] = lastActiveIndex
-        nativeWidget.attributes["leadingSpacerPx"] = this.leadingSpacerPx
-        nativeWidget.attributes["trailingSpacerPx"] = this.trailingSpacerPx
-        nativeWidget.attributes["totalContentExtentPx"] = this.totalContentExtentPx
-        nativeWidget.attributes["hostSyncedScrollOffsetPx"] = viewportEngine.scrollOffsetPx.roundToInt()
-        nativeWidget.attributes["hostSyncedScrollVer"] = ((nativeWidget.attributes["hostSyncedScrollVer"] as? Long) ?: 0L) + 1L
+        nativeWidget.putQuietVisualAttr("firstActiveIndex", firstActiveIndex)
+        nativeWidget.putQuietVisualAttr("lastActiveIndex", lastActiveIndex)
+        nativeWidget.putQuietVisualAttr("leadingSpacerPx", this.leadingSpacerPx)
+        nativeWidget.putQuietVisualAttr("trailingSpacerPx", this.trailingSpacerPx)
+        nativeWidget.putQuietVisualAttr("totalContentExtentPx", this.totalContentExtentPx)
+        nativeWidget.putQuietVisualAttr("hostSyncedScrollOffsetPx", viewportEngine.scrollOffsetPx.roundToInt())
+        nativeWidget.putQuietVisualAttr("hostSyncedScrollVer", ((nativeWidget.attributes["hostSyncedScrollVer"] as? Long) ?: 0L) + 1L)
         viewportVersion++
-        if (DesktopNativeWidget.suppressTreeVersionBumpCount.value <= 0) {
+        if (DesktopNativeWidget.suppressTreeVersionBumpCount.value <= 0 &&
+            DesktopNativeWidget.activeViewportScrollScopeCount.value <= 0
+        ) {
             nativeWidget.notifyTreeInvalidated()
         }
     }
@@ -198,8 +205,12 @@ open class DesktopLazyListNativeImpl<out W : DesktopNativeWidget>(
     }
 
     override fun setItemCount(count: Int, itemFactory: (index: Int) -> NativeImpl<*>) {
-        viewportEngine.itemCount = count.coerceAtLeast(0)
-        nativeWidget.attributes["totalItemCount"] = viewportEngine.itemCount
+        val nextCount = count.coerceAtLeast(0)
+        val countChanged = viewportEngine.itemCount != nextCount
+        viewportEngine.itemCount = nextCount
+        if (countChanged || nativeWidget.attributes["totalItemCount"] != nextCount) {
+            nativeWidget.putQuietVisualAttr("totalItemCount", nextCount)
+        }
         itemFactoryFn = itemFactory
         rematerializeVisibleWindow()
     }
@@ -254,11 +265,11 @@ open class DesktopLazyListNativeImpl<out W : DesktopNativeWidget>(
                 0f
             }
             totalContentExtentPx = viewportEngine.totalContentExtentPx
-            nativeWidget.attributes["firstActiveIndex"] = firstActiveIndex
-            nativeWidget.attributes["lastActiveIndex"] = lastActiveIndex
-            nativeWidget.attributes["leadingSpacerPx"] = leadingSpacerPx
-            nativeWidget.attributes["trailingSpacerPx"] = trailingSpacerPx
-            nativeWidget.attributes["totalContentExtentPx"] = totalContentExtentPx
+            nativeWidget.putQuietVisualAttr("firstActiveIndex", firstActiveIndex)
+            nativeWidget.putQuietVisualAttr("lastActiveIndex", lastActiveIndex)
+            nativeWidget.putQuietVisualAttr("leadingSpacerPx", leadingSpacerPx)
+            nativeWidget.putQuietVisualAttr("trailingSpacerPx", trailingSpacerPx)
+            nativeWidget.putQuietVisualAttr("totalContentExtentPx", totalContentExtentPx)
             computed
         }
 

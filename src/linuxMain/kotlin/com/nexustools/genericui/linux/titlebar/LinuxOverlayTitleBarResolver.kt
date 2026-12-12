@@ -1,10 +1,10 @@
 package com.nexustools.genericui.linux.titlebar
 
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.component.layout.LayerSizingMode
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
-import com.nexustools.genericui.desktop.core.DesktopStageOverlaySpec
 import com.nexustools.genericui.desktop.widget.DesktopButtonNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopCheckboxNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopDropdownNativeImpl
@@ -19,6 +19,7 @@ import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import com.nexustools.genericui.window.WindowChromeRole
 
 /**
  * Shared Linux (GTK4 + KDE) resolver for [OverlayWindowTitleBar] theming, title text colors,
@@ -239,15 +240,10 @@ object LinuxOverlayTitleBarResolver {
         if (widget == null) return false
         if (widget.attributes["data-window-control"] != null) return true
         if (widget.attributes["linuxTitleButtonKind"] != null) return true
-        val role = (widget.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)?.lowercase()
-        if (role != null && role.startsWith("window-") && role != DesktopStageOverlaySpec.ROLE_WINDOW_TITLE_BAR) {
-            return true
-        }
-        val tokens = widget.cachedAllClassTokens
-        return "gui-overlay-titlebar-btn" in tokens ||
-            "gui-overlay-titlebar-close" in tokens ||
-            "gui-overlay-titlebar-minimize" in tokens ||
-            "gui-overlay-titlebar-maximize" in tokens
+        val chromeRole = (widget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
+        return chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
+            chromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
+            chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
     }
 
     fun isInteractiveTitleBarControlOrAccessory(
@@ -323,16 +319,16 @@ object LinuxOverlayTitleBarResolver {
     ) {
         if (visibleChildren.isEmpty()) return
         val leadingSlot = visibleChildren.firstOrNull {
-            (it.nativeWidget.attributes["id"] as? String) == "overlay-window-titlebar-leading" ||
-                "gui-overlay-titlebar-leading" in it.nativeWidget.cachedAllClassTokens
+            (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
+                WindowChromeRole.LEADING_SLOT.attributeValue
         }
         val centerSlot = visibleChildren.firstOrNull {
-            (it.nativeWidget.attributes["id"] as? String) == "overlay-window-titlebar-center" ||
-                "gui-overlay-titlebar-center" in it.nativeWidget.cachedAllClassTokens
+            (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
+                WindowChromeRole.CENTER_SLOT.attributeValue
         }
         val trailingSlot = visibleChildren.firstOrNull {
-            (it.nativeWidget.attributes["id"] as? String) == "overlay-window-titlebar-trailing" ||
-                "gui-overlay-titlebar-trailing" in it.nativeWidget.cachedAllClassTokens
+            (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
+                WindowChromeRole.TRAILING_SLOT.attributeValue
         }
         if (leadingSlot != null || trailingSlot != null) {
             val ch = totalH.coerceAtLeast(24)
@@ -386,10 +382,10 @@ object LinuxOverlayTitleBarResolver {
 
         val controlsGroup = visibleChildren.firstOrNull { child ->
             val w = child.nativeWidget
-            (w.attributes["id"] as? String) == "overlay-window-controls" ||
-                "gui-overlay-titlebar-controls" in w.cachedAllClassTokens ||
+            val chromeRole = (w.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
+            chromeRole == WindowChromeRole.CONTROLS_GROUP.attributeValue ||
                 (child is DesktopBaseContainerNativeImpl<*> && child.getLogicalChildren().any { sub ->
-                    (sub.nativeWidget as? DesktopNativeWidget)?.attributes?.containsKey("data-window-control") == true
+                    isWindowControlWidget(sub.nativeWidget as? DesktopNativeWidget)
                 })
         }
         val otherChildren = visibleChildren.filter { it !== controlsGroup }
@@ -437,12 +433,16 @@ object LinuxOverlayTitleBarResolver {
 
     fun findStageOverlayInSubtree(node: DesktopNativeWidget): DesktopNativeWidget? {
         if (node.disposed || !node.visible) return null
-        val isHostWrapper = node.attributes["data-overlay-host-root"] == "true"
-        if (!isHostWrapper &&
-            (node.stageOverlaySpec != null ||
-                node.attributes["data-overlay-root"] == "true" ||
-                "gui-overlay" in node.cachedAllClassTokens)
-        ) {
+        val isHostWrapper = node.attributes["isLayeredHost"] == true ||
+            node.attributes["isLayeredHost"] == "true" ||
+            node.attributes["data-stacking-mode"] == "layered"
+        val isFillLayer = node.attributes["layerSizingMode"]?.toString()?.equals(LayerSizingMode.FILL.name, ignoreCase = true) == true ||
+            node.attributes["layerRole"]?.toString()?.equals(LayerSizingMode.FILL.name, ignoreCase = true) == true ||
+            "gui-layer-fill" in node.cachedAllClassTokens
+        val zIndex = (node.attributes["layerZIndex"]?.toString()?.toIntOrNull())
+            ?: (node.attributes["zIndex"]?.toString()?.toIntOrNull())
+            ?: 0
+        if (!isHostWrapper && node.interactiveSurfaceSpec == null && isFillLayer && zIndex > 0) {
             return node
         }
         for (child in node.children) {
@@ -463,36 +463,42 @@ object LinuxOverlayTitleBarResolver {
         if (overlay.attributes["nativeImpl"] != null) {
             return overlay
         }
-        val centerZone = findDescendantByRole(overlay, DesktopStageOverlaySpec.ROLE_CENTER_ZONE)
-        val centerImpl = centerZone?.attributes?.get("nativeImpl") as? DesktopBaseNativeImpl<*>
-        if (centerZone != null && centerImpl != null && centerImpl.hasClickListener()) {
-            return centerZone
-        }
-        return overlay
+        return findFirstClickableNonChromeDescendant(overlay) ?: overlay
     }
 
-    fun findDescendantByRole(root: DesktopNativeWidget, role: String): DesktopNativeWidget? {
+    private fun findFirstClickableNonChromeDescendant(root: DesktopNativeWidget): DesktopNativeWidget? {
         if (!root.visible || root.disposed) return null
-        if (root.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] == role) return root
+        if (root.attributes["data-window-chrome-role"] == null &&
+            root.attributes["data-window-drag-region"]?.toString()?.equals("true", ignoreCase = true) != true
+        ) {
+            val impl = root.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
+            if (impl != null && impl.hasClickListener()) {
+                return root
+            }
+        }
         for (child in root.children) {
-            findDescendantByRole(child, role)?.let { return it }
+            findFirstClickableNonChromeDescendant(child)?.let { return it }
         }
         return null
     }
 
     fun findWindowControlChild(root: DesktopNativeWidget, kind: String): DesktopNativeWidget? {
         val target = kind.lowercase()
+        val expectedChromeRole = when (target) {
+            "close" -> WindowChromeRole.CLOSE_BUTTON.attributeValue
+            "minimize" -> WindowChromeRole.MINIMIZE_BUTTON.attributeValue
+            "maximize" -> WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+            else -> null
+        }
         for (child in root.children) {
             if (child.disposed) continue
             val ctrlAttr = (child.attributes["data-window-control"] as? String)?.trim()?.lowercase()
-            val roleAttr = (child.attributes[DesktopStageOverlaySpec.ATTR_OVERLAY_ROLE] as? String)?.trim()?.lowercase()
+            val chromeRole = (child.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
             val idStr = (child.attributes["id"] as? String)?.trim()?.lowercase().orEmpty()
             val tokens = child.cachedAllClassTokens
             if (ctrlAttr == target ||
-                roleAttr == "window-$target" ||
+                (expectedChromeRole != null && chromeRole == expectedChromeRole) ||
                 "mdi-btn-$target" in tokens ||
-                "gui-overlay-titlebar-$target" in tokens ||
-                idStr == "overlay-window-$target-btn" ||
                 idStr.contains("window-$target") ||
                 idStr.contains("mdi-win-$target") ||
                 idStr == target
@@ -505,20 +511,15 @@ object LinuxOverlayTitleBarResolver {
     }
 
     fun findTitleLabelWidget(windowTitleBar: DesktopNativeWidget): DesktopNativeWidget? {
-        fun visitByIdOrClass(node: DesktopNativeWidget): DesktopNativeWidget? {
-            for (child in node.children) {
-                if (child.disposed) continue
-                val idStr = child.attributes["id"] as? String
-                if (idStr == "overlay-window-title-text" ||
-                    "gui-overlay-window-title-text" in child.cachedAllClassTokens
-                ) {
-                    return child
-                }
-                visitByIdOrClass(child)?.let { return it }
+        for (child in windowTitleBar.children) {
+            if (child.disposed) continue
+            val chromeRole = (child.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
+            if (chromeRole == WindowChromeRole.TITLE_TEXT.attributeValue) {
+                return child
             }
-            return null
+            findTitleLabelWidget(child)?.let { return it }
         }
-        return visitByIdOrClass(windowTitleBar)
+        return null
     }
 
     const val EDGE_LEFT: Int = 1

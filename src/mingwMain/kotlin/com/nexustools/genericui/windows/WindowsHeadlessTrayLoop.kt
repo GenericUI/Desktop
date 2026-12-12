@@ -8,6 +8,9 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.wcstr
+import platform.posix.fflush
+import platform.posix.fprintf
+import platform.posix.stderr
 import platform.windows.CreateWindowExW
 import platform.windows.DefWindowProcW
 import platform.windows.DestroyWindow
@@ -44,6 +47,11 @@ import kotlin.concurrent.Volatile
 
 private const val HEADLESS_TRAY_CLASS_NAME = "GenericUiHeadlessTrayWindow"
 
+private fun logHeadlessTrayException(context: String, error: Throwable) {
+    fprintf(stderr, "[GenericUI][Win32HeadlessTray] Unhandled error in %s:\n%s\n", context, error.stackTraceToString())
+    fflush(stderr)
+}
+
 private fun win32HeadlessTrayWndProc(
     hwnd: HWND?,
     msg: UINT,
@@ -60,7 +68,8 @@ private fun win32HeadlessTrayWndProc(
             if (hwnd != null) {
                 try {
                     WindowsSystemTrayNativeImpl.handleTrayCallback(hwnd, lParam.toInt() and 0xFFFF)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    logHeadlessTrayException("tray callback", t)
                 }
             }
             return 0L
@@ -68,7 +77,8 @@ private fun win32HeadlessTrayWndProc(
         Win32NativeWindowHost.WM_APP_UI_DISPATCH.toInt() -> {
             try {
                 WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                logHeadlessTrayException("UI dispatch", t)
             }
             return 0L
         }
@@ -247,7 +257,8 @@ object WindowsHeadlessTrayLoop {
                     if (msg.hwnd == null && msg.message == Win32NativeWindowHost.WM_APP_UI_DISPATCH) {
                         try {
                             WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            logHeadlessTrayException("UI thread dispatch", t)
                         }
                     } else {
                         TranslateMessage(msg.ptr)

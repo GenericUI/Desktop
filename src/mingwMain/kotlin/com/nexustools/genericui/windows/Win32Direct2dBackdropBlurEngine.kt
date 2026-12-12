@@ -33,6 +33,7 @@ import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.posix.GUID
+import platform.posix.memcpy
 import platform.windows.GetModuleHandleW
 import platform.windows.GetProcAddress
 import platform.windows.HMODULE
@@ -83,16 +84,24 @@ object Win32Direct2dBackdropBlurEngine {
     private var gaussianBlurEffect: COpaquePointer? = null
     private var colorMatrixEffect: COpaquePointer? = null
 
-    private var cachedCapW = 0
-    private var cachedCapH = 0
-    private var cachedSrcBitmap: COpaquePointer? = null
-    private var cachedTargetBitmap: COpaquePointer? = null
+    private class D2dBitmapSet(
+        val uploadW: Int,
+        val uploadH: Int,
+        val readW: Int,
+        val readH: Int,
+        val srcBmp: COpaquePointer,
+        val dstBmp: COpaquePointer,
+        val stagingBmp: COpaquePointer
+    )
 
-    private var cachedStagingW = 0
-    private var cachedStagingH = 0
-    private var cachedStagingBitmap: COpaquePointer? = null
+    private val bitmapCache = LinkedHashMap<Long, D2dBitmapSet>(16)
 
     private var reusableCaptureBuffer = IntArray(0)
+    private var reusableStagingPixels = IntArray(0)
+    private var reusableColIx0 = IntArray(0)
+    private var reusableColIx1 = IntArray(0)
+    private var reusableColWx0 = IntArray(0)
+    private var reusableColWx1 = IntArray(0)
 
     /**
      * Returns `true` when hardware Direct2D 1.1 (`ID2D1DeviceContext` + `CLSID_D2D1GaussianBlur`)
@@ -125,7 +134,8 @@ object Win32Direct2dBackdropBlurEngine {
         regionWidth: Int,
         regionHeight: Int,
         cornerRadiusPx: Float,
-        opacity: Float = 1f
+        opacity: Float = 1f,
+        argbArray: IntArray? = null
     ): Boolean {
         val effOpacity = opacity.coerceIn(0f, 1f)
         if (effOpacity <= 0.002f) return true
@@ -153,7 +163,8 @@ object Win32Direct2dBackdropBlurEngine {
                 regionWidth = regionWidth,
                 regionHeight = regionHeight,
                 cornerRadiusPx = cornerRadiusPx,
-                opacity = effOpacity
+                opacity = effOpacity,
+                argbArray = argbArray
             )
         }
         if (appliedGpu) return true
@@ -193,7 +204,8 @@ object Win32Direct2dBackdropBlurEngine {
         regionWidth: Int,
         regionHeight: Int,
         cornerRadiusPx: Float = 0f,
-        opacity: Float = 1f
+        opacity: Float = 1f,
+        backdropKnownOpaque: Boolean = false
     ): Boolean {
         if (!filter.hasActiveEffects || bufferWidth <= 0 || bufferHeight <= 0) return false
         val effOpacity = opacity.coerceIn(0f, 1f)
@@ -209,6 +221,55 @@ object Win32Direct2dBackdropBlurEngine {
         val capY0 = (y0 - pad).coerceAtLeast(0)
         val capX1 = (x1 + pad).coerceAtMost(bufferWidth)
         val capY1 = (y1 + pad).coerceAtMost(bufferHeight)
+        val capW = capX1 - capX0
+        val capH = capY1 - capY0
+
+        if (capW > 0 && capH > 0 && capW * capH <= 65_536 && !filter.hasDropShadow && effOpacity >= 0.996f) {
+            if (filter.hasBlur && !filter.hasPixelOps) {
+                val blurPx = (filter.blur?.resolvePx() ?: 0f).coerceIn(0f, 48f)
+                if (blurPx >= 10f && capW >= 16 && capH >= 16) {
+                    var allOpaque = true
+                    if (!backdropKnownOpaque) {
+                        for (py in capY0 until capY1) {
+                            val rowOff = py * bufferWidth
+                            for (px in capX0 until capX1) {
+                                if ((argbPixels[rowOff + px] ushr 24) != 0xFF) {
+                                    allOpaque = false
+                                    break
+                                }
+                            }
+                            if (!allOpaque) break
+                        }
+                    }
+                    if (allOpaque) {
+                        return FastBackdropBlurKernel.applyBackdropToPremulBgraRegion(
+                            filter = filter,
+                            pixels = argbPixels,
+                            strideWords = bufferWidth,
+                            bufferWidth = bufferWidth,
+                            bufferHeight = bufferHeight,
+                            regionX = regionX,
+                            regionY = regionY,
+                            regionWidth = regionWidth,
+                            regionHeight = regionHeight,
+                            cornerRadiusPx = cornerRadiusPx,
+                            componentOpacity = 1f
+                        )
+                    }
+                }
+            }
+            return FastBackdropBlurKernel.applyBackdropToArgbRegion(
+                filter = filter,
+                argbPixels = argbPixels,
+                bufferWidth = bufferWidth,
+                bufferHeight = bufferHeight,
+                regionX = regionX,
+                regionY = regionY,
+                regionWidth = regionWidth,
+                regionHeight = regionHeight,
+                cornerRadiusPx = cornerRadiusPx
+            )
+        }
 
         var handled = false
         argbPixels.usePinned { pinned ->
@@ -231,7 +292,8 @@ object Win32Direct2dBackdropBlurEngine {
                 regionWidth = regionWidth,
                 regionHeight = regionHeight,
                 cornerRadiusPx = cornerRadiusPx,
-                opacity = effOpacity
+                opacity = effOpacity,
+                argbArray = argbPixels
             )
         }
         return handled
@@ -254,7 +316,8 @@ object Win32Direct2dBackdropBlurEngine {
         regionWidth: Int,
         regionHeight: Int,
         cornerRadiusPx: Float,
-        opacity: Float
+        opacity: Float,
+        argbArray: IntArray? = null
     ): Boolean {
         if (filter.hasDropShadow) return false
         if (!ensureGpuInitialized()) return false
@@ -270,19 +333,70 @@ object Win32Direct2dBackdropBlurEngine {
         val readW = if (downsample > 1) uploadW else copyW
         val readH = if (downsample > 1) uploadH else copyH
 
-        if (!ensureBitmaps(ctx, uploadW, uploadH, readW, readH)) return false
-        val srcBmp = cachedSrcBitmap ?: return false
-        val dstBmp = cachedTargetBitmap ?: return false
-        val stagingBmp = cachedStagingBitmap ?: return false
+        val bmpSet = ensureBitmapSet(ctx, uploadW, uploadH, readW, readH) ?: return false
+        val srcBmp = bmpSet.srcBmp
+        val dstBmp = bmpSet.dstBmp
+        val stagingBmp = bmpSet.stagingBmp
 
         ensureScratchSize(uploadW * uploadH)
         val captureBuf = reusableCaptureBuffer
         if (downsample == 1) {
+            if (argbArray != null) {
+                var dstIdx = 0
+                for (py in capY0 until capY0 + capH) {
+                    val rowOff = py * bufW
+                    for (px in capX0 until capX0 + capW) {
+                        captureBuf[dstIdx++] = toPremulBgraWord(argbArray[rowOff + px])
+                    }
+                }
+            } else {
+                captureBuf.usePinned { dstPin ->
+                    val dstPtr = dstPin.addressOf(0)
+                    val rowBytes = (capW * 4).toULong()
+                    for (row in 0 until capH) {
+                        memcpy(dstPtr + row * capW, wordsPtr + (capY0 + row) * bufW + capX0, rowBytes)
+                    }
+                }
+                val totalCap = capW * capH
+                for (i in 0 until totalCap) {
+                    captureBuf[i] = toPremulBgraWord(captureBuf[i])
+                }
+            }
+        } else if (argbArray != null) {
+            val capXEnd = capX0 + capW
+            val capYEnd = capY0 + capH
             var dstIdx = 0
-            for (py in capY0 until capY0 + capH) {
-                val rowOff = py * bufW
-                for (px in capX0 until capX0 + capW) {
-                    captureBuf[dstIdx++] = toPremulBgraWord(wordsPtr[rowOff + px].toInt())
+            for (dsY in 0 until uploadH) {
+                val sy0 = capY0 + dsY * downsample
+                val sy1 = min(capYEnd, sy0 + downsample)
+                for (dsX in 0 until uploadW) {
+                    val sx0 = capX0 + dsX * downsample
+                    val sx1 = min(capXEnd, sx0 + downsample)
+                    var aSum = 0
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    var cnt = 0
+                    for (sy in sy0 until sy1) {
+                        val rowOff = sy * bufW
+                        for (sx in sx0 until sx1) {
+                            val w = toPremulBgraWord(argbArray[rowOff + sx])
+                            aSum += (w ushr 24) and 0xFF
+                            rSum += (w ushr 16) and 0xFF
+                            gSum += (w ushr 8) and 0xFF
+                            bSum += w and 0xFF
+                            cnt++
+                        }
+                    }
+                    if (cnt <= 0) {
+                        val w = argbArray[(min(capYEnd - 1, sy0)) * bufW + min(capXEnd - 1, sx0)]
+                        captureBuf[dstIdx++] = toPremulBgraWord(w)
+                    } else {
+                        captureBuf[dstIdx++] = ((aSum / cnt) shl 24) or
+                            ((rSum / cnt) shl 16) or
+                            ((gSum / cnt) shl 8) or
+                            (bSum / cnt)
+                    }
                 }
             }
         } else {
@@ -445,82 +559,139 @@ object Win32Direct2dBackdropBlurEngine {
                 val bitsAddr = mappedRect[1]
                 val baseBytePtr = bitsAddr.toCPointer<ByteVar>() ?: return@memScoped false
 
+                val stagingNeed = readW * readH
+                if (reusableStagingPixels.size < stagingNeed) {
+                    var cap = max(4096, reusableStagingPixels.size)
+                    while (cap < stagingNeed) cap = cap shl 1
+                    reusableStagingPixels = IntArray(cap)
+                }
+                val stagingBuf = reusableStagingPixels
+                val rowCopyBytes = (readW * 4).toULong()
+                stagingBuf.usePinned { stPin ->
+                    val stPtr = stPin.addressOf(0)
+                    if (pitchBytes == readW * 4) {
+                        memcpy(stPtr, baseBytePtr, (stagingNeed * 4).toULong())
+                    } else {
+                        for (r in 0 until readH) {
+                            memcpy(stPtr + r * readW, baseBytePtr + r.toLong() * pitchBytes.toLong(), rowCopyBytes)
+                        }
+                    }
+                }
+
                 val effectiveRadius = cornerRadiusPx.coerceIn(0f, min(regionWidth, regionHeight) * 0.5f)
                 val checkRounded = effectiveRadius > 0.5f
+                val cornerBandRightStart = regionWidth - effectiveRadius
+                val cornerBandBottomStart = regionHeight - effectiveRadius
+                val opOpaque = effOp255 >= 255
 
                 if (downsample == 1) {
                     for (row in 0 until copyH) {
                         val py = y0 + row
                         val dstRow = py * bufW
-                        val srcRowPtr = (baseBytePtr + row.toLong() * pitchBytes.toLong())!!.reinterpret<UIntVar>()
+                        val stRowOff = row * readW
                         val localY = (py - regionY).toFloat()
+                        val rowInCornerBand = checkRounded && (localY < effectiveRadius || localY >= cornerBandBottomStart)
                         for (col in 0 until copyW) {
                             val px = x0 + col
-                            if (checkRounded && !isPointInsideRoundedRect(
-                                    x = (px - regionX).toFloat(),
-                                    y = localY,
-                                    width = regionWidth.toFloat(),
-                                    height = regionHeight.toFloat(),
-                                    radius = effectiveRadius
-                                )
-                            ) {
-                                continue
+                            if (rowInCornerBand) {
+                                val localX = (px - regionX).toFloat()
+                                if ((localX < effectiveRadius || localX >= cornerBandRightStart) &&
+                                    !isPointInsideRoundedRect(
+                                        x = localX,
+                                        y = localY,
+                                        width = regionWidth.toFloat(),
+                                        height = regionHeight.toFloat(),
+                                        radius = effectiveRadius
+                                    )
+                                ) {
+                                    continue
+                                }
                             }
-                            val word = srcRowPtr[col].toInt()
+                            val word = stagingBuf[stRowOff + col]
                             val fa = (word ushr 24) and 0xFF
                             if (fa <= 0) continue
                             val pr = (word ushr 16) and 0xFF
                             val pg = (word ushr 8) and 0xFF
                             val pb = word and 0xFF
-                            wordsPtr[dstRow + px] = blendPremulFilteredOverStraightWord(
-                                orig = wordsPtr[dstRow + px].toInt(),
-                                premulR = pr,
-                                premulG = pg,
-                                premulB = pb,
-                                premulA = fa,
-                                effOp255 = effOp255
-                            )
+                            val outWord = if (opOpaque && fa >= 255) {
+                                (0xFF shl 24) or (pr shl 16) or (pg shl 8) or pb
+                            } else {
+                                val orig = argbArray?.get(dstRow + px) ?: wordsPtr[dstRow + px].toInt()
+                                blendPremulFilteredOverStraightWord(
+                                    orig = orig,
+                                    premulR = pr,
+                                    premulG = pg,
+                                    premulB = pb,
+                                    premulA = fa,
+                                    effOp255 = effOp255
+                                ).toInt()
+                            }
+                            if (argbArray != null) {
+                                argbArray[dstRow + px] = outWord
+                            } else {
+                                wordsPtr[dstRow + px] = outWord.toUInt()
+                            }
                         }
                     }
                 } else {
+                    ensureColLutSize(copyW)
+                    val colIx0 = reusableColIx0
+                    val colIx1 = reusableColIx1
+                    val colWx0 = reusableColWx0
+                    val colWx1 = reusableColWx1
                     val maxDsX = (uploadW - 1).coerceAtLeast(0)
                     val maxDsY = (uploadH - 1).coerceAtLeast(0)
                     val maxDsXf = maxDsX.toFloat()
                     val maxDsYf = maxDsY.toFloat()
                     val invDs = 1f / downsample.toFloat()
+                    for (col in 0 until copyW) {
+                        val px = x0 + col
+                        val fx = ((px - capX0 + 0.5f) * invDs - 0.5f).coerceIn(0f, maxDsXf)
+                        val ix0 = fx.toInt().coerceIn(0, maxDsX)
+                        val ix1 = min(ix0 + 1, maxDsX)
+                        val wx1 = ((fx - ix0) * 256f).roundToInt().coerceIn(0, 256)
+                        colIx0[col] = ix0
+                        colIx1[col] = ix1
+                        colWx0[col] = 256 - wx1
+                        colWx1[col] = wx1
+                    }
                     for (row in 0 until copyH) {
                         val py = y0 + row
                         val dstRow = py * bufW
                         val localY = (py - regionY).toFloat()
+                        val rowInCornerBand = checkRounded && (localY < effectiveRadius || localY >= cornerBandBottomStart)
                         val fy = ((py - capY0 + 0.5f) * invDs - 0.5f).coerceIn(0f, maxDsYf)
                         val iy0 = fy.toInt().coerceIn(0, maxDsY)
                         val iy1 = min(iy0 + 1, maxDsY)
                         val wy1 = ((fy - iy0) * 256f).roundToInt().coerceIn(0, 256)
                         val wy0 = 256 - wy1
-                        val r0Ptr = (baseBytePtr + iy0.toLong() * pitchBytes.toLong())!!.reinterpret<UIntVar>()
-                        val r1Ptr = (baseBytePtr + iy1.toLong() * pitchBytes.toLong())!!.reinterpret<UIntVar>()
+                        val r0Off = iy0 * readW
+                        val r1Off = iy1 * readW
                         for (col in 0 until copyW) {
                             val px = x0 + col
-                            if (checkRounded && !isPointInsideRoundedRect(
-                                    x = (px - regionX).toFloat(),
-                                    y = localY,
-                                    width = regionWidth.toFloat(),
-                                    height = regionHeight.toFloat(),
-                                    radius = effectiveRadius
-                                )
-                            ) {
-                                continue
+                            if (rowInCornerBand) {
+                                val localX = (px - regionX).toFloat()
+                                if ((localX < effectiveRadius || localX >= cornerBandRightStart) &&
+                                    !isPointInsideRoundedRect(
+                                        x = localX,
+                                        y = localY,
+                                        width = regionWidth.toFloat(),
+                                        height = regionHeight.toFloat(),
+                                        radius = effectiveRadius
+                                    )
+                                ) {
+                                    continue
+                                }
                             }
-                            val fx = ((px - capX0 + 0.5f) * invDs - 0.5f).coerceIn(0f, maxDsXf)
-                            val ix0 = fx.toInt().coerceIn(0, maxDsX)
-                            val ix1 = min(ix0 + 1, maxDsX)
-                            val wx1 = ((fx - ix0) * 256f).roundToInt().coerceIn(0, 256)
-                            val wx0 = 256 - wx1
+                            val ix0 = colIx0[col]
+                            val ix1 = colIx1[col]
+                            val wx0 = colWx0[col]
+                            val wx1 = colWx1[col]
 
-                            val c00 = r0Ptr[ix0].toInt()
-                            val c10 = r0Ptr[ix1].toInt()
-                            val c01 = r1Ptr[ix0].toInt()
-                            val c11 = r1Ptr[ix1].toInt()
+                            val c00 = stagingBuf[r0Off + ix0]
+                            val c10 = stagingBuf[r0Off + ix1]
+                            val c01 = stagingBuf[r1Off + ix0]
+                            val c11 = stagingBuf[r1Off + ix1]
 
                             val w00 = wx0 * wy0
                             val w10 = wx1 * wy0
@@ -537,14 +708,24 @@ object Win32Direct2dBackdropBlurEngine {
                             val pb = (((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 +
                                 (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11) shr 16).coerceIn(0, 255)
 
-                            wordsPtr[dstRow + px] = blendPremulFilteredOverStraightWord(
-                                orig = wordsPtr[dstRow + px].toInt(),
-                                premulR = pr,
-                                premulG = pg,
-                                premulB = pb,
-                                premulA = fa,
-                                effOp255 = effOp255
-                            )
+                            val outWord = if (opOpaque && fa >= 255) {
+                                (0xFF shl 24) or (pr shl 16) or (pg shl 8) or pb
+                            } else {
+                                val orig = argbArray?.get(dstRow + px) ?: wordsPtr[dstRow + px].toInt()
+                                blendPremulFilteredOverStraightWord(
+                                    orig = orig,
+                                    premulR = pr,
+                                    premulG = pg,
+                                    premulB = pb,
+                                    premulA = fa,
+                                    effOp255 = effOp255
+                                ).toInt()
+                            }
+                            if (argbArray != null) {
+                                argbArray[dstRow + px] = outWord
+                            } else {
+                                wordsPtr[dstRow + px] = outWord.toUInt()
+                            }
                         }
                     }
                 }
@@ -1022,9 +1203,12 @@ object Win32Direct2dBackdropBlurEngine {
     }
 
     private fun resetGpuResources() {
-        comRelease(cachedStagingBitmap); cachedStagingBitmap = null; cachedStagingW = 0; cachedStagingH = 0
-        comRelease(cachedTargetBitmap); cachedTargetBitmap = null
-        comRelease(cachedSrcBitmap); cachedSrcBitmap = null; cachedCapW = 0; cachedCapH = 0
+        for (set in bitmapCache.values) {
+            comRelease(set.stagingBmp)
+            comRelease(set.dstBmp)
+            comRelease(set.srcBmp)
+        }
+        bitmapCache.clear()
         comRelease(colorMatrixEffect); colorMatrixEffect = null
         comRelease(gaussianBlurEffect); gaussianBlurEffect = null
         comRelease(d2dContext); d2dContext = null
@@ -1036,29 +1220,38 @@ object Win32Direct2dBackdropBlurEngine {
         initAttempted = false
     }
 
-    private fun ensureBitmaps(ctx: COpaquePointer, capW: Int, capH: Int, copyW: Int, copyH: Int): Boolean {
-        if (cachedSrcBitmap == null || cachedTargetBitmap == null || capW != cachedCapW || capH != cachedCapH) {
-            comRelease(cachedSrcBitmap); cachedSrcBitmap = null
-            comRelease(cachedTargetBitmap); cachedTargetBitmap = null
-            val src = createD2dBitmap1(ctx, capW, capH, D2D1_BITMAP_OPTIONS_NONE) ?: return false
-            val dst = createD2dBitmap1(ctx, capW, capH, D2D1_BITMAP_OPTIONS_TARGET) ?: run {
-                comRelease(src)
-                return false
+    private fun ensureBitmapSet(ctx: COpaquePointer, uploadW: Int, uploadH: Int, readW: Int, readH: Int): D2dBitmapSet? {
+        val key = ((uploadW.toLong() and 0xFFFFL) shl 48) or
+            ((uploadH.toLong() and 0xFFFFL) shl 32) or
+            ((readW.toLong() and 0xFFFFL) shl 16) or
+            (readH.toLong() and 0xFFFFL)
+        bitmapCache.remove(key)?.let { hit ->
+            bitmapCache[key] = hit
+            return hit
+        }
+        if (bitmapCache.size >= 16) {
+            val eldestKey = bitmapCache.keys.firstOrNull()
+            if (eldestKey != null) {
+                bitmapCache.remove(eldestKey)?.let { ev ->
+                    comRelease(ev.stagingBmp)
+                    comRelease(ev.dstBmp)
+                    comRelease(ev.srcBmp)
+                }
             }
-            cachedSrcBitmap = src
-            cachedTargetBitmap = dst
-            cachedCapW = capW
-            cachedCapH = capH
         }
-        if (cachedStagingBitmap == null || copyW != cachedStagingW || copyH != cachedStagingH) {
-            comRelease(cachedStagingBitmap); cachedStagingBitmap = null
-            val stg = createD2dBitmap1(ctx, copyW, copyH, D2D1_BITMAP_OPTIONS_CPU_READ or D2D1_BITMAP_OPTIONS_CANNOT_DRAW)
-                ?: return false
-            cachedStagingBitmap = stg
-            cachedStagingW = copyW
-            cachedStagingH = copyH
+        val src = createD2dBitmap1(ctx, uploadW, uploadH, D2D1_BITMAP_OPTIONS_NONE) ?: return null
+        val dst = createD2dBitmap1(ctx, uploadW, uploadH, D2D1_BITMAP_OPTIONS_TARGET) ?: run {
+            comRelease(src)
+            return null
         }
-        return true
+        val stg = createD2dBitmap1(ctx, readW, readH, D2D1_BITMAP_OPTIONS_CPU_READ or D2D1_BITMAP_OPTIONS_CANNOT_DRAW) ?: run {
+            comRelease(dst)
+            comRelease(src)
+            return null
+        }
+        val set = D2dBitmapSet(uploadW, uploadH, readW, readH, src, dst, stg)
+        bitmapCache[key] = set
+        return set
     }
 
     private fun createD2dBitmap1(ctx: COpaquePointer, w: Int, h: Int, options: UInt): COpaquePointer? = memScoped {
@@ -1139,6 +1332,12 @@ object Win32Direct2dBackdropBlurEngine {
         premulA: Int,
         effOp255: Int
     ): UInt {
+        if (effOp255 >= 255 && premulA >= 255) {
+            return 0xFF000000u or
+                (premulR.coerceIn(0, 255).toUInt() shl 16) or
+                (premulG.coerceIn(0, 255).toUInt() shl 8) or
+                premulB.coerceIn(0, 255).toUInt()
+        }
         val outA = (premulA * effOp255 + 127) / 255
         if (outA <= 0) return orig.toUInt()
         val sPr = (premulR * effOp255 + 127) / 255
@@ -1196,6 +1395,16 @@ object Win32Direct2dBackdropBlurEngine {
         var cap = max(4096, reusableCaptureBuffer.size)
         while (cap < needed) cap = cap shl 1
         reusableCaptureBuffer = IntArray(cap)
+    }
+
+    private fun ensureColLutSize(needed: Int) {
+        if (needed <= reusableColIx0.size) return
+        var cap = max(512, reusableColIx0.size)
+        while (cap < needed) cap = cap shl 1
+        reusableColIx0 = IntArray(cap)
+        reusableColIx1 = IntArray(cap)
+        reusableColWx0 = IntArray(cap)
+        reusableColWx1 = IntArray(cap)
     }
 
     private fun isPointInsideRoundedRect(

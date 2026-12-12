@@ -41,6 +41,7 @@ open class KdeCustomTitleBarWidget(
 
     private var hoveredButton: LinuxTitleButtonKind? = null
     private var pressedButton: LinuxTitleButtonKind? = null
+    private val activeWmStates = linkedSetOf<LinuxTitleButtonKind>()
     private var lastLayout: LinuxTitleBarLayoutResult? = null
     private var lastWidthPx: Int = 0
     private var lastHeightPx: Int = 0
@@ -339,7 +340,12 @@ open class KdeCustomTitleBarWidget(
         )
         val titleText = if (tb?.showWindowTitle != false) windowImpl.getTitle() else ""
         val activeStates = linkedSetOf<LinuxTitleButtonKind>()
-        if (windowImpl.isAlwaysOnTop()) activeStates.add(LinuxTitleButtonKind.KEEP_ABOVE)
+        activeStates.addAll(activeWmStates)
+        if (windowImpl.isAlwaysOnTop()) {
+            activeStates.add(LinuxTitleButtonKind.KEEP_ABOVE)
+        } else {
+            activeStates.remove(LinuxTitleButtonKind.KEEP_ABOVE)
+        }
 
         LinuxTitleBarRenderer.render(
             canvas = KdePainterSupport.KdeTitleBarPainterCanvas(painter),
@@ -369,10 +375,48 @@ open class KdeCustomTitleBarWidget(
         override fun onShowWindowMenu(screenX: Int, screenY: Int) {
             KdeNativeWindowHost.showWindowMenu(windowImpl, screenX, screenY)
         }
-        override fun onToggleKeepAbove() { windowImpl.setAlwaysOnTop(!windowImpl.isAlwaysOnTop()) }
-        override fun onToggleKeepBelow() {}
-        override fun onToggleAllDesktops() {}
-        override fun onToggleShade() {}
+        override fun onToggleKeepAbove() {
+            val nowActive = !windowImpl.isAlwaysOnTop()
+            if (nowActive) {
+                activeWmStates.add(LinuxTitleButtonKind.KEEP_ABOVE)
+                if (activeWmStates.remove(LinuxTitleButtonKind.KEEP_BELOW)) {
+                    KdeNativeWindowHost.setKeepBelow(windowImpl, false)
+                }
+            } else {
+                activeWmStates.remove(LinuxTitleButtonKind.KEEP_ABOVE)
+            }
+            windowImpl.setAlwaysOnTop(nowActive)
+            KdeNativeWindowHost.sendNetWmStateHint(windowImpl, "_NET_WM_STATE_ABOVE", nowActive)
+            handle.requestRepaint()
+        }
+        override fun onToggleKeepBelow() {
+            val nowActive = !activeWmStates.contains(LinuxTitleButtonKind.KEEP_BELOW)
+            if (nowActive) {
+                activeWmStates.add(LinuxTitleButtonKind.KEEP_BELOW)
+                activeWmStates.remove(LinuxTitleButtonKind.KEEP_ABOVE)
+                if (windowImpl.isAlwaysOnTop()) {
+                    windowImpl.setAlwaysOnTop(false)
+                }
+            } else {
+                activeWmStates.remove(LinuxTitleButtonKind.KEEP_BELOW)
+            }
+            KdeNativeWindowHost.setKeepBelow(windowImpl, nowActive)
+            handle.requestRepaint()
+        }
+        override fun onToggleAllDesktops() {
+            val nowActive = !activeWmStates.contains(LinuxTitleButtonKind.ON_ALL_DESKTOPS)
+            if (nowActive) activeWmStates.add(LinuxTitleButtonKind.ON_ALL_DESKTOPS)
+            else activeWmStates.remove(LinuxTitleButtonKind.ON_ALL_DESKTOPS)
+            KdeNativeWindowHost.setAllDesktops(windowImpl, nowActive)
+            handle.requestRepaint()
+        }
+        override fun onToggleShade() {
+            val nowActive = !activeWmStates.contains(LinuxTitleButtonKind.SHADE)
+            if (nowActive) activeWmStates.add(LinuxTitleButtonKind.SHADE)
+            else activeWmStates.remove(LinuxTitleButtonKind.SHADE)
+            KdeNativeWindowHost.setShaded(windowImpl, nowActive)
+            handle.requestRepaint()
+        }
         override fun onStartSystemMove() { windowImpl.startSystemMove() }
         override fun onDoubleClickMaximize() { onMaximizeOrRestore() }
     }

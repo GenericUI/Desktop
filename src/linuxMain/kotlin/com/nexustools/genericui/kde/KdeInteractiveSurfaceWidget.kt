@@ -5,6 +5,7 @@ package com.nexustools.genericui.kde
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopInteractiveSurfaceSpec
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.system.surface.SystemSurfacePresentationRect
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.addressOf
@@ -75,8 +76,8 @@ internal object KdeInteractiveSurfaceWidget {
             val wD = widthPx.toDouble()
             val hD = heightPx.toDouble()
             KdeDynamicBindings.painterSetClipRect(painter, 0.0, 0.0, wD, hD)
-            if (spec.shouldPaintBlackBackdrop()) {
-                KdeDynamicBindings.painterFillRect(painter, 0.0, 0.0, wD, hD, RgbaColor.BLACK)
+            spec.resolveBackdropColor()?.let { bgColor ->
+                KdeDynamicBindings.painterFillRect(painter, 0.0, 0.0, wD, hD, bgColor)
             }
 
             val ptrAndStride = spec.acquireBgraPtr?.invoke()
@@ -150,7 +151,7 @@ internal object KdeInteractiveSurfaceWidget {
         qImage: COpaquePointer,
         srcW: Int,
         srcH: Int,
-        rect: DesktopInteractiveSurfaceSpec.PresentationRect
+        rect: SystemSurfacePresentationRect
     ) {
         if (rect.dstW <= 0.0 || rect.dstH <= 0.0) return
         KdeDynamicBindings.painterDrawImageRect(

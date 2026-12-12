@@ -15,6 +15,36 @@ import javax.swing.JPanel
 import javax.swing.JTextField
 import javax.swing.SwingUtilities
 
+internal interface SwingStandardDialogHost {
+    fun isHeadless(): Boolean = GraphicsEnvironment.isHeadless()
+    fun isEventDispatchThread(): Boolean = SwingUtilities.isEventDispatchThread()
+    fun invokeLater(block: () -> Unit) = SwingUtilities.invokeLater(block)
+    fun showMessageDialog(parent: Component?, message: Any?, title: String, messageType: Int) =
+        JOptionPane.showMessageDialog(parent, message, title, messageType)
+    fun showOptionDialog(
+        parent: Component?,
+        message: Any?,
+        title: String,
+        optionType: Int,
+        messageType: Int,
+        options: Array<Any>,
+        initialValue: Any?
+    ): Int = JOptionPane.showOptionDialog(parent, message, title, optionType, messageType, null, options, initialValue)
+    fun showConfirmDialog(parent: Component?, message: Any?, title: String, optionType: Int, messageType: Int): Int =
+        JOptionPane.showConfirmDialog(parent, message, title, optionType, messageType)
+    fun showInputDialog(
+        parent: Component?,
+        message: Any?,
+        title: String,
+        messageType: Int,
+        initialSelectionValue: Any?
+    ): Any? = JOptionPane.showInputDialog(parent, message, title, messageType, null, null, initialSelectionValue)
+    fun showColorChooser(parent: Component?, title: String, initialColor: Color): Color? =
+        JColorChooser.showDialog(parent, title, initialColor)
+}
+
+private object DefaultSwingStandardDialogHost : SwingStandardDialogHost
+
 /**
  * Java Swing `JOptionPane` + `JColorChooser` implementation of [StandardDialogsNativeImpl].
  *
@@ -22,7 +52,11 @@ import javax.swing.SwingUtilities
  * explicitly registered test responders in headless tests; fails fast with [IllegalStateException]
  * when headless without responders rather than returning silent hardcoded defaults.
  */
-class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
+class SwingStandardDialogsImpl internal constructor(
+    private val dialogHost: SwingStandardDialogHost
+) : StandardDialogsNativeImpl {
+
+    constructor() : this(DefaultSwingStandardDialogHost)
 
     override var isDisposed: Boolean = false
         private set
@@ -62,15 +96,14 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
             val msgType = resolveMessageType(type)
             val okLabel = okButtonText.ifBlank { "OK" }
             if (okLabel == "OK") {
-                JOptionPane.showMessageDialog(parent, message, dialogTitle, msgType)
+                dialogHost.showMessageDialog(parent, message, dialogTitle, msgType)
             } else {
-                JOptionPane.showOptionDialog(
+                dialogHost.showOptionDialog(
                     parent,
                     message,
                     dialogTitle,
                     JOptionPane.DEFAULT_OPTION,
                     msgType,
-                    null,
                     arrayOf(okLabel),
                     okLabel
                 )
@@ -101,7 +134,7 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
             val okLabel = confirmText.ifBlank { "OK" }
             val cancelLabel = cancelText.ifBlank { "Cancel" }
             val confirmed = if (okLabel == "OK" && cancelLabel == "Cancel") {
-                JOptionPane.showConfirmDialog(
+                dialogHost.showConfirmDialog(
                     parent,
                     message,
                     dialogTitle,
@@ -109,14 +142,13 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
                     msgType
                 ) == JOptionPane.OK_OPTION
             } else {
-                val options = arrayOf(okLabel, cancelLabel)
-                JOptionPane.showOptionDialog(
+                val options: Array<Any> = arrayOf(okLabel, cancelLabel)
+                dialogHost.showOptionDialog(
                     parent,
                     message,
                     dialogTitle,
                     JOptionPane.OK_CANCEL_OPTION,
                     msgType,
-                    null,
                     options,
                     options[0]
                 ) == 0
@@ -147,13 +179,11 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
             val okLabel = confirmText.ifBlank { "OK" }
             val cancelLabel = cancelText.ifBlank { "Cancel" }
             val entered: String? = if (okLabel == "OK" && cancelLabel == "Cancel" && placeholder.isEmpty()) {
-                JOptionPane.showInputDialog(
+                dialogHost.showInputDialog(
                     parent,
                     message,
                     dialogTitle,
                     JOptionPane.QUESTION_MESSAGE,
-                    null,
-                    null,
                     defaultValue
                 ) as? String
             } else {
@@ -163,13 +193,12 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
                 }
                 val field = JTextField(defaultValue, 26)
                 panel.add(field, BorderLayout.CENTER)
-                val choice = JOptionPane.showOptionDialog(
+                val choice = dialogHost.showOptionDialog(
                     parent,
                     panel,
                     dialogTitle,
                     JOptionPane.OK_CANCEL_OPTION,
                     JOptionPane.QUESTION_MESSAGE,
-                    null,
                     arrayOf(okLabel, cancelLabel),
                     okLabel
                 )
@@ -200,15 +229,14 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
         runOnSwingEdt {
             val parent = owner?.nativeWidget as? Component
             val dialogTitle = title.ifBlank { "Select" }
-            val optionArray = options.toTypedArray()
+            val optionArray: Array<Any> = options.toTypedArray()
             val initial = optionArray.getOrNull(selectedIndex) ?: optionArray[0]
-            val pickedIndex = JOptionPane.showOptionDialog(
+            val pickedIndex = dialogHost.showOptionDialog(
                 parent,
                 message,
                 dialogTitle,
                 JOptionPane.DEFAULT_OPTION,
                 JOptionPane.QUESTION_MESSAGE,
-                null,
                 optionArray,
                 initial
             )
@@ -231,7 +259,7 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
         runOnSwingEdt {
             val parent = owner?.nativeWidget as? Component
             val initialAwt = Color(initialColor.r, initialColor.g, initialColor.b, initialColor.a)
-            val chosen = JColorChooser.showDialog(parent, title.ifBlank { "Choose Color" }, initialAwt)
+            val chosen = dialogHost.showColorChooser(parent, title.ifBlank { "Choose Color" }, initialAwt)
             onResult(chosen?.let { RgbaColor(it.red, it.green, it.blue, it.alpha) })
         }
     }
@@ -242,7 +270,7 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
     }
 
     private fun requireInteractiveEnvironment(kind: String) {
-        if (GraphicsEnvironment.isHeadless()) {
+        if (dialogHost.isHeadless()) {
             throw IllegalStateException(
                 "Swing $kind dialog cannot be displayed in a headless environment without an explicit test responder."
             )
@@ -250,10 +278,10 @@ class SwingStandardDialogsImpl : StandardDialogsNativeImpl {
     }
 
     private fun runOnSwingEdt(block: () -> Unit) {
-        if (SwingUtilities.isEventDispatchThread()) {
+        if (dialogHost.isEventDispatchThread()) {
             block()
         } else {
-            SwingUtilities.invokeLater(block)
+            dialogHost.invokeLater(block)
         }
     }
 

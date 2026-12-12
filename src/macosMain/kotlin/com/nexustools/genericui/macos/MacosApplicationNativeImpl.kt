@@ -45,9 +45,9 @@ class MacosApplicationNativeImpl :
         }
     }
 
-    override fun setMacApplicationMenu(menuImpl: MenuNativeImpl<*>?, appTitle: String?) {
+    override fun setSystemApplicationMenu(menuImpl: MenuNativeImpl<*>?, appTitle: String?) {
         nativeWidget.attributes["applicationMenu"] = menuImpl
-        MacosNativeWindowHost.syncMacApplicationMenu(menuImpl, appTitle)
+        MacosNativeWindowHost.syncSystemApplicationMenu(menuImpl, appTitle)
     }
 
     override fun onNativeRun() {

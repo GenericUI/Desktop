@@ -10,6 +10,8 @@ import com.nexustools.genericui.image.ImageMetadata
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.jvm.JvmImageCodecBase
 import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.resources.ResourceType
 import com.nexustools.genericui.style.color.RgbaColor
 import java.awt.BasicStroke
 import java.awt.Color
@@ -138,19 +140,34 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
             .removePrefix("res/")
             .trimStart('/')
         val shortName = stripped.substringAfterLast('/').substringBeforeLast('.')
-        val drawable = Resources.getDrawable(clean)
-            ?: Resources.getDrawable(stripped)
-            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.getDrawable(it) }
-            ?: return null
-        drawable.svgSource?.takeIf { it.isNotBlank() }?.let { return it.encodeToByteArray() }
-        drawable.base64Data?.takeIf { it.isNotBlank() }?.let { b64 ->
-            try { return Base64.getDecoder().decode(b64) } catch (_: Throwable) {}
+        val resId = Resources.activeTable.findResourceId(clean)
+            ?: Resources.activeTable.findResourceId(stripped)
+            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.activeTable.findResourceId(ResourceType.DRAWABLE, it) }
+            ?: Resources.getDrawable(clean)?.resId
+            ?: Resources.getDrawable(stripped)?.resId
+            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.getDrawable(it)?.resId }
+        if (resId != null) {
+            ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
         }
-        if (drawable.svgPathDataList.isNotEmpty()) {
-            val vbW = drawable.viewBoxWidth.takeIf { it > 0f } ?: 24f
-            val vbH = drawable.viewBoxHeight.takeIf { it > 0f } ?: 24f
-            val paths = drawable.svgPathDataList.joinToString("") { d -> "<path fill=\"#000000\" d=\"$d\"/>" }
-            return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $vbW $vbH\">$paths</svg>".encodeToByteArray()
+        val loader = resourceClassLoader()
+        if (loader != null) {
+            val candidates = buildList {
+                add(stripped)
+                if (resId != null) {
+                    add(resId.canonicalRelativePath.trimStart('/'))
+                }
+                if (shortName.isNotEmpty()) {
+                    add("drawable/$shortName.svg")
+                    add("gui/drawable/$shortName.svg")
+                    add("app/drawable/$shortName.svg")
+                }
+            }.distinct()
+            for (path in candidates) {
+                loader.getResourceAsStream(path)?.use { stream ->
+                    val bytes = stream.readBytes()
+                    if (bytes.isNotEmpty()) return bytes
+                }
+            }
         }
         return null
     }

@@ -476,6 +476,8 @@ internal object KdeDynamicBindings {
     private var fnQToolButtonSetMenu: CPointer<CFunction<(COpaquePointer, COpaquePointer?) -> Unit>>? = null
     private var fnQToolButtonSetDefaultAction: CPointer<CFunction<(COpaquePointer, COpaquePointer?) -> Unit>>? = null
     private var fnQAbstractBtnSetText: CPointer<CFunction<(COpaquePointer, COpaquePointer) -> Unit>>? = null
+    private var fnQAbstractBtnSetIcon: CPointer<CFunction<(COpaquePointer, COpaquePointer) -> Unit>>? = null
+    private var fnQAbstractBtnSetIconSize: CPointer<CFunction<(COpaquePointer, COpaquePointer) -> Unit>>? = null
     private var fnQAbstractBtnSetCheckable: CPointer<CFunction<(COpaquePointer, Byte) -> Unit>>? = null
     private var fnQAbstractBtnSetChecked: CPointer<CFunction<(COpaquePointer, Byte) -> Unit>>? = null
     private var fnQAbstractBtnIsChecked: CPointer<CFunction<(COpaquePointer) -> Byte>>? = null
@@ -562,6 +564,7 @@ internal object KdeDynamicBindings {
     private var fnQScrollAreaSetVBarPolicy: CPointer<CFunction<(COpaquePointer, Int) -> Unit>>? = null
     private var fnQScrollAreaVBar: CPointer<CFunction<(COpaquePointer) -> COpaquePointer?>>? = null
     private var fnQScrollAreaHBar: CPointer<CFunction<(COpaquePointer) -> COpaquePointer?>>? = null
+    private var fnQAbstractScrollAreaViewport: CPointer<CFunction<(COpaquePointer) -> COpaquePointer?>>? = null
 
     private var fnQSplitterCtor: CPointer<CFunction<(COpaquePointer, Int, COpaquePointer?) -> Unit>>? = null
     private var fnQSplitterAddWidget: CPointer<CFunction<(COpaquePointer, COpaquePointer) -> Unit>>? = null
@@ -1053,6 +1056,8 @@ internal object KdeDynamicBindings {
         fnQToolButtonSetMenu = requireSym(hWidgets, "_ZN11QToolButton7setMenuEP5QMenu").reinterpret()
         fnQToolButtonSetDefaultAction = requireSym(hWidgets, "_ZN11QToolButton16setDefaultActionEP7QAction").reinterpret()
         fnQAbstractBtnSetText = requireSym(hWidgets, "_ZN15QAbstractButton7setTextERK7QString").reinterpret()
+        fnQAbstractBtnSetIcon = optSym(hWidgets, "_ZN15QAbstractButton7setIconERK5QIcon")?.reinterpret()
+        fnQAbstractBtnSetIconSize = optSym(hWidgets, "_ZN15QAbstractButton11setIconSizeERK5QSize")?.reinterpret()
         fnQAbstractBtnSetCheckable = requireSym(hWidgets, "_ZN15QAbstractButton12setCheckableEb").reinterpret()
         fnQAbstractBtnSetChecked = requireSym(hWidgets, "_ZN15QAbstractButton10setCheckedEb").reinterpret()
         fnQAbstractBtnIsChecked = requireSym(hWidgets, "_ZNK15QAbstractButton9isCheckedEv").reinterpret()
@@ -1139,6 +1144,7 @@ internal object KdeDynamicBindings {
         fnQScrollAreaSetVBarPolicy = optSym(hWidgets, "_ZN19QAbstractScrollArea22setVerticalScrollBarPolicyEN2Qt15ScrollBarPolicyE")?.reinterpret()
         fnQScrollAreaVBar = requireSym(hWidgets, "_ZNK19QAbstractScrollArea17verticalScrollBarEv").reinterpret()
         fnQScrollAreaHBar = requireSym(hWidgets, "_ZNK19QAbstractScrollArea19horizontalScrollBarEv").reinterpret()
+        fnQAbstractScrollAreaViewport = optSym(hWidgets, "_ZNK19QAbstractScrollArea8viewportEv")?.reinterpret()
 
         fnQSplitterCtor = requireSym(hWidgets, "_ZN9QSplitterC1EN2Qt11OrientationEP7QWidget").reinterpret()
         fnQSplitterAddWidget = requireSym(hWidgets, "_ZN9QSplitter9addWidgetEP7QWidget").reinterpret()
@@ -2922,6 +2928,37 @@ internal object KdeDynamicBindings {
         withTempQString(text) { q -> fnQAbstractBtnSetText?.invoke(btn, q) }
     }
 
+    fun setAbstractButtonIconSize(btn: COpaquePointer, widthPx: Int, heightPx: Int) {
+        val fn = fnQAbstractBtnSetIconSize ?: return
+        memScoped {
+            val sz = alloc<LongVar>()
+            sz.value = widthPx.coerceAtLeast(1).toLong() or (heightPx.coerceAtLeast(1).toLong() shl 32)
+            fn.invoke(btn, sz.ptr)
+        }
+    }
+
+    fun clearAbstractButtonIcon(btn: COpaquePointer) {
+        val fn = fnQAbstractBtnSetIcon ?: return
+        memScoped {
+            val icon = allocArray<LongVar>(2)
+            fnQIconCtorEmpty?.invoke(icon)
+            fn.invoke(btn, icon)
+            fnQIconDtor?.invoke(icon)
+        }
+    }
+
+    fun setAbstractButtonIconFromBuffer(
+        btn: COpaquePointer,
+        buffer: com.nexustools.genericui.image.ImageBuffer,
+        iconSizePx: Int = 16
+    ): Boolean {
+        val fn = fnQAbstractBtnSetIcon ?: return false
+        setAbstractButtonIconSize(btn, iconSizePx, iconSizePx)
+        return withQIconFromBuffer(buffer) { iconPtr ->
+            fn.invoke(btn, iconPtr)
+        }
+    }
+
     fun setAbstractButtonChecked(btn: COpaquePointer, checked: Boolean) {
         fnQAbstractBtnSetCheckable?.invoke(btn, 1)
         fnQAbstractBtnSetChecked?.invoke(btn, if (checked) 1 else 0)
@@ -3143,6 +3180,14 @@ internal object KdeDynamicBindings {
     }
 
     fun configureScrollArea(sa: COpaquePointer, viewportChild: COpaquePointer, hPolicy: Int = SCROLLBAR_AS_NEEDED, vPolicy: Int = SCROLLBAR_AS_NEEDED) {
+        setFrameShape(sa, 0 /* QFrame::NoFrame */)
+        setWidgetAutoFillBackground(sa, false)
+        setWidgetAutoFillBackground(viewportChild, false)
+        setWidgetStyleSheet(sa, "QScrollArea { background: transparent; border: none; }")
+        fnQAbstractScrollAreaViewport?.invoke(sa)?.let { vp ->
+            setWidgetAutoFillBackground(vp, false)
+            setWidgetStyleSheet(vp, "background: transparent;")
+        }
         fnQScrollAreaSetWidgetResizable?.invoke(sa, 0)
         fnQScrollAreaSetWidget?.invoke(sa, viewportChild)
         fnQScrollAreaSetHBarPolicy?.invoke(sa, hPolicy)
@@ -3207,8 +3252,10 @@ internal object KdeDynamicBindings {
         }
     }
 
-    fun tabBarSetTabIconFromBuffer(tb: COpaquePointer, idx: Int, buffer: com.nexustools.genericui.image.ImageBuffer): Boolean {
-        val fn = fnQTabBarSetTabIcon ?: return false
+    private inline fun withQIconFromBuffer(
+        buffer: com.nexustools.genericui.image.ImageBuffer,
+        crossinline block: (COpaquePointer) -> Unit
+    ): Boolean {
         val w = buffer.width
         val h = buffer.height
         if (w <= 0 || h <= 0) return false
@@ -3246,12 +3293,19 @@ internal object KdeDynamicBindings {
             fnQPixmapConvertFromImage?.invoke(pm, img, 0)
             val icon = allocArray<LongVar>(2)
             fnQIconCtorPixmap?.invoke(icon, pm)
-            fn.invoke(tb, idx, icon)
+            block(icon)
             fnQIconDtor?.invoke(icon)
             fnQPixmapDtor?.invoke(pm)
         }
         destroyQImage(img)
         return true
+    }
+
+    fun tabBarSetTabIconFromBuffer(tb: COpaquePointer, idx: Int, buffer: com.nexustools.genericui.image.ImageBuffer): Boolean {
+        val fn = fnQTabBarSetTabIcon ?: return false
+        return withQIconFromBuffer(buffer) { icon ->
+            fn.invoke(tb, idx, icon)
+        }
     }
 
     fun tabBarHideTabCloseButton(tb: COpaquePointer, idx: Int) {
