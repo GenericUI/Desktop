@@ -78,6 +78,8 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
         GtkRetainedContainerSupport.clearChildWidgets(this)
     }
 
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         GtkWidgetLifecycleBridge.onStyleSynced(this)
         if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
@@ -292,11 +294,14 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
     }
 
     internal fun dispatchWindowKeyDown(event: KeyEvent): Boolean {
+        if (nativeWidget.enabled && dispatchShortcutKeyDown(event)) {
+            return true
+        }
         if (nativeWidget.enabled && !event.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(event)) {
             return true
         }
         super.dispatchKeyDown(event)
-        return false
+        return event.isPropagationStopped || event.isDefaultPrevented
     }
 
     override fun dispatchKeyDown(event: KeyEvent) {

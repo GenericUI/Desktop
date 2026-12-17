@@ -17,7 +17,7 @@ import kotlin.time.TimeSource
  * active, parking cleanly at 0% CPU whenever idle, while preserving deterministic `stepFrame`/`advanceTimeBy`
  * stepping for unit tests.
  */
-class KdeAnimationNativeImpl : DefaultAnimationNativeImpl() {
+internal class KdeAnimationNativeImpl : DefaultAnimationNativeImpl() {
 
     private val animLock = LinuxReentrantLock()
     private val clockOrigin = TimeSource.Monotonic.markNow()
@@ -43,7 +43,13 @@ class KdeAnimationNativeImpl : DefaultAnimationNativeImpl() {
     }
 
     override fun onActiveVBlankWorkChanged(hasActiveWork: Boolean) {
-        animLock.withLock { animatorWorkFlag = hasActiveWork }
+        val idle = animLock.withLock {
+            animatorWorkFlag = hasActiveWork
+            !animatorWorkFlag && !hostSurfaceDemandActive
+        }
+        if (idle) {
+            resetNativeVBlankTimestamp()
+        }
         syncTimerState()
     }
 
@@ -119,6 +125,7 @@ class KdeAnimationNativeImpl : DefaultAnimationNativeImpl() {
     }
 
     private fun stopVBlankTimerOnUi() {
+        resetNativeVBlankTimestamp()
         val timer = animLock.withLock {
             tickActive = false
             activeTimerIntervalMs = -1
@@ -130,6 +137,7 @@ class KdeAnimationNativeImpl : DefaultAnimationNativeImpl() {
     }
 
     override fun dispose() {
+        resetNativeVBlankTimestamp()
         val timer = animLock.withLock {
             tickActive = false
             animatorWorkFlag = false

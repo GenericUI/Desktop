@@ -6,6 +6,7 @@ import com.nexustools.genericui.enums.window.TitleBarControlsPlacement
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.window.TitleBar
+import kotlin.math.roundToInt
 
 /**
  * Orchestrates Linux native-style headerbar layout, rendering, and pointer/button action dispatch
@@ -353,7 +354,7 @@ object LinuxMdiTitleBarHelper {
         for (c in components) {
             if (!c.isVisible) continue
             if (visibleCount > 0) total += 4
-            total += (c.widthPx ?: 28).coerceAtLeast(0)
+            total += (c.style.width?.resolvePx()?.roundToInt() ?: c.getBounds().width.takeIf { it > 0 } ?: 28).coerceAtLeast(0)
             visibleCount++
         }
         return total

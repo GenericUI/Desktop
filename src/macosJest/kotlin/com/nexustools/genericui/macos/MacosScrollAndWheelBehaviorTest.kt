@@ -116,7 +116,7 @@ private fun createScrollWheelEvent(deltaY: Int): NSEvent {
             wheel3 = 0
         )).also { expect(it).toBeNotNull() }!!
     return try {
-        expect(NSEvent.eventWithCGEvent(cgEvent)).toBeNotNull()
+        NSEvent.eventWithCGEvent(cgEvent).also { expect(it).toBeNotNull() }!!
     } finally {
         CFRelease(cgEvent)
     }

@@ -12,6 +12,7 @@ import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
@@ -22,7 +23,7 @@ import platform.windows.InvalidateRect
  * Retained Win32 toolbar / navbar host (`"GenericUINavbarW"`) mounting navigation links and
  * controls as genuine child `HWND`s with optional leading brand title rendering.
  */
-class WindowsToolBarNativeImpl(
+internal class WindowsToolBarNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUINavbarW")
 ) : DesktopNavbarNativeImpl<Win32HwndHandle>(widget) {
 
@@ -39,7 +40,7 @@ class WindowsToolBarNativeImpl(
         nativeWidget.customPaintCallback = { hwnd, hdc, w, h ->
             val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
             val surface = Win32StyledWidgetHelper.resolveStyledSpecFromOwner(this)
-            val fallbackFg = if (dark) RgbaColor(240, 242, 247) else RgbaColor(28, 32, 38)
+            val osColors = Win32DwmUxThemeBridge.resolveChromeSurfaceColors(hwnd, dark, uxClassBase = "TOOLBAR", partId = Win32DwmUxThemeBridge.TP_BUTTON, stateId = Win32DwmUxThemeBridge.TS_NORMAL)
             val brandLabel = if (isBrandVisible() && brandTitleText.isNotBlank()) brandTitleText else null
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
@@ -47,9 +48,9 @@ class WindowsToolBarNativeImpl(
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = resolveToolBarSurfaceBg(dark, surface.backgroundColor),
-                    textColor = surface.textColor ?: fallbackFg,
-                    borderColor = surface.borderColor ?: if (dark) RgbaColor(58, 62, 70) else RgbaColor(218, 222, 228),
+                    backgroundColor = surface.backgroundColor ?: osColors.background,
+                    textColor = surface.textColor ?: osColors.text,
+                    borderColor = surface.borderColor ?: osColors.border,
                     borderWidthPx = surface.borderWidthPx ?: 1f,
                     borderRadiusPx = surface.borderRadiusPx ?: 0f,
                     backdropBlurPx = surface.backdropBlurPx,
@@ -59,19 +60,22 @@ class WindowsToolBarNativeImpl(
                 isDark = dark,
                 fontHandle = nativeWidget.fontHandle,
                 text = brandLabel,
-                textColorOverride = surface.textColor ?: fallbackFg,
+                textColorOverride = surface.textColor ?: osColors.text,
                 alignLeft = true
             )
         }
         nativeWidget.surfaceBackdropResolver = { dark ->
             val surface = Win32StyledWidgetHelper.resolveStyledSpecFromOwner(this)
-            resolveToolBarSurfaceBg(dark, surface.backgroundColor)
+            surface.backgroundColor ?: Win32DwmUxThemeBridge.resolveChromeSurfaceColors(
+                nativeWidget.hwnd,
+                dark,
+                uxClassBase = "TOOLBAR",
+                partId = Win32DwmUxThemeBridge.TP_BUTTON,
+                stateId = Win32DwmUxThemeBridge.TS_NORMAL
+            ).background
         }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
-
-    private fun resolveToolBarSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
-        explicit ?: if (dark) RgbaColor(32, 35, 42) else RgbaColor(246, 248, 250)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
         val w = (maxWidth?.toInt() ?: 480).coerceAtLeast(180)

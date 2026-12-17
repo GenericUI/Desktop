@@ -21,7 +21,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE floating popover backed by a popup `QWidget` (`Qt::Popup`) with custom Breeze
  * surface painting, anchored positioning relative to its owner widget, and popup dismissal hooks.
  */
-open class KdePopoverNativeImpl(
+internal open class KdePopoverNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QFrame_Popup")
 ) : DesktopPopoverNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

@@ -164,6 +164,8 @@ val kdeLinuxTitleBarAndMdiSuite: JestSuiteNode = jestSuite("KdeLinuxTitleBarAndM
             expect(centerLabel.mountedInTitleBar).toEqual(true)
             expect(trailingBtn.mountedInTitleBar).toEqual(true)
 
+            val menuBarPtr = (menuBar.nativeImpl?.nativeWidget as? KdeWidgetHandle)?.qWidgetPtr
+            expect(menuBarPtr).toBeNotNull()
             val titleBarWidget = (windowImpl.customTitleBarWidget).also { expect(it).toBeNotNull() }!!
             val barH = breezeProfile.metrics.heightPx
             try {
@@ -196,6 +198,8 @@ val kdeLinuxTitleBarAndMdiSuite: JestSuiteNode = jestSuite("KdeLinuxTitleBarAndM
             } finally {
                 window.close()
             }
+            expect(menuBar.nativeImpl).toBeNull()
+            expect(KdeVTableBridge.isPeerAlive(menuBarPtr)).toBe(false)
         } finally {
             LinuxTitleBarProfileManager.setTestProfileOverride(null)
             KdeApplicationNativeImpl.interactiveKdeGuiEnabled = prevInteractive
@@ -404,7 +408,7 @@ val kdeLinuxTitleBarAndMdiSuite: JestSuiteNode = jestSuite("KdeLinuxTitleBarAndM
 
             expect(winA.isActiveWindow).toBe(false)
             expect(winB.isActiveWindow).toBe(true)
-            expect((winB.zIndex ?: 0) > (winA.zIndex ?: 0)).toBe(true)
+            expect((winB.style.zIndex ?: 0) > (winA.style.zIndex ?: 0)).toBe(true)
 
             val hostWin = Window(title = "MDI Host").apply {
                 setWindowSize(Size(760, 480))

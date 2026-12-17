@@ -20,7 +20,7 @@ import javax.swing.JToggleButton
  * Java Swing studio tool palette implementation of [ToolPaletteNativeImpl], rendering a tool button
  * grid plus interactive foreground/background color swatches and swap button.
  */
-class SwingToolPaletteImpl : SwingBaseContainerNativeImpl(
+internal class SwingToolPaletteImpl : SwingBaseContainerNativeImpl(
     JPanel(BorderLayout(0, 6)),
     "tool-palette"
 ), ToolPaletteNativeImpl<JComponent> {

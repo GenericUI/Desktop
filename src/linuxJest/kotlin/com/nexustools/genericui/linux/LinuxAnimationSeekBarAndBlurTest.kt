@@ -59,7 +59,7 @@ val linuxAnimationSeekBarAndBlurSuite: JestSuiteNode = jestSuite("LinuxAnimation
             expect(gtkScheduler.getRefreshRateHz() in 10.0..500.0).toBe(true)
             var ticks = 0
             val watchId = gtkScheduler.watchVBlank { _, _, _ -> ticks++ }
-            expect(gtkScheduler.activeVBlankConsumerCount).toEqual(1)
+            expect((gtkScheduler as GtkAnimationNativeImpl).activeVBlankConsumerCount).toEqual(1)
             gtkScheduler.stepFrame(16.0)
             expect(ticks > 0).toBe(true)
 
@@ -74,7 +74,7 @@ val linuxAnimationSeekBarAndBlurSuite: JestSuiteNode = jestSuite("LinuxAnimation
             expect(done).toBe(true)
             gtkScheduler.unwatchVBlank(watchId)
             expect(anim.isRunning).toBe(false)
-            expect(gtkScheduler.activeVBlankConsumerCount).toEqual(0)
+            expect((gtkScheduler as GtkAnimationNativeImpl).activeVBlankConsumerCount).toEqual(0)
         } finally {
             gtkScheduler.dispose()
             expect(gtkScheduler.isDisposed).toBe(true)
@@ -88,11 +88,11 @@ val linuxAnimationSeekBarAndBlurSuite: JestSuiteNode = jestSuite("LinuxAnimation
             expect(kdeScheduler.getRefreshRateHz() in 10.0..500.0).toBe(true)
             var kdeTicks = 0
             val watchId = kdeScheduler.watchVBlank { _, _, _ -> kdeTicks++ }
-            expect(kdeScheduler.activeVBlankConsumerCount).toEqual(1)
+            expect((kdeScheduler as KdeAnimationNativeImpl).activeVBlankConsumerCount).toEqual(1)
             kdeScheduler.stepFrame(16.0)
             expect(kdeTicks > 0).toBe(true)
             kdeScheduler.unwatchVBlank(watchId)
-            expect(kdeScheduler.activeVBlankConsumerCount).toEqual(0)
+            expect((kdeScheduler as KdeAnimationNativeImpl).activeVBlankConsumerCount).toEqual(0)
         } finally {
             kdeScheduler.dispose()
             expect(kdeScheduler.isDisposed).toBe(true)

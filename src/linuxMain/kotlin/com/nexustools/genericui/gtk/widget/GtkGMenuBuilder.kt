@@ -69,19 +69,28 @@ object GtkGMenuBuilder {
         counter: IntArray
     ) {
         var currentSection: COpaquePointer? = Gtk4DynamicBindings.gMenuNew()
+        var sectionItemCount = 0
+        fun flushSectionIfNonEmpty() {
+            val sec = currentSection ?: return
+            if (sectionItemCount > 0) {
+                Gtk4DynamicBindings.gMenuAppendSection(targetMenu, null, sec)
+            }
+            LinuxGlibGioBindings.objectUnref(sec)
+            currentSection = null
+            sectionItemCount = 0
+        }
         for (child in items) {
             when (child) {
                 is DividerNativeImpl<*> -> {
-                    currentSection?.let { sec ->
-                        // Finalize section cleanly via g_menu_append_section semantics using direct submenu or items.
-                        LinuxGlibGioBindings.objectUnref(sec)
-                    }
+                    flushSectionIfNonEmpty()
                     currentSection = Gtk4DynamicBindings.gMenuNew()
                 }
                 is DesktopMenuNativeImpl<*> -> {
                     val sub = buildSubmenu(child, actionGroup, actionPrefix, counter)
-                    Gtk4DynamicBindings.gMenuAppendSubmenu(targetMenu, child.getLabel(), sub)
+                    val destMenu = currentSection ?: targetMenu
+                    Gtk4DynamicBindings.gMenuAppendSubmenu(destMenu, child.getLabel(), sub)
                     LinuxGlibGioBindings.objectUnref(sub)
+                    if (currentSection != null) sectionItemCount++
                 }
                 is DesktopMenuItemNativeImpl<*> -> {
                     val actIdx = counter[0]++
@@ -101,11 +110,13 @@ object GtkGMenuBuilder {
                     }
                     val shortcut = child.getShortcutText()?.takeIf { it.isNotBlank() }
                     val display = if (shortcut != null) "${child.getLabel()}\t$shortcut" else child.getLabel()
-                    Gtk4DynamicBindings.gMenuAppend(targetMenu, display, "$actionPrefix.$actName")
+                    val destMenu = currentSection ?: targetMenu
+                    Gtk4DynamicBindings.gMenuAppend(destMenu, display, "$actionPrefix.$actName")
+                    if (currentSection != null) sectionItemCount++
                 }
             }
         }
-        currentSection?.let { LinuxGlibGioBindings.objectUnref(it) }
+        flushSectionIfNonEmpty()
     }
 
     private val menuItemActivatedCb = staticCFunction<COpaquePointer?, COpaquePointer?, COpaquePointer?, Unit> { _, _, userData ->

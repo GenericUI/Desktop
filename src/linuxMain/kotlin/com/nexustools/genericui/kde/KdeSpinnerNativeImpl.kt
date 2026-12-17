@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE activity spinner backed by KF6 **`KBusyIndicatorWidget`** (`libKF6WidgetsAddons.so.6`)
  * with automatic graceful fallback to an indeterminate Qt 6 **`QProgressBar`** when KF6 is absent.
  */
-class KdeSpinnerNativeImpl(
+internal class KdeSpinnerNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KBusyIndicatorWidget")
 ) : DesktopSpinnerNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

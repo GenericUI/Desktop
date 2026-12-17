@@ -13,7 +13,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE window menu bar backed by Qt 6 **`QMenuBar`**, hosting top-level **`QMenu`**
  * hierarchies inside `KdeWindowNativeImpl`.
  */
-open class KdeMenuBarNativeImpl(
+internal open class KdeMenuBarNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QMenuBar")
 ) : DesktopMenuBarNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

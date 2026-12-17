@@ -6,6 +6,7 @@ import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.linux.LinuxPosixPaths
 import com.nexustools.genericui.linux.LinuxX11WindowHintsBridge
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.toKString
 import platform.posix.F_OK
 import platform.posix.access
@@ -83,6 +84,7 @@ object LinuxWmDetector {
             try {
                 LinuxX11WindowHintsBridge.queryEwmhWmName()
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 probeErrors.add("EWMH WM query failed: ${t.message ?: t::class.simpleName}")
                 null
             }

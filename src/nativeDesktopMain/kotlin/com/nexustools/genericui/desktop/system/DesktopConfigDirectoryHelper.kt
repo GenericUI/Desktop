@@ -2,7 +2,11 @@
 
 package com.nexustools.genericui.desktop.system
 
+import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.system.SystemStorageKeyHelper
+import com.nexustools.knode.KNode
+import com.nexustools.knode.exception.KNodeSystemException
+import com.nexustools.knode.model.KNodeFsMkdirOptions
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.toKString
@@ -28,8 +32,6 @@ import platform.posix.remove
  * and reading bundled resource files or downloading remote HTTP assets.
  */
 object DesktopConfigDirectoryHelper {
-
-    private val ensuredDirectories = HashSet<String>()
 
     fun sanitizeAppDirectoryName(appName: String): String =
         SystemStorageKeyHelper.sanitizeAppDirectoryName(appName)
@@ -279,19 +281,19 @@ object DesktopConfigDirectoryHelper {
         val existingDir = opendir(clean)
         if (existingDir != null) {
             closedir(existingDir)
-            ensuredDirectories.add(clean)
             return true
         }
-        ensuredDirectories.remove(clean)
-        if (clean.contains('\\') || (clean.length >= 2 && clean[1] == ':')) {
-            platform.posix.system("mkdir \"${clean.replace('/', '\\')}\" >nul 2>nul")
-        } else {
-            platform.posix.system("mkdir -p \"$clean\" >/dev/null 2>&1")
+        try {
+            SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+            KNode.fs.mkdirSync(clean, KNodeFsMkdirOptions(recursive = true))
+        } catch (_: KNodeSystemException) {
+            return false
+        } catch (_: IllegalArgumentException) {
+            return false
         }
         val createdDir = opendir(clean)
         if (createdDir != null) {
             closedir(createdDir)
-            ensuredDirectories.add(clean)
             return true
         }
         return false
@@ -299,10 +301,9 @@ object DesktopConfigDirectoryHelper {
 
     /**
      * Normalizes a local file path or relative resource URI (`"logo.png?2"`, `"file:///..."`,
-     * `"res://drawable/logo.png"`, `"res://logo.png"`) and checks the direct path, relative
-     * executable directory (`<exeDir>/<path>`, `<exeDir>/resources/<path>`), and standard KMP
-     * resource directories (`src/commonMain/resources/<path>`, etc.), returning the first
-     * candidate path that exists on disk.
+     * `"res://drawable/logo.png"`, `"res://logo.png"`) and checks the direct path and bundled
+     * executable resource directories (`<exeDir>/<path>`, `<exeDir>/resources/<path>`, `resources/<path>`),
+     * returning the first candidate path that exists on disk.
      */
     fun resolveLocalAssetFilePath(uriOrPath: String): String? {
         val raw = uriOrPath.trim()
@@ -347,18 +348,8 @@ object DesktopConfigDirectoryHelper {
                 candidates.add(joinDirAndPath(exeDir, "resources/$posixClean", '/'))
                 candidates.add(joinDirAndPath(exeDir, "resources\\$winClean", '\\'))
             }
-            candidates.add("src/commonMain/resources/$posixClean")
-            candidates.add("src\\commonMain\\resources\\$winClean")
             candidates.add("resources/$posixClean")
             candidates.add("resources\\$winClean")
-            var parentPrefixPosix = "../"
-            var parentPrefixWin = "..\\"
-            repeat(4) {
-                candidates.add("${parentPrefixPosix}src/commonMain/resources/$posixClean")
-                candidates.add("${parentPrefixWin}src\\commonMain\\resources\\$winClean")
-                parentPrefixPosix += "../"
-                parentPrefixWin += "..\\"
-            }
         }
 
         for (candidate in candidates) {

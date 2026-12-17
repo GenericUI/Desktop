@@ -13,7 +13,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE menu item descriptor syncing text, checkable/checked state, keyboard shortcuts,
  * and enabled state onto its live Qt 6 **`QAction`** inside an enclosing **`QMenu`**.
  */
-open class KdeMenuItemNativeImpl(
+internal open class KdeMenuItemNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QAction"),
     checkable: Boolean = false,
     radio: Boolean = false

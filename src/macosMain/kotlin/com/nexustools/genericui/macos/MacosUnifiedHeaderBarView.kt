@@ -2,13 +2,14 @@
 
 package com.nexustools.genericui.macos
 
-import com.nexustools.genericui.apple.style.AppleStyledSurfaceHelper
-import com.nexustools.genericui.style.color.RgbaColor
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSAppearance
 import platform.AppKit.NSAppearanceNameAqua
 import platform.AppKit.NSAppearanceNameDarkAqua
+import platform.AppKit.NSColor
+import platform.AppKit.NSGlassEffectView
+import platform.AppKit.NSGlassEffectViewStyle
 import platform.AppKit.NSGraphicsContext
 import platform.AppKit.NSView
 import platform.AppKit.NSVisualEffectBlendingMode
@@ -23,11 +24,24 @@ import platform.Foundation.NSPoint
 import platform.Foundation.NSRect
 import platform.Foundation.NSSize
 
+private class NonInteractiveUnifiedHeaderGlassView(
+    frameRect: CValue<NSRect> = NSMakeRect(0.0, 0.0, 0.0, 0.0)
+) : NSGlassEffectView(frameRect) {
+
+    init {
+        setWantsLayer(true)
+        style = NSGlassEffectViewStyle.NSGlassEffectViewStyleRegular
+        cornerRadius = 0.0
+    }
+
+    override fun isFlipped(): Boolean = true
+
+    override fun hitTest(point: CValue<NSPoint>): NSView? = null
+}
+
 private class MacosUnifiedHeaderForegroundView(
     frameRect: CValue<NSRect> = NSMakeRect(0.0, 0.0, 0.0, 0.0)
 ) : NSView(frameRect) {
-
-    var darkTheme: Boolean = true
 
     init {
         setWantsLayer(true)
@@ -39,28 +53,10 @@ private class MacosUnifiedHeaderForegroundView(
 
     override fun drawRect(dirtyRect: CValue<NSRect>) {
         val (w, h) = bounds.useContents { size.width to size.height }
-        if (w <= 0.0 || h <= 0.0) return
+        if (w <= 0.0 || h < 2.0) return
         val ctx = NSGraphicsContext.currentContext?.CGContext ?: return
-        val tintFill = if (darkTheme) {
-            RgbaColor(32, 34, 40, 242)
-        } else {
-            RgbaColor(246, 247, 250, 242)
-        }
-        AppleStyledSurfaceHelper.withCgColor(tintFill) { cg ->
-            CGContextSetFillColorWithColor(ctx, cg)
-            CGContextFillRect(ctx, CGRectMake(0.0, 0.0, w, h))
-        }
-        if (h >= 2.0) {
-            val hairline = if (darkTheme) {
-                RgbaColor(54, 58, 68, 255)
-            } else {
-                RgbaColor(214, 218, 226, 255)
-            }
-            AppleStyledSurfaceHelper.withCgColor(hairline) { cg ->
-                CGContextSetFillColorWithColor(ctx, cg)
-                CGContextFillRect(ctx, CGRectMake(0.0, h - 1.0, w, 1.0))
-            }
-        }
+        CGContextSetFillColorWithColor(ctx, NSColor.separatorColor.CGColor)
+        CGContextFillRect(ctx, CGRectMake(0.0, h - 1.0, w, 1.0))
     }
 }
 
@@ -78,19 +74,37 @@ internal class MacosUnifiedHeaderBarView(
     private var lastChromeWidthPx: Int = -1
     private var lastChromeHeightPx: Int = -1
 
-    private val visualEffectView = NSVisualEffectView(NSMakeRect(0.0, 0.0, 0.0, 0.0)).apply {
-        setMaterial(NSVisualEffectMaterialTitlebar)
-        setBlendingMode(NSVisualEffectBlendingMode.NSVisualEffectBlendingModeWithinWindow)
-        setState(NSVisualEffectState.NSVisualEffectStateActive)
-    }
+    private val glassEffectView: NonInteractiveUnifiedHeaderGlassView? =
+        if (MacosCardNativeImpl.isMacos26GlassSupported()) {
+            NonInteractiveUnifiedHeaderGlassView(NSMakeRect(0.0, 0.0, 0.0, 0.0))
+        } else {
+            null
+        }
+
+    internal val glassBackdropView: NSGlassEffectView?
+        get() = glassEffectView
+
+    private val visualEffectView: NSVisualEffectView? =
+        if (glassEffectView == null) {
+            NSVisualEffectView(NSMakeRect(0.0, 0.0, 0.0, 0.0)).apply {
+                setMaterial(NSVisualEffectMaterialTitlebar)
+                setBlendingMode(NSVisualEffectBlendingMode.NSVisualEffectBlendingModeWithinWindow)
+                setState(NSVisualEffectState.NSVisualEffectStateActive)
+            }
+        } else {
+            null
+        }
+
+    private val backdropView: NSView
+        get() = glassEffectView ?: visualEffectView!!
 
     private val foregroundView = MacosUnifiedHeaderForegroundView(NSMakeRect(0.0, 0.0, 0.0, 0.0))
 
     init {
         setWantsLayer(true)
-        addSubview(visualEffectView)
+        addSubview(backdropView)
         addSubview(foregroundView)
-        applyThemeFill()
+        applyAppearance()
     }
 
     override fun isFlipped(): Boolean = true
@@ -101,24 +115,9 @@ internal class MacosUnifiedHeaderBarView(
         super.setFrameSize(newSize)
         val (w, h) = newSize.useContents { width to height }
         val r = CGRectMake(0.0, 0.0, w.coerceAtLeast(0.0), h.coerceAtLeast(0.0))
-        visualEffectView.setFrame(r)
+        backdropView.setFrame(r)
         foregroundView.setFrame(r)
         foregroundView.setNeedsDisplay(true)
-    }
-
-    override fun drawRect(dirtyRect: CValue<NSRect>) {
-        val (w, h) = bounds.useContents { size.width to size.height }
-        if (w <= 0.0 || h <= 0.0) return
-        val ctx = NSGraphicsContext.currentContext?.CGContext ?: return
-        val baseFill = if (darkTheme) {
-            RgbaColor(32, 34, 40, 255)
-        } else {
-            RgbaColor(246, 247, 250, 255)
-        }
-        AppleStyledSurfaceHelper.withCgColor(baseFill) { cg ->
-            CGContextSetFillColorWithColor(ctx, cg)
-            CGContextFillRect(ctx, CGRectMake(0.0, 0.0, w, h))
-        }
     }
 
     fun updateChromeAppearance(darkTheme: Boolean, widthPx: Int, heightPx: Int) {
@@ -129,32 +128,25 @@ internal class MacosUnifiedHeaderBarView(
         lastChromeWidthPx = widthPx
         lastChromeHeightPx = heightPx
         this.darkTheme = darkTheme
-        foregroundView.darkTheme = darkTheme
         if (themeChanged) {
-            val appearanceName = if (darkTheme) NSAppearanceNameDarkAqua else NSAppearanceNameAqua
-            visualEffectView.setAppearance(NSAppearance.appearanceNamed(appearanceName))
-            applyThemeFill()
+            applyAppearance()
         }
         if (sizeChanged) {
             val w = widthPx.coerceAtLeast(0).toDouble()
             val h = heightPx.coerceAtLeast(0).toDouble()
             setFrame(CGRectMake(0.0, 0.0, w, h))
             val inner = CGRectMake(0.0, 0.0, w, h)
-            visualEffectView.setFrame(inner)
+            backdropView.setFrame(inner)
             foregroundView.setFrame(inner)
         }
-        setNeedsDisplay(true)
         foregroundView.setNeedsDisplay(true)
     }
 
-    private fun applyThemeFill() {
-        val baseFill = if (darkTheme) {
-            RgbaColor(32, 34, 40, 255)
-        } else {
-            RgbaColor(246, 247, 250, 255)
-        }
-        AppleStyledSurfaceHelper.withCgColor(baseFill) { cg ->
-            layer?.backgroundColor = cg
-        }
+    private fun applyAppearance() {
+        val appearanceName = if (darkTheme) NSAppearanceNameDarkAqua else NSAppearanceNameAqua
+        val appearance = NSAppearance.appearanceNamed(appearanceName)
+        setAppearance(appearance)
+        backdropView.setAppearance(appearance)
+        foregroundView.setAppearance(appearance)
     }
 }

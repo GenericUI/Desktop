@@ -14,7 +14,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE custom-painted leaf surface (`KdeStyledComponentWidget`) rendering gradients,
  * rounded corners, borders, box shadows, focus rings, and 10-op CSS `backdrop-filter`.
  */
-open class KdeStyledComponentNativeImpl(
+internal open class KdeStyledComponentNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeStyledComponentWidget"),
     classPrefix: String = "styled-component",
     tagName: String = "genericui:styled-component"

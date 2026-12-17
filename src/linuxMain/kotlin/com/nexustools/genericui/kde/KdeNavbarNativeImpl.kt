@@ -18,7 +18,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE navigation toolbar widget backed by a styled child `QWidget` container
  * with optional brand caption and flex-arranged navbar children.
  */
-open class KdeNavbarNativeImpl(
+internal open class KdeNavbarNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QToolBar_Navbar")
 ) : DesktopNavbarNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

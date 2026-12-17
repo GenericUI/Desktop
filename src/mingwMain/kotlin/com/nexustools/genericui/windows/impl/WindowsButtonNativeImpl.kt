@@ -5,6 +5,7 @@ package com.nexustools.genericui.windows.impl
 import com.nexustools.genericui.desktop.system.DesktopConfigDirectoryHelper
 import com.nexustools.genericui.desktop.widget.DesktopButtonNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
+import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageBuffer
@@ -16,6 +17,7 @@ import com.nexustools.genericui.image.MonocolorImageRecolorProcessor
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.resources.ResourceResolver
+import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -51,7 +53,7 @@ import platform.windows.WS_VISIBLE
  *   `BP_PUSHBUTTON` lacks a native color-tint API while preserving genuine `WC_BUTTON` focus,
  *   input, and UIA semantics.
  */
-class WindowsButtonNativeImpl(
+internal class WindowsButtonNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Button"),
     classPrefix: String = "btn"
 ) : DesktopButtonNativeImpl<Win32HwndHandle>(widget, classPrefix) {
@@ -159,11 +161,26 @@ class WindowsButtonNativeImpl(
 
     private fun syncButtonIconState() {
         val sz = resolveIconSizePx()
+        val isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
+        val bType = styleSnapshot.type?.takeIf { it != BootstrapType.NONE }
+            ?: styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+        val fgTint = if (tintImageToThemeVal && bType != null) {
+            if (!isOutline && bType != BootstrapType.LINK) {
+                BootstrapColorPalette.resolveForegroundOn(bType, isDark)
+            } else {
+                BootstrapColorPalette.resolveColor(bType, isDark)
+            }
+        } else if (tintImageToThemeVal && isOutline) {
+            BootstrapColorPalette.resolveColor(BootstrapType.SECONDARY, isDark)
+        } else {
+            null
+        }
         val buf = decodeButtonIconBuffer(
             resId = getIconResource(),
             iconSpec = getIcon(),
             targetSizePx = sz,
-            tintToTheme = tintImageToThemeVal
+            tintToTheme = tintImageToThemeVal,
+            tintColor = fgTint
         )
         if (buf != null) {
             nativeWidget.attributes["iconBuffer"] = buf

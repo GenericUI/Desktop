@@ -19,7 +19,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE dock panel backed by a Breeze-styled header strip (collapse toggle, title,
  * and header actions) paired with a collapsible retained child content area.
  */
-open class KdeDockPanelNativeImpl(
+internal open class KdeDockPanelNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QWidget_DockPanel")
 ) : DesktopDockPanelNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

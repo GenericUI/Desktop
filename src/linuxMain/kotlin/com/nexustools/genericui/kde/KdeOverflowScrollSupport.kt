@@ -167,8 +167,25 @@ class KdeOverflowScrollSupport(
     private fun ensureScrollArea(hostPtr: COpaquePointer): COpaquePointer? {
         scrollAreaPtr?.let { return it }
         val sa = KdeDynamicBindings.createQScrollArea(hostPtr)
+        KdeVTableBridge.attachWidgetHooks(sa, KdeVTableBridge.HOOK_LIFECYCLE) {
+            addOnNativeDestroyed {
+                if (scrollAreaPtr === sa) {
+                    scrollAreaPtr = null
+                    viewportContentHandle = null
+                }
+            }
+        }
         val contentPtr = KdeDynamicBindings.createQWidget(null, 0)
         val vpHandle = KdeWidgetHandle("QWidget_ScrollViewportContent", contentPtr)
+        KdeVTableBridge.attachWidgetHooks(contentPtr, KdeVTableBridge.HOOK_LIFECYCLE) {
+            addOnNativeDestroyed {
+                if (vpHandle.qWidgetPtr === contentPtr) {
+                    vpHandle.qWidgetPtr = null
+                    vpHandle.desiredParentPtr = null
+                    vpHandle.kdeDestroyed = true
+                }
+            }
+        }
         KdeDynamicBindings.configureScrollArea(sa, contentPtr, mapQtPolicy(overflowX), mapQtPolicy(overflowY))
         KdeDynamicBindings.setWidgetVisible(contentPtr, true)
         KdeDynamicBindings.setWidgetVisible(sa, true)

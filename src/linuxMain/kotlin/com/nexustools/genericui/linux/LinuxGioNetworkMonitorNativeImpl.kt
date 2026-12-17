@@ -8,7 +8,7 @@ import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.staticCFunction
 
-class LinuxGioNetworkMonitorNativeImpl : NetworkMonitorNativeImpl {
+internal class LinuxGioNetworkMonitorNativeImpl : NetworkMonitorNativeImpl {
     private val lock = LinuxReentrantLock()
     private var monitorPtr: COpaquePointer? = null
     private var signalHandlerId: ULong = 0uL

@@ -10,17 +10,23 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.net.GenericUiHttpClient
 import com.nexustools.genericui.threading.GenericUiThreading
-import kotlinx.coroutines.Job
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
+import kotlinx.coroutines.Job
+import platform.posix.fflush
+import platform.posix.fprintf
 import platform.posix.memset
+import platform.posix.stderr
 import platform.windows.CreatePopupMenu
 import platform.windows.DestroyIcon
 import platform.windows.DestroyMenu
+import platform.windows.ERROR_TIMEOUT
 import platform.windows.GetCursorPos
+import platform.windows.GetLastError
 import platform.windows.GetSystemMetrics
 import platform.windows.HICON
 import platform.windows.HWND
@@ -57,21 +63,25 @@ import platform.windows.WM_RBUTTONUP
  * `NIM_ADD`/`NIM_MODIFY`/`NIM_DELETE`, `NIF_ICON`, `NIF_TIP`, `NIF_MESSAGE`) and native
  * Win32 `TrackPopupMenu`.
  */
-class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
+internal class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     isSupported = true,
     defaultIconPath = "icon.ico"
 ) {
+    internal val trayIconUid: UInt = trayLock.withLock {
+        val id = nextTrayUid
+        nextTrayUid++
+        activeTrayInstances.add(this)
+        id
+    }
+
     private var registeredHwnd: HWND? = null
     private var ownedHIcon: HICON? = null
     private var installedIconAdded: Boolean = false
     private var retryAttempts: Int = 0
     private var iconLoadJob: Job? = null
 
-    init {
-        activeTrayInstance = this
-    }
-
     override fun setIcon(iconPathOrUrl: String?) {
+        if (isDisposed) return
         iconLoadJob?.cancel()
         iconLoadJob = null
         super.setIcon(iconPathOrUrl)
@@ -91,32 +101,48 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                         }
                     }
                 },
-                onError = {}
+                onError = { err ->
+                    fprintf(
+                        stderr,
+                        "[GenericUI][Win32Tray] Failed to load tray icon '%s': %s\n",
+                        trimmed,
+                        err.message ?: err.toString()
+                    )
+                    fflush(stderr)
+                }
             )
         }
     }
 
     override fun setTooltip(tooltip: String?) {
+        if (isDisposed) return
         super.setTooltip(tooltip)
         syncNativeTrayIcon()
     }
 
     override fun setBadgeText(badge: String?) {
+        if (isDisposed) return
         super.setBadgeText(badge)
         syncNativeTrayIcon()
     }
 
     override fun setContextMenu(menuImpl: ContextMenuNativeImpl<*>?) {
+        if (isDisposed) return
         super.setContextMenu(menuImpl)
         syncNativeTrayIcon()
+    }
+
+    override fun setOnTrayIconClicked(listener: (() -> Unit)?) {
+        if (isDisposed) return
+        super.setOnTrayIconClicked(listener)
     }
 
     override fun dispose() {
         iconLoadJob?.cancel()
         iconLoadJob = null
         removeNativeTrayIcon()
-        if (activeTrayInstance === this) {
-            activeTrayInstance = null
+        trayLock.withLock {
+            activeTrayInstances.remove(this)
         }
         super.dispose()
         if (!hasActiveTray()) {
@@ -132,14 +158,14 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             ?: return
         val previousHwnd = registeredHwnd
         if (previousHwnd != null && previousHwnd != hwnd && IsWindow(previousHwnd) != 0) {
-            KillTimer(previousHwnd, TRAY_RETRY_TIMER_ID.toULong())
+            KillTimer(previousHwnd, retryTimerId().toULong())
             if (installedIconAdded) {
                 memScoped {
                     val del = alloc<NOTIFYICONDATAW>()
                     memset(del.ptr, 0, sizeOf<NOTIFYICONDATAW>().toULong())
                     del.cbSize = sizeOf<NOTIFYICONDATAW>().toUInt()
                     del.hWnd = previousHwnd
-                    del.uID = TRAY_ICON_UID
+                    del.uID = trayIconUid
                     Shell_NotifyIconW(NIM_DELETE.toUInt(), del.ptr)
                 }
             }
@@ -165,7 +191,7 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             memset(nid.ptr, 0, sizeOf<NOTIFYICONDATAW>().toULong())
             nid.cbSize = sizeOf<NOTIFYICONDATAW>().toUInt()
             nid.hWnd = hwnd
-            nid.uID = TRAY_ICON_UID
+            nid.uID = trayIconUid
             nid.uCallbackMessage = Win32NativeWindowHost.WM_APP_TRAY_ICON
             var flags = NIF_MESSAGE
             if (newIcon != null) {
@@ -191,39 +217,43 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             registeredHwnd = hwnd
             installedIconAdded = true
             retryAttempts = 0
-            KillTimer(hwnd, TRAY_RETRY_TIMER_ID.toULong())
+            KillTimer(hwnd, retryTimerId().toULong())
         } else {
+            val lastErr = GetLastError()
             if (ownsNew && newIcon != null && newIcon != prevOwned) {
                 DestroyIcon(newIcon)
             }
             if (!installedIconAdded) {
                 registeredHwnd = hwnd
-                if (retryAttempts < MAX_TRAY_RETRY_ATTEMPTS) {
+                val isTransientShellBusy = lastErr == 0u || lastErr == ERROR_TIMEOUT.toUInt()
+                if (isTransientShellBusy && retryAttempts < MAX_TRAY_RETRY_ATTEMPTS) {
                     retryAttempts++
-                    SetTimer(hwnd, TRAY_RETRY_TIMER_ID.toULong(), 1000u, null)
+                    SetTimer(hwnd, retryTimerId().toULong(), 1000u, null)
                 }
             }
         }
     }
 
+    private fun retryTimerId(): Int = TRAY_RETRY_TIMER_BASE_ID + (trayIconUid - FIRST_TRAY_UID).toInt()
+
     private fun removeNativeTrayIcon() {
         val hwnd = registeredHwnd ?: Win32NativeWindowHost.activeHwnd
         if (hwnd != null && IsWindow(hwnd) != 0) {
-            KillTimer(hwnd, TRAY_RETRY_TIMER_ID.toULong())
+            KillTimer(hwnd, retryTimerId().toULong())
             if (installedIconAdded) {
                 memScoped {
                     val nid = alloc<NOTIFYICONDATAW>()
                     memset(nid.ptr, 0, sizeOf<NOTIFYICONDATAW>().toULong())
                     nid.cbSize = sizeOf<NOTIFYICONDATAW>().toUInt()
                     nid.hWnd = hwnd
-                    nid.uID = TRAY_ICON_UID
+                    nid.uID = trayIconUid
                     Shell_NotifyIconW(NIM_DELETE.toUInt(), nid.ptr)
                 }
             }
         }
         WindowsHeadlessTrayLoop.currentTrayHwnd()?.let { headlessHwnd ->
             if (headlessHwnd != hwnd && IsWindow(headlessHwnd) != 0) {
-                KillTimer(headlessHwnd, TRAY_RETRY_TIMER_ID.toULong())
+                KillTimer(headlessHwnd, retryTimerId().toULong())
             }
         }
         installedIconAdded = false
@@ -241,7 +271,7 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             ?: Win32NativeWindowHost.activeHwnd
             ?: WindowsHeadlessTrayLoop.currentTrayHwnd()
         if (targetHwnd != null && IsWindow(targetHwnd) != 0) {
-            KillTimer(targetHwnd, TRAY_RETRY_TIMER_ID.toULong())
+            KillTimer(targetHwnd, retryTimerId().toULong())
         }
         if (isDisposed || installedIconAdded) {
             return true
@@ -325,58 +355,81 @@ class WindowsSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     }
 
     internal companion object {
-        private const val TRAY_ICON_UID = 1001u
-        private const val TRAY_RETRY_TIMER_ID = 0x7A02
+        private const val FIRST_TRAY_UID = 1001u
+        private const val TRAY_RETRY_TIMER_BASE_ID = 0x7A02
         private const val MAX_TRAY_RETRY_ATTEMPTS = 15
-        private var activeTrayInstance: WindowsSystemTrayNativeImpl? = null
+        private val trayLock = KNodePlatformLock()
+        private var nextTrayUid: UInt = FIRST_TRAY_UID
+        private val activeTrayInstances = mutableListOf<WindowsSystemTrayNativeImpl>()
 
-        internal fun hasActiveTray(): Boolean =
-            activeTrayInstance?.let { !it.isDisposed } == true
+        internal fun hasActiveTray(): Boolean = trayLock.withLock {
+            activeTrayInstances.any { !it.isDisposed }
+        }
 
-        internal fun isNativeTrayInstalled(): Boolean =
-            activeTrayInstance?.let { !it.isDisposed && it.installedIconAdded } == true
+        internal fun isNativeTrayInstalled(): Boolean = trayLock.withLock {
+            activeTrayInstances.any { !it.isDisposed && it.installedIconAdded }
+        }
 
         internal fun syncActiveTrayIcon() {
-            activeTrayInstance?.syncNativeTrayIcon()
+            val snapshot = trayLock.withLock { activeTrayInstances.toList() }
+            for (instance in snapshot) {
+                if (!instance.isDisposed) {
+                    instance.syncNativeTrayIcon()
+                }
+            }
         }
 
         internal fun reRegisterAfterTaskbarCreated(sourceHwnd: HWND? = null) {
-            val instance = activeTrayInstance ?: return
-            if (instance.isDisposed) return
-            val existingHwnd = instance.registeredHwnd
-            if (sourceHwnd != null && existingHwnd != null && sourceHwnd != existingHwnd && IsWindow(existingHwnd) != 0) {
-                return
+            val snapshot = trayLock.withLock { activeTrayInstances.toList() }
+            for (instance in snapshot) {
+                if (instance.isDisposed) continue
+                val existingHwnd = instance.registeredHwnd
+                if (sourceHwnd != null && existingHwnd != null && sourceHwnd != existingHwnd && IsWindow(existingHwnd) != 0) {
+                    continue
+                }
+                instance.installedIconAdded = false
+                instance.retryAttempts = 0
+                instance.syncNativeTrayIcon(preferredHwnd = existingHwnd?.takeIf { IsWindow(it) != 0 })
             }
-            instance.installedIconAdded = false
-            instance.retryAttempts = 0
-            instance.syncNativeTrayIcon(preferredHwnd = existingHwnd?.takeIf { IsWindow(it) != 0 })
         }
 
         internal fun handleRetryTimer(hwnd: HWND?, timerId: Int): Boolean {
-            if (timerId != TRAY_RETRY_TIMER_ID) return false
-            val instance = activeTrayInstance
+            val instance = trayLock.withLock {
+                activeTrayInstances.firstOrNull { !it.isDisposed && it.retryTimerId() == timerId }
+            }
             if (instance == null) {
-                if (hwnd != null && IsWindow(hwnd) != 0) {
-                    KillTimer(hwnd, TRAY_RETRY_TIMER_ID.toULong())
-                }
-                return true
+                return false
             }
             return instance.onRetryTimerFired(hwnd)
         }
 
         internal fun migrateTrayToHeadlessHwnd() {
-            val instance = activeTrayInstance ?: return
-            if (instance.isDisposed) return
+            val snapshot = trayLock.withLock { activeTrayInstances.toList() }
             val headlessHwnd = WindowsHeadlessTrayLoop.ensureTrayMessageHwnd() ?: return
-            instance.syncNativeTrayIcon(preferredHwnd = headlessHwnd)
+            for (instance in snapshot) {
+                if (!instance.isDisposed) {
+                    instance.syncNativeTrayIcon(preferredHwnd = headlessHwnd)
+                }
+            }
         }
 
         internal fun disposeAll() {
-            activeTrayInstance?.dispose()
+            val snapshot = trayLock.withLock { activeTrayInstances.toList() }
+            for (instance in snapshot) {
+                instance.dispose()
+            }
         }
 
-        internal fun handleTrayCallback(hwnd: HWND, eventMsg: Int) {
-            activeTrayInstance?.handleEvent(hwnd, eventMsg)
+        internal fun handleTrayCallback(hwnd: HWND, eventMsg: Int, iconUid: UInt = 0u) {
+            val target = trayLock.withLock {
+                if (iconUid != 0u) {
+                    activeTrayInstances.firstOrNull { !it.isDisposed && it.trayIconUid == iconUid }
+                } else {
+                    activeTrayInstances.lastOrNull { !it.isDisposed && it.registeredHwnd == hwnd }
+                        ?: activeTrayInstances.lastOrNull { !it.isDisposed }
+                }
+            }
+            target?.handleEvent(hwnd, eventMsg)
         }
 
         internal fun copyUtf16Truncated(

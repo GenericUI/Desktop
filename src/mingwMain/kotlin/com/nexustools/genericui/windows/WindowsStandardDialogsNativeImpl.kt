@@ -97,7 +97,7 @@ import platform.windows.WS_VSCROLL
  * Windows native standard dialogs (`MessageBoxW`, `ChooseColorW`, and Win32 modal prompt/choice `HWND`)
  * implementation of [com.nexustools.genericui.nativeimpl.dialog.StandardDialogsNativeImpl].
  */
-class WindowsStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
+internal class WindowsStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
     backendToolkit = "Win32 (MessageBoxW / ChooseColorW / Win32 Modal)"
 ) {
     private val customPalette = IntArray(16) { 0x00FFFFFF }

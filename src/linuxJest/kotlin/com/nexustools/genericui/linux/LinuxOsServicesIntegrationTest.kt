@@ -223,13 +223,18 @@ val linuxOsServicesIntegrationSuite: JestSuiteNode = jestSuite("LinuxOsServicesI
         clipboard.dispose()
 
         val wakeLock = gtkFactory.createScreenWakeLock()
-        wakeLock.acquire("Linux Session", com.nexustools.genericui.system.WakeLockKind.FULL_DISPLAY)
-        expect(wakeLock.isHeld).toBe(true)
+        wakeLock.acquire("Linux Session", com.nexustools.genericui.system.WakeLockKind.SCREEN_BRIGHT)
+        // Without a running D-Bus ScreenSaver/SessionManager service in headless CI, acquire fails closed (false).
+        val heldAfterScreenAcquire = wakeLock.isHeld
         wakeLock.acquire("Linux Background", com.nexustools.genericui.system.WakeLockKind.PARTIAL_CPU)
-        expect(wakeLock.isHeld).toBe(true)
+        if (!heldAfterScreenAcquire) {
+            expect(wakeLock.isHeld).toBe(false)
+        }
         wakeLock.release()
         expect(wakeLock.isHeld).toBe(false)
+        expect(wakeLock.isDisposed).toBe(false)
         wakeLock.dispose()
+        expect(wakeLock.isDisposed).toBe(true)
 
         val gtkWin = gtkFactory.createWindow() as com.nexustools.genericui.gtk.GtkWindowNativeImpl
         val kdeWin = kdeFactory.createWindow() as com.nexustools.genericui.kde.KdeWindowNativeImpl
@@ -250,6 +255,23 @@ val linuxOsServicesIntegrationSuite: JestSuiteNode = jestSuite("LinuxOsServicesI
             reg.dispose()
             gtkWin.closeWindow()
             kdeWin.closeWindow()
+        }
+    }
+
+    it("linuxResourceResolverParsesEmbeddedKeysAndExcludesUrisAndDrivePaths") {
+        val resolver = LinuxResourceResolverImpl()
+        try {
+            expect(resolver.parseEmbeddedResourceKey("app:icon_svg")).toEqual("app" to "icon_svg")
+            expect(resolver.parseEmbeddedResourceKey("res://icon_svg")).toEqual("app" to "icon_svg")
+            expect(resolver.parseEmbeddedResourceKey("genericui:drawable_loading_svg")).toEqual("genericui" to "drawable_loading_svg")
+            expect(resolver.parseEmbeddedResourceKey("C:\\foo\\icon.png")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("file:///usr/share/icon.svg")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("http://example.com/icon.svg")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("https://example.com/icon.svg")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("data:image/svg+xml,<svg/>")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("blob:https://example.com/1")).toBeNull()
+        } finally {
+            resolver.dispose()
         }
     }
 }

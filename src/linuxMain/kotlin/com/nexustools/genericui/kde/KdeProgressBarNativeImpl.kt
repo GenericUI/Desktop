@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  * supporting determinate progress `[0.0 .. 1.0]`, native Qt indeterminate busy marquee
  * (`setRange(0, 0)`), and optional label display.
  */
-open class KdeProgressBarNativeImpl(
+internal open class KdeProgressBarNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QProgressBar")
 ) : DesktopProgressBarNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

@@ -29,7 +29,7 @@ import kotlin.math.sqrt
 /**
  * Retained Win32 `"GenericUISpinnerW"` progress ring control rendering anti-aliased spinning arcs.
  */
-class WindowsSpinnerNativeImpl(
+internal class WindowsSpinnerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUISpinnerW")
 ) : DesktopSpinnerNativeImpl<Win32HwndHandle>(widget) {
 

@@ -24,18 +24,25 @@ import com.nexustools.genericui.component.surface.styled.StyledComponent
 import com.nexustools.genericui.component.typography.Label
 import com.nexustools.genericui.component.typography.Text
 import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.system.DesktopSystemTraySilhouetteTransformer
 import com.nexustools.genericui.window.WindowChromeRole
+import com.nexustools.genericui.enums.bootstrap.AlignItems
 import com.nexustools.genericui.enums.bootstrap.AlignSelf
 import com.nexustools.genericui.enums.css.CssCursor
+import com.nexustools.genericui.enums.css.CssWhiteSpace
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.DisplayCutoutMode
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.event.PointerDragManager
+import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.image.ImageDecodeOptions
 import com.nexustools.genericui.macos.impl.MacosInteractiveLabelField
 import com.nexustools.genericui.macos.impl.MacosSwitchLabeledView
+import com.nexustools.genericui.macos.impl.MacosTextNativeImpl
+import com.nexustools.genericui.resources.ResourceResolverNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssFilter
@@ -69,8 +76,11 @@ import platform.AppKit.NSPanel
 import platform.AppKit.NSPopUpMenuWindowLevel
 import platform.AppKit.NSScreen
 import platform.AppKit.NSWindow
+import platform.AppKit.NSWindowAbove
+import platform.AppKit.NSWindowStyleMaskBorderless
 import platform.AppKit.NSSlider
 import platform.AppKit.NSSwitch
+import platform.AppKit.NSTextField
 import platform.AppKit.NSTrackingActiveAlways
 import platform.AppKit.NSTrackingActiveInKeyWindow
 import platform.AppKit.NSTrackingArea
@@ -101,10 +111,12 @@ import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGRectNull
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSMakePoint
+import platform.Foundation.NSMakeRect
 import platform.Foundation.NSNotification
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSThread
 import platform.Foundation.NSUUID
+import platform.darwin.NSObject
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.writeToFile
 import platform.darwin.dispatch_get_main_queue
@@ -160,60 +172,10 @@ private inline fun withInteractiveMacosHost(crossinline block: (MacosNativeFacto
 }
 private fun pumpUntil(timeoutMs: Long = 2500L, predicate: () -> Boolean): Boolean {
     val mark = TimeSource.Monotonic.markNow()
-    while (!predicate() && mark.elapsedNow().inWholeMilliseconds < timeoutMs) {
+    while (true) {
+        if (predicate()) return true
+        if (mark.elapsedNow().inWholeMilliseconds >= timeoutMs) return false
         MacosNativeWindowHost.pumpVisualWindowEvents(24L)
-    }
-    return predicate()
-}
-private fun supportsCompositedCornerCapture(hostWin: MacosHostWindow): Boolean {
-    val sel = sel_registerName("_cgImageScreenShotIncludingShadow:clipRect:visualEffectViewWithDesktopBleedOnly:spaceID:")
-        ?: return false
-    return hostWin.respondsToSelector(sel)
-}
-private fun captureWindowCompositedAlphaCorners(hostWin: MacosHostWindow): List<Int>? {
-    val sel = sel_registerName("_cgImageScreenShotIncludingShadow:clipRect:visualEffectViewWithDesktopBleedOnly:spaceID:")
-        ?: return null
-    if (!hostWin.respondsToSelector(sel)) return null
-    val cls = object_getClass(hostWin) ?: return null
-    val imp = class_getMethodImplementation(cls, sel) ?: return null
-    val fn = imp.reinterpret<
-        CFunction<(COpaquePointer?, COpaquePointer?, Boolean, kotlinx.cinterop.CValue<CGRect>, Boolean, ULong) -> CGImageRef?>
-    >()
-    val winPtr = kotlinx.cinterop.interpretCPointer<kotlinx.cinterop.CPointed>(hostWin.objcPtr()) ?: return null
-    val cgImg = fn(winPtr, sel.reinterpret(), false, CGRectNull.readValue(), false, 0uL) ?: return null
-    val iw = CGImageGetWidth(cgImg).toInt()
-    val ih = CGImageGetHeight(cgImg).toInt()
-    if (iw <= 2 || ih <= 2) return null
-    val colorSpace = CGColorSpaceCreateDeviceRGB()
-    val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value
-    val ctx = CGBitmapContextCreate(
-        data = null,
-        width = iw.toULong(),
-        height = ih.toULong(),
-        bitsPerComponent = 8uL,
-        bytesPerRow = (iw * 4).toULong(),
-        space = colorSpace,
-        bitmapInfo = bitmapInfo
-    )
-    CGColorSpaceRelease(colorSpace)
-    if (ctx == null) return null
-    return try {
-        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, iw.toDouble(), ih.toDouble()), cgImg)
-        val dataPtr = CGBitmapContextGetData(ctx)?.reinterpret<ByteVar>() ?: return null
-        val total = iw * ih * 4
-        val bytes = ByteArray(total)
-        bytes.usePinned { pinned ->
-            platform.posix.memcpy(pinned.addressOf(0), dataPtr, total.toULong())
-        }
-        fun alphaAt(x: Int, y: Int): Int = bytes[(y * iw + x) * 4 + 3].toInt() and 0xFF
-        listOf(
-            alphaAt(0, 0),
-            alphaAt(iw - 1, 0),
-            alphaAt(0, ih - 1),
-            alphaAt(iw - 1, ih - 1)
-        )
-    } finally {
-        CGContextRelease(ctx)
     }
 }
 
@@ -523,9 +485,9 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                     style.borderWidth = com.nexustools.genericui.style.css.CssEdgeLengths.all(CssLength.px(1f))
                     style.borderRadius = com.nexustools.genericui.style.css.CssCornerRadii.px(6f)
                     style.fontSize = CssLength.px(9f)
-                    backgroundColor = RgbaColor(255, 95, 87, 255)
-                    borderColor = RgbaColor(224, 68, 62, 255)
-                    textColor = RgbaColor(77, 0, 0, 230)
+                    style.backgroundColor = RgbaColor(255, 95, 87, 255)
+                    style.borderColor = RgbaColor(224, 68, 62, 255)
+                    style.color = RgbaColor(77, 0, 0, 230)
                 }
                 val window = Window(title = "Compact Button", initialSize = Size(200, 120)).apply {
                     setContent(Container().apply { addChild(closeBtn) })
@@ -1037,17 +999,14 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
     }
 
 
-    it("nativeOverlayTitleBarUsesTitledFullSizeContentViewSyncsContainerAndZoomsWithoutAspectClamp") {
+    it("undecoratedOverlayTitleBarUsesBorderlessWindowedMaskAndZoomsWithoutAspectClamp") {
         withInteractiveMacosHost { factory ->
                 val titleBar = StyledContainer().apply {
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
+                    setAttribute("data-native-titlebar-controls", "false")
+                    setAttribute("data-titlebar-enabled", "true")
                     setAttribute("data-titlebar-active", "true")
-                    setAttribute("data-titlebar-show-close", "true")
-                    setAttribute("data-titlebar-show-minimize", "true")
-                    setAttribute("data-titlebar-show-maximize", "true")
-                    setAttribute("data-titlebar-show-title", "true")
-                    setAttribute("data-titlebar-title", "Native Overlay Bar")
+                    setAttribute("data-titlebar-title", "Overlay Bar")
                     style.width = CssLength.percent(100f)
                     style.height = CssLength.px(32f)
                 }
@@ -1056,7 +1015,7 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                     style.height = CssLength.percent(100f)
                     addChild(titleBar)
                 }
-                val window = Window(title = "Native Overlay Bar", initialSize = Size(800, 450)).apply {
+                val window = Window(title = "Overlay Bar", initialSize = Size(800, 450)).apply {
                     setUndecorated(true)
                     setAspectRatio(16, 9)
                     setContent(overlayRoot)
@@ -1065,54 +1024,29 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 MacosNativeWindowHost.pumpVisualWindowEvents(48L)
 
                 val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
-                expect(winImpl.getTitleCapabilities().usesNativeClientTitleBarControls).toBe(true)
+                val caps = winImpl.getTitleCapabilities()
+                expect(caps.usesNativeClientTitleBarControls).toBe(false)
+                expect(caps.prefersTranslucentCustomTitleBarBackdrop).toBe(true)
+                expect(caps.supportsCustomTitleBar).toBe(true)
 
                 val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
                 val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
-                expect(hostWin.isNativeOverlayTitleBarHostWindow).toBe(true)
-                expect(hostWin.isUndecoratedHostWindow).toBe(false)
-                expect(rootView.isUndecoratedChrome).toBe(false)
-                expect((hostWin.styleMask and NSWindowStyleMaskTitled) != 0UL).toBe(true)
-                expect((hostWin.styleMask and NSWindowStyleMaskFullSizeContentView) != 0UL).toBe(true)
+                expect(hostWin.isUndecoratedHostWindow).toBe(true)
+                expect(rootView.isUndecoratedChrome).toBe(true)
+                expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+                expect((hostWin.styleMask and NSWindowStyleMaskTitled) == 0UL).toBe(true)
                 expect((hostWin.collectionBehavior and NSWindowCollectionBehaviorFullScreenPrimary) != 0UL).toBe(true)
+                expect(hostWin.usesSquareWindowCorners).toBe(true)
+                expect(hostWin.contentView?.layer?.cornerRadius).toBe(0.0)
 
-                val closeBtn = (hostWin.standardWindowButton(NSWindowCloseButton)).also { expect(it).toBeNotNull() }!!
-                val minBtn = (hostWin.standardWindowButton(NSWindowMiniaturizeButton)).also { expect(it).toBeNotNull() }!!
-                val zoomBtn = (hostWin.standardWindowButton(NSWindowZoomButton)).also { expect(it).toBeNotNull() }!!
-                expect(closeBtn.isHidden()).toBe(false)
-                expect(minBtn.isHidden()).toBe(false)
-                expect(zoomBtn.isHidden()).toBe(false)
+                val closeBtn = hostWin.standardWindowButton(NSWindowCloseButton)
+                val minBtn = hostWin.standardWindowButton(NSWindowMiniaturizeButton)
+                val zoomBtn = hostWin.standardWindowButton(NSWindowZoomButton)
+                closeBtn?.let { expect(it.isHidden()).toBe(true) }
+                minBtn?.let { expect(it.isHidden()).toBe(true) }
+                zoomBtn?.let { expect(it.isHidden()).toBe(true) }
 
-                val tbContainer = (hostWin.titlebarContainerView()).also { expect(it).toBeNotNull() }!!
-                expect(tbContainer.isHidden()).toBe(false)
-                expect(kotlin.math.abs((tbContainer.alphaValue) - (1.0)) <= (1e-4)).toBe(true)
-
-                // Hiding via opacity = 0f hides NSTitlebarContainerView so pointer moves hit contentView.
-                overlayRoot.opacity = 0f
-                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
-                expect(tbContainer.isHidden()).toBe(true)
-                expect(kotlin.math.abs((tbContainer.alphaValue) - (0.0)) <= (1e-4)).toBe(true)
-
-                // Restoring opacity restores NSTitlebarContainerView.
-                overlayRoot.opacity = 1f
-                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
-                expect(tbContainer.isHidden()).toBe(false)
-                expect(kotlin.math.abs((tbContainer.alphaValue) - (1.0)) <= (1e-4)).toBe(true)
-
-                // Hiding via isVisible = false also hides NSTitlebarContainerView while keeping native titlebar styleMask.
-                overlayRoot.isVisible = false
-                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
-                expect(hostWin.isNativeOverlayTitleBarHostWindow).toBe(true)
-                expect((hostWin.styleMask and NSWindowStyleMaskTitled) != 0UL).toBe(true)
-                expect(tbContainer.isHidden()).toBe(true)
-                expect(kotlin.math.abs((tbContainer.alphaValue) - (0.0)) <= (1e-4)).toBe(true)
-
-                overlayRoot.isVisible = true
-                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
-                expect(tbContainer.isHidden()).toBe(false)
-                expect(kotlin.math.abs((tbContainer.alphaValue) - (1.0)) <= (1e-4)).toBe(true)
-
-                // Native performZoom clears 16:9 aspect ratio to maximize across visibleFrame and restores on unzoom.
+                // Borderless performZoom clears 16:9 aspect ratio to maximize across visibleFrame and restores on unzoom.
                 hostWin.performZoom(null)
                 expect(pumpUntil(timeoutMs = 1500L) { hostWin.isZoomed() && window.getWindowState() == WindowState.MAXIMIZED }).toBe(true)
                 val zoomedAspect = hostWin.contentAspectRatio.useContents { width to height }
@@ -1253,6 +1187,25 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
             }
     }
 
+    it("rasterizes stroke-only svg with fill=\"none\" without filling interior") {
+        val svgMarkup = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect x="3" y="3" width="18" height="18" stroke="currentColor" stroke-width="2"/>
+            </svg>
+        """.trimIndent()
+        val buf = AppleSvgCoreGraphicsRasterizer.rasterize(
+            svgMarkup.encodeToByteArray(),
+            ImageDecodeOptions(targetWidth = 24, targetHeight = 24, antialiasing = true)
+        ).also { expect(it).toBeNotNull() }!!
+        fun alphaAt(x: Int, y: Int): Int =
+            buf.bytes[((y * buf.width + x) * 4) + 3].toInt() and 0xFF
+        expect(buf.width).toEqual(24)
+        expect(buf.height).toEqual(24)
+        expect(alphaAt(3, 3) > 0).toBe(true)
+        expect(alphaAt(3, 12) > 0).toBe(true)
+        expect(alphaAt(12, 12)).toEqual(0)
+    }
+
 
     it("unfocusedWindowTrackingUsesActiveAlwaysAcceptsFirstMouseAndRetainsLeftMouseDownForSystemMove") {
         withInteractiveMacosHost { factory ->
@@ -1353,11 +1306,10 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
     }
 
 
-    it("nativeOverlayTitleBarRendersSquareCornersWhenUndecoratedAndRoundedWhenDecorated") {
+    it("undecoratedOverlayTitleBarAndPipUseSquareBorderlessCornersWhileDecoratedStaysTitledRounded") {
         withInteractiveMacosHost { factory ->
                 val titleBar = StyledContainer().apply {
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
                     setAttribute("data-titlebar-enabled", "true")
                     setAttribute("data-titlebar-active", "true")
                     style.width = CssLength.percent(100f)
@@ -1369,7 +1321,7 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                     style.backgroundColor = RgbaColor(20, 24, 30, 255)
                     addChild(titleBar)
                 }
-                val undecoratedWin = Window(title = "Square Native Overlay", initialSize = Size(480, 300)).apply {
+                val undecoratedWin = Window(title = "Square Overlay", initialSize = Size(480, 300)).apply {
                     setUndecorated(true)
                     setContent(content)
                 }
@@ -1377,23 +1329,28 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 MacosNativeWindowHost.pumpVisualWindowEvents(60L)
 
                 val undecHost = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
-                expect(undecHost.isNativeOverlayTitleBarHostWindow).toBe(true)
+                expect(undecHost.isUndecoratedHostWindow).toBe(true)
                 expect(undecHost.usesSquareWindowCorners).toBe(true)
-                expect((undecHost.styleMask and NSWindowStyleMaskTitled) != 0UL).toBe(true)
-                expect((undecHost.styleMask and NSWindowStyleMaskFullSizeContentView) != 0UL).toBe(true)
-                expect((undecHost.standardWindowButton(NSWindowCloseButton)).also { expect(it).toBeNotNull() }!!.isHidden()).toBe(false)
-                expect((undecHost.standardWindowButton(NSWindowMiniaturizeButton)).also { expect(it).toBeNotNull() }!!.isHidden()).toBe(false)
-                expect((undecHost.standardWindowButton(NSWindowZoomButton)).also { expect(it).toBeNotNull() }!!.isHidden()).toBe(false)
+                expect(undecHost.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+                expect((undecHost.styleMask and NSWindowStyleMaskTitled) == 0UL).toBe(true)
+                expect(undecHost.contentView?.layer?.cornerRadius).toBe(0.0)
 
-                if (supportsCompositedCornerCapture(undecHost)) {
-                    var lastUndecAlphas: List<Int>? = null
-                    val undecOpaque = pumpUntil(timeoutMs = 1500L) {
-                        val alphas = captureWindowCompositedAlphaCorners(undecHost)
-                        lastUndecAlphas = alphas
-                        alphas == listOf(255, 255, 255, 255)
-                    }
-                    expect(undecOpaque).toBe(true)
+                val pipWin = Window(title = "Square PiP", initialSize = Size(320, 180)).apply {
+                    setUndecorated(true)
+                    setAlwaysOnTop(true)
+                    setContent(StyledContainer().apply {
+                        style.width = CssLength.percent(100f)
+                        style.height = CssLength.percent(100f)
+                        style.backgroundColor = RgbaColor(10, 12, 16, 255)
+                    })
                 }
+                pipWin.show(factory)
+                MacosNativeWindowHost.pumpVisualWindowEvents(60L)
+                val pipImpl = pipWin.ensureNativeImpl() as MacosWindowNativeImpl
+                val pipHost = ((pipImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+                expect(pipHost.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+                expect((pipHost.styleMask and NSWindowStyleMaskTitled) == 0UL).toBe(true)
+                expect(pipHost.usesSquareWindowCorners).toBe(true)
 
                 val decoratedWin = Window(title = "Rounded Decorated", initialSize = Size(420, 260)).apply {
                     setContent(StyledContainer().apply {
@@ -1408,38 +1365,24 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 val decImpl = decoratedWin.ensureNativeImpl() as MacosWindowNativeImpl
                 val decHost = ((decImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
                 expect(decHost.usesSquareWindowCorners).toBe(false)
-                if (supportsCompositedCornerCapture(decHost)) {
-                    var lastDecAlphas: List<Int>? = null
-                    val decRounded = pumpUntil(timeoutMs = 1500L) {
-                        val alphas = captureWindowCompositedAlphaCorners(decHost)
-                        lastDecAlphas = alphas
-                        alphas != null && alphas.firstOrNull() == 0
-                    }
-                    expect(decRounded).toBe(true)
-                }
+                expect((decHost.styleMask and NSWindowStyleMaskTitled) != 0UL).toBe(true)
 
                 decoratedWin.close()
+                pipWin.close()
                 undecoratedWin.close()
             }
     }
 
 
-    it("nativeOverlayTitleBarRetainsControlsSquareCornersAndUnpinsHoverAcrossFullscreenExitAndMouseExit") {
+    it("undecoratedOverlayTitleBarRestoresBorderlessSquareCornersAcrossFullscreenExit") {
         withInteractiveMacosHost { factory ->
-                var pointerLeaveCount = 0
                 val titleBar = StyledContainer().apply {
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
                     setAttribute("data-titlebar-enabled", "true")
                     setAttribute("data-titlebar-active", "true")
-                    setAttribute("data-titlebar-show-close", "true")
-                    setAttribute("data-titlebar-show-minimize", "true")
-                    setAttribute("data-titlebar-show-maximize", "true")
-                    setAttribute("data-titlebar-show-title", "true")
                     setAttribute("data-titlebar-title", "Receiver HUD")
                     style.width = CssLength.percent(100f)
                     style.height = CssLength.px(28f)
-                    onPointerLeave = { pointerLeaveCount++ }
                 }
                 val overlayRoot = StyledContainer().apply {
                     style.width = CssLength.percent(100f)
@@ -1458,33 +1401,6 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
                 val key = winImpl.nativeWidget.nativePointer
                 val hostWin = ((winImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
-                val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
-
-                // 1. Hovering inside top 28px bar pins hover; exiting window clears pin immediately.
-                rootView.onWindowMouseMoved?.invoke(100.0, 10.0)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(true)
-
-                val leaveCountBeforeExit = pointerLeaveCount
-                val exitEv = (NSEvent.enterExitEventWithType(
-                        type = NSEventTypeMouseExited,
-                        location = rootView.convertClientPointToWindow(100.0, -4.0),
-                        modifierFlags = 0uL,
-                        timestamp = 2.0,
-                        windowNumber = hostWin.windowNumber,
-                        context = null,
-                        eventNumber = 20L,
-                        trackingNumber = 0L,
-                        userData = null
-                    )).also { expect(it).toBeNotNull() }!!
-                rootView.mouseExited(exitEv)
-                GenericUiThreading.flushAllQueues()
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
-                expect(pointerLeaveCount > leaveCountBeforeExit).toBe(true)
-
-                // 2. Pin hover again, then enter fullscreen via requestElementFullscreen + AppKit delegate callbacks.
-                rootView.onWindowMouseMoved?.invoke(100.0, 10.0)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(true)
-                val leaveBeforeFs = pointerLeaveCount
 
                 winImpl.setFullscreenElement(overlayRoot.ensureNativeImpl(), DisplayCutoutMode.SHORT_EDGES)
                 expect(winImpl.getFullscreenElement()).toBeNotNull()
@@ -1492,38 +1408,25 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = true)
                 MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
                 GenericUiThreading.flushAllQueues()
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
-                expect(pointerLeaveCount > leaveBeforeFs).toBe(true)
+                expect(hostWin.titlebarAppearsTransparent).toBe(false)
 
-                // 3. Exit fullscreen while data-titlebar-active is still 'false' initially, then flip back to 'true'.
                 MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
                 MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
 
                 expect(winImpl.getFullscreenElement()).toBeNull()
-                expect(hostWin.isNativeOverlayTitleBarHostWindow).toBe(true)
-                expect((hostWin.styleMask and NSWindowStyleMaskTitled) != 0UL).toBe(true)
+                expect(hostWin.isUndecoratedHostWindow).toBe(true)
+                expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+                expect((hostWin.styleMask and NSWindowStyleMaskTitled) == 0UL).toBe(true)
                 expect(hostWin.usesSquareWindowCorners).toBe(true)
-
-                titleBar.setAttribute("data-titlebar-active", "true")
-                MacosNativeWindowHost.pumpVisualWindowEvents(60L)
-
-                val closeBtn = (hostWin.standardWindowButton(NSWindowCloseButton)).also { expect(it).toBeNotNull() }!!
-                val minBtn = (hostWin.standardWindowButton(NSWindowMiniaturizeButton)).also { expect(it).toBeNotNull() }!!
-                val zoomBtn = (hostWin.standardWindowButton(NSWindowZoomButton)).also { expect(it).toBeNotNull() }!!
-                val tbContainer = (hostWin.titlebarContainerView()).also { expect(it).toBeNotNull() }!!
-                expect(closeBtn.isHidden()).toBe(false)
-                expect(minBtn.isHidden()).toBe(false)
-                expect(zoomBtn.isHidden()).toBe(false)
-                expect(tbContainer.isHidden()).toBe(false)
-                expect(kotlin.math.abs((tbContainer.alphaValue) - (1.0)) <= (1e-4)).toBe(true)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
+                expect(hostWin.contentView?.layer?.cornerRadius).toBe(0.0)
+                hostWin.standardWindowButton(NSWindowCloseButton)?.let { expect(it.isHidden()).toBe(true) }
 
                 window.close()
             }
     }
 
 
-    it("hiddenFadedOverlayChildrenDoNotInstallCursorRectsAndChromeSyncDetectsHideTransition") {
+    it("hiddenFadedOverlayChildrenDoNotInstallCursorRects") {
         withInteractiveMacosHost { factory ->
                 val actionBtn = StyledButton("Play").apply {
                     id = "play-btn"
@@ -1548,13 +1451,8 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 }
                 val titleBar = StyledContainer().apply {
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
                     setAttribute("data-titlebar-enabled", "true")
                     setAttribute("data-titlebar-active", "true")
-                    setAttribute("data-titlebar-show-close", "true")
-                    setAttribute("data-titlebar-show-minimize", "true")
-                    setAttribute("data-titlebar-show-maximize", "true")
-                    setAttribute("data-titlebar-show-title", "true")
                     setAttribute("data-titlebar-title", "Cursor Hide Test")
                     style.width = CssLength.percent(100f)
                     style.height = CssLength.px(28f)
@@ -1570,16 +1468,15 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
 
                 val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
                 val hostWin = ((winImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+                hostWin.forceActiveKeyAppearanceForCapture = true
                 val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
 
-                // While overlay HUD is visible, moving over button resolves pointing hand cursor.
                 val btnBounds = actionBtn.getBounds()
                 val bx = btnBounds.x + btnBounds.width * 0.5f
                 val by = btnBounds.y + btnBounds.height * 0.5f
                 MacosNativeWindowHost.simulateMouseMove(bx, by)
                 expect(MacosCursorTranslator.isSameCursor(NSCursor.pointingHandCursor, NSCursor.currentCursor)).toBe(true)
 
-                // Fade overlay HUD out via opacity = 0f (without setHidden(true)) and hide titlebar.
                 overlayHud.style.opacity = 0f
                 (overlayHud.ensureNativeImpl() as MacosStyledContainerNativeImpl).setOpacityInternal(0f)
                 titleBar.style.opacity = 0f
@@ -1590,92 +1487,14 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 MacosNativeWindowHost.simulateMouseMove(bx, by)
                 expect(MacosCursorTranslator.isHiddenCursor(NSCursor.currentCursor)).toBe(true)
 
-                // Verify syncNativeOverlayTitleBarChrome detects visible->hidden transition and no-ops when unchanged.
-                expect(hostWin.syncNativeOverlayTitleBarChrome(
-                        visible = true,
-                        alpha = 1.0,
-                        showClose = true,
-                        showMinimize = true,
-                        showMaximize = true,
-                        showTitle = true,
-                        titleText = "Cursor Hide Test"
-                    )).toBe(false)
-                expect(hostWin.syncNativeOverlayTitleBarChrome(
-                        visible = false,
-                        alpha = 0.0,
-                        showClose = true,
-                        showMinimize = true,
-                        showMaximize = true,
-                        showTitle = true,
-                        titleText = "Cursor Hide Test"
-                    )).toBe(true)
-                expect(hostWin.syncNativeOverlayTitleBarChrome(
-                        visible = false,
-                        alpha = 0.0,
-                        showClose = true,
-                        showMinimize = true,
-                        showMaximize = true,
-                        showTitle = true,
-                        titleText = "Cursor Hide Test"
-                    )).toBe(false)
-
+                hostWin.forceActiveKeyAppearanceForCapture = false
                 window.close()
             }
     }
 
 
-    it("outOfBandTitleBarHoverPinReconcilesOnMouseExitAndNormalChildWindowDoesNotPin") {
+    it("normalChildWindowBlockingCheckUsesPointBoundsAndPopupLevel") {
         withInteractiveMacosHost { factory ->
-                var pointerLeaveCount = 0
-                val titleBar = StyledContainer().apply {
-                    setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
-                    setAttribute("data-titlebar-enabled", "true")
-                    setAttribute("data-titlebar-active", "true")
-                    style.width = CssLength.percent(100f)
-                    style.height = CssLength.px(28f)
-                    onPointerLeave = {
-                        setAttribute("data-native-titlebar-hover-pinned", "false")
-                        pointerLeaveCount++
-                    }
-                }
-                val root = StyledContainer().apply {
-                    style.width = CssLength.percent(100f)
-                    style.height = CssLength.percent(100f)
-                    addChild(titleBar)
-                }
-                val window = Window(title = "Reconcile Hover Pin", initialSize = Size(640, 360)).apply {
-                    setUndecorated(true)
-                    setContent(root)
-                }
-                window.show(factory)
-                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
-
-                val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
-                val hostWin = ((winImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
-                val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
-
-                // Simulate out-of-band tracking-area hover pin on titleBar while session.nativeTitleBarHoverPinned is false.
-                titleBar.setAttribute("data-native-titlebar-hover-pinned", "true")
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
-
-                val exitEv = (NSEvent.enterExitEventWithType(
-                        type = NSEventTypeMouseExited,
-                        location = rootView.convertClientPointToWindow(100.0, -4.0),
-                        modifierFlags = 0uL,
-                        timestamp = 2.0,
-                        windowNumber = hostWin.windowNumber,
-                        context = null,
-                        eventNumber = 21L,
-                        trackingNumber = 0L,
-                        userData = null
-                    )).also { expect(it).toBeNotNull() }!!
-                rootView.mouseExited(exitEv)
-                GenericUiThreading.flushAllQueues()
-                expect(pointerLeaveCount >= 1).toBe(true)
-                expect(titleBar.getAttribute("data-native-titlebar-hover-pinned")).toEqual("false")
-
-                // Verify non-popup child window only blocks when pointer is inside its frame (or level >= NSPopUpMenuWindowLevel).
                 val normalChild = NSWindow(
                     contentRect = CGRectMake(1000.0, 1000.0, 120.0, 80.0),
                     styleMask = 0uL,
@@ -1689,8 +1508,6 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 normalChild.level = NSPopUpMenuWindowLevel
                 expect(MacosNativeWindowHost.isBlockingPopupChildWindow(normalChild, NSMakePoint(10.0, 10.0))).toBe(true)
                 normalChild.orderOut(null)
-
-                window.close()
             }
     }
 
@@ -1748,11 +1565,10 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
     }
 
 
-    it("nativeOverlayTitleBarHoverPinIsNotRepinnedDuringFullscreenTransition") {
+    it("fullscreenTransitionDoesNotBreakFullscreenFlagOrRestore") {
         withInteractiveMacosHost { factory ->
                 val titleBar = StyledContainer().apply {
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
                     setAttribute("data-titlebar-enabled", "true")
                     setAttribute("data-titlebar-active", "true")
                     style.width = CssLength.percent(100f)
@@ -1764,7 +1580,7 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                     style.backgroundColor = RgbaColor(18, 20, 24, 255)
                     addChild(titleBar)
                 }
-                val window = Window(title = "Fullscreen Transition Hover Guard", initialSize = Size(800, 450)).apply {
+                val window = Window(title = "Fullscreen Transition Guard", initialSize = Size(800, 450)).apply {
                     setUndecorated(true)
                     setAspectRatio(16, 9)
                     setContent(overlayRoot)
@@ -1775,28 +1591,1229 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
                 val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
                 val key = winImpl.nativeWidget.nativePointer
                 val hostWin = ((winImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
-                val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
-
-                rootView.onWindowMouseMoved?.invoke(100.0, 10.0)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(true)
 
                 MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = true)
                 expect(hostWin.isTransitioningFullscreen).toBe(true)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
-
-                rootView.onWindowMouseMoved?.invoke(100.0, 10.0)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
-
-                MacosNativeWindowHost.syncAllNativeOverlayTitleBars()
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
 
                 MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
                 expect(hostWin.isTransitioningFullscreen).toBe(false)
-                expect(MacosNativeWindowHost.isNativeTitleBarHoverPinned(hostWin)).toBe(false)
+                expect(winImpl.isFullscreen()).toBe(true)
 
                 MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
                 MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+                expect(winImpl.isFullscreen()).toBe(false)
+                expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
                 window.close()
             }
+    }
+
+    it("fullscreenAlwaysOnTopDropsToNormalLevelAndCursorLockNeverCapturesHiddenCursor") {
+        withInteractiveMacosHost { factory ->
+                val stage = StyledContainer("stage").apply {
+                    id = "stage"
+                    style.width = CssLength.percent(100f)
+                    style.height = CssLength.percent(100f)
+                    style.backgroundColor = RgbaColor(0, 0, 0, 255)
+                }
+                val overlayLayer = StyledContainer("overlay-layer").apply {
+                    id = "overlay-layer"
+                    addClass("overlay-layer")
+                    style.width = CssLength.percent(100f)
+                    style.height = CssLength.percent(100f)
+                }
+                val overlayRoot = LayeredContainer().apply {
+                    id = "overlay-root"
+                    addClass("overlay-root")
+                    style.width = CssLength.percent(100f)
+                    style.height = CssLength.percent(100f)
+                    addLayer(overlayLayer, LayerConstraint.fill(zIndex = 10))
+                }
+                val rootHost = LayeredContainer().apply {
+                    id = "root-host"
+                    style.width = CssLength.percent(100f)
+                    style.height = CssLength.percent(100f)
+                    addLayer(stage, LayerConstraint.fill(zIndex = 0))
+                    addLayer(overlayRoot, LayerConstraint.fill(zIndex = 10, passThroughPointerEvents = false))
+                }
+                val sheet = CssStyleSheet.parse(
+                    """
+                    .overlay-root.gui-overlay-cursor-hidden {
+                        cursor: none;
+                    }
+                    .overlay-layer.hidden {
+                        opacity: 0;
+                        pointer-events: none;
+                        cursor: none;
+                    }
+                    """.trimIndent()
+                )
+                val window = Window(title = "Fullscreen AlwaysOnTop & Cursor", initialSize = Size(640, 360)).apply {
+                    setUndecorated(true)
+                    setAlwaysOnTop(true)
+                    setContent(rootHost)
+                }
+                window.show(factory)
+                sheet.applyToTree(rootHost)
+                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+                val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+                val key = winImpl.nativeWidget.nativePointer
+                val hostWin = ((winImpl.nativeWidget as MacosViewHandle).nsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+                val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
+                hostWin.forceActiveKeyAppearanceForCapture = true
+
+                // 1. Windowed alwaysOnTop uses NSFloatingWindowLevel; entering fullscreen drops to NSNormalWindowLevel
+                //    even when setAlwaysOnTop(true) is re-applied while fullscreen.
+                expect(hostWin.level).toEqual(NSFloatingWindowLevel)
+                MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = true)
+                expect(hostWin.level).toEqual(NSNormalWindowLevel)
+                MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+                expect(hostWin.level).toEqual(NSNormalWindowLevel)
+                window.setAlwaysOnTop(true)
+                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+                expect(hostWin.level).toEqual(NSNormalWindowLevel)
+
+                // 2. While hidden overlay has pointer-events: none + gui-overlay-cursor-hidden, cursor is hidden,
+                //    and applyDragCursorLock(true, null) must NEVER capture hiddenBlankCursor.
+                overlayLayer.addClass("hidden")
+                overlayRoot.addClass("gui-overlay-cursor-hidden")
+                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+                MacosNativeWindowHost.simulateMouseMove(320f, 180f)
+                expect(if (MacosCursorTranslator.isHiddenCursor(NSCursor.currentCursor)) "hidden-before-lock" else "visible-before-lock")
+                    .toEqual("hidden-before-lock")
+
+                rootView.applyDragCursorLock(true, null)
+                expect(if (!MacosCursorTranslator.isHiddenCursor(rootView.lockedDragCursor)) "locked-visible" else "locked-hidden")
+                    .toEqual("locked-visible")
+                expect(if (!MacosCursorTranslator.isHiddenCursor(NSCursor.currentCursor)) "current-visible-after-lock" else "current-hidden-after-lock")
+                    .toEqual("current-visible-after-lock")
+                rootView.applyDragCursorLock(false, null)
+
+                // 3. Re-hide cursor first, confirm hidden cursor, THEN wire overlayRoot wake listener
+                //    and verify moving over overlayRoot in fullscreen wakes overlay and restores visible cursor.
+                overlayRoot.addClass("gui-overlay-cursor-hidden")
+                overlayLayer.addClass("hidden")
+                MacosNativeWindowHost.pumpVisualWindowEvents(24L)
+                MacosNativeWindowHost.simulateMouseMove(280f, 160f)
+                expect(if (MacosCursorTranslator.isHiddenCursor(NSCursor.currentCursor)) "hidden-before-wake" else "visible-before-wake")
+                    .toEqual("hidden-before-wake")
+
+                overlayRoot.onPointerMove = {
+                    overlayLayer.removeClass("hidden")
+                    overlayRoot.removeClass("gui-overlay-cursor-hidden")
+                }
+                MacosNativeWindowHost.simulateMouseMove(300f, 160f)
+                GenericUiThreading.flushAllQueues()
+                MacosNativeWindowHost.pumpVisualWindowEvents(24L)
+                expect(overlayLayer.hasClass("hidden")).toBe(false)
+                expect(if (!MacosCursorTranslator.isHiddenCursor(NSCursor.currentCursor)) "visible-after-wake" else "hidden-after-wake")
+                    .toEqual("visible-after-wake")
+
+                // 4. Key fullscreen window is NOT occluded by a non-managed system window number,
+                //    but IS occluded when another visible managed window is on top.
+                val foreignWindowNumber = hostWin.windowNumber + 999999L
+                expect(
+                    MacosNativeWindowHost.isWindowOccludedAtScreenPoint(
+                        hostWin,
+                        foreignWindowNumber,
+                        platform.Foundation.NSMakePoint(300.0, 160.0)
+                    )
+                ).toBe(false)
+
+                val secondWindow = Window(title = "Top Managed Window", initialSize = Size(300, 200)).apply {
+                    setContent(Container())
+                }
+                secondWindow.show(factory)
+                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+                val secondWin = ((secondWindow.ensureNativeImpl() as MacosWindowNativeImpl).nativeWidget as MacosViewHandle).nsWindow!!
+                expect(
+                    MacosNativeWindowHost.isWindowOccludedAtScreenPoint(
+                        hostWin,
+                        secondWin.windowNumber,
+                        platform.Foundation.NSMakePoint(300.0, 160.0)
+                    )
+                ).toBe(true)
+                secondWindow.close()
+
+                // 5. Exiting fullscreen restores NSFloatingWindowLevel for alwaysOnTop = true.
+                MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
+                MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+                MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+                expect(hostWin.level).toEqual(NSFloatingWindowLevel)
+
+                hostWin.forceActiveKeyAppearanceForCapture = false
+                window.close()
+            }
+    }
+
+    it("trackingAreaIdentityPreservedAcrossBoundsChangesAndHoverSurvivesLifecycleTransitions") {
+        withInteractiveMacosHost { factory ->
+            val hoverBox = StyledContainer().apply {
+                style.width = CssLength.px(200f)
+                style.height = CssLength.px(80f)
+                style.backgroundColor = RgbaColor(40, 80, 140, 255)
+            }
+            val root = Container().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(hoverBox)
+            }
+            val window = Window(title = "Tracking Area Stability", initialSize = Size(640, 360)).apply {
+                setContent(root)
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val key = winImpl.nativeWidget.nativePointer
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            val rootView = (hostWin.contentView as? MacosWindowRootView).also { expect(it).toBeNotNull() }!!
+            val boxView = ((hoverBox.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+
+            expect(hostWin.acceptsMouseMovedEvents).toBe(true)
+            val initialRootArea = rootView.trackingAreas.firstOrNull().also { expect(it).toBeNotNull() }!!
+            val initialBoxArea = boxView.trackingAreas.firstOrNull().also { expect(it).toBeNotNull() }!!
+
+            // Changing view bounds must NOT churn NSTrackingArea instances because NSTrackingInVisibleRect tracks bounds dynamically.
+            hoverBox.style.width = CssLength.px(320f)
+            hoverBox.style.height = CssLength.px(120f)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+            rootView.refreshSubtreeTrackingAreas()
+            expect(rootView.trackingAreas.size).toEqual(1)
+            expect(rootView.trackingAreas.firstOrNull().let { it === initialRootArea || it == initialRootArea }).toBe(true)
+            expect(boxView.trackingAreas.size).toEqual(1)
+            expect(boxView.trackingAreas.firstOrNull().let { it === initialBoxArea || it == initialBoxArea }).toBe(true)
+
+            // Live resize end keeps acceptsMouseMovedEvents active without churning tracking areas.
+            MacosNativeWindowHost.onNativeWindowLiveResizeChanged(key, active = true)
+            hostWin.setFrame(CGRectMake(0.0, 0.0, 720.0, 405.0), display = false)
+            MacosNativeWindowHost.onNativeWindowLiveResizeChanged(key, active = false)
+            expect(hostWin.acceptsMouseMovedEvents).toBe(true)
+            expect(rootView.trackingAreas.firstOrNull().let { it === initialRootArea || it == initialRootArea }).toBe(true)
+            expect(boxView.trackingAreas.firstOrNull().let { it === initialBoxArea || it == initialBoxArea }).toBe(true)
+
+            // Windowed hide -> show and deminiaturize keep acceptsMouseMovedEvents active.
+            hostWin.setAcceptsMouseMovedEvents(false)
+            MacosNativeWindowHost.syncWindowVisibility(winImpl, false)
+            MacosNativeWindowHost.syncWindowVisibility(winImpl, true)
+            expect(hostWin.acceptsMouseMovedEvents).toBe(true)
+
+            hostWin.setAcceptsMouseMovedEvents(false)
+            MacosNativeWindowHost.onNativeWindowMiniaturized(key, isDialog = false, miniaturized = true)
+            MacosNativeWindowHost.onNativeWindowMiniaturized(key, isDialog = false, miniaturized = false)
+            expect(hostWin.acceptsMouseMovedEvents).toBe(true)
+
+            // Child window with ignoresMouseEvents = true must never block hover.
+            val childFrame = hostWin.frame.useContents {
+                NSMakeRect(origin.x + 20.0, origin.y + 20.0, 180.0, 120.0)
+            }
+            val childWin = NSWindow(
+                contentRect = childFrame,
+                styleMask = NSWindowStyleMaskBorderless,
+                backing = NSBackingStoreBuffered,
+                defer = false
+            )
+            childWin.setReleasedWhenClosed(false)
+            childWin.setAlphaValue(1.0)
+            childWin.setIgnoresMouseEvents(true)
+            hostWin.addChildWindow(childWin, ordered = NSWindowAbove)
+            childWin.orderFront(null)
+            val testScreenPt = childFrame.useContents { NSMakePoint(origin.x + 40.0, origin.y + 40.0) }
+            expect(MacosNativeWindowHost.isBlockingPopupChildWindow(childWin, testScreenPt)).toBe(false)
+            childWin.setIgnoresMouseEvents(false)
+            expect(MacosNativeWindowHost.isBlockingPopupChildWindow(childWin, testScreenPt)).toBe(true)
+
+            hostWin.removeChildWindow(childWin)
+            childWin.orderOut(null)
+            window.close()
+        }
+    }
+
+    it("handlesDurationalOpacityTransitionsAndImmediateExitFullscreenSync") {
+        withInteractiveMacosHost { factory ->
+            val titleBar = StyledContainer().apply {
+                setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
+                setAttribute("data-titlebar-enabled", "true")
+                setAttribute("data-titlebar-active", "true")
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.px(32f)
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(titleBar)
+            }
+            val window = Window().apply {
+                setTitle("W17 W18 Test")
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val barImpl = titleBar.ensureNativeImpl() as MacosStyledContainerNativeImpl
+            val key = winImpl.nativeWidget.nativePointer
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+
+            // runNativeTransition returns false for durational opacity so CssTransitionController drives onComplete.
+            val spec = com.nexustools.genericui.style.transition.CssTransitionSpec(
+                property = com.nexustools.genericui.style.css.CssTransitionProperty.Property(
+                    com.nexustools.genericui.style.css.CssProperty.OPACITY
+                ),
+                duration = CssLength.ms(180f)
+            )
+            expect(barImpl.runNativeTransition("opacity", "1", "0", spec) {}).toBe(false)
+
+            // Exit-fullscreen willChange clears fullscreen early and restores borderless attributes immediately.
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            expect(winImpl.isFullscreen()).toBe(true)
+            MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
+            expect(hostWin.isExitingFullscreen).toBe(true)
+            expect(winImpl.isFullscreen()).toBe(false)
+            expect(hostWin.titlebarAppearsTransparent).toBe(true)
+            hostWin.standardWindowButton(NSWindowCloseButton)?.let { expect(it.isHidden()).toBe(true) }
+
+            // Failed exit rolls back isExitingFullscreen flag cleanly.
+            MacosNativeWindowHost.onNativeWindowFullscreenFailed(key, isDialog = false)
+            expect(hostWin.isExitingFullscreen).toBe(false)
+
+            window.close()
+        }
+    }
+
+    it("programmaticFullscreenPreToggleLayoutPreservesBorderlessStyleMask", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val titleBar = StyledContainer().apply {
+                setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
+                setAttribute("data-titlebar-enabled", "true")
+                setAttribute("data-titlebar-active", "true")
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.px(32f)
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(titleBar)
+            }
+            val window = Window(title = "W24 Pre-Toggle Chrome").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            expect(hostWin.isUndecoratedHostWindow).toBe(true)
+            expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+
+            // Simulate Logic-thread programmatic fullscreen state set BEFORE Main-thread toggleFullScreen runs.
+            winImpl.notifyHostResizedFromOs(640, 360, fullscreenNow = true)
+            winImpl.nativeWidget.hostRelayoutHook?.invoke()
+            MacosNativeWindowHost.syncWindowProperties(winImpl)
+            MacosNativeWindowHost.forceSynchronousPaint()
+
+            expect(hostWin.isUndecoratedHostWindow).toBe(true)
+
+            winImpl.notifyHostResizedFromOs(640, 360, fullscreenNow = false)
+            window.close()
+        }
+    }
+
+    it("exitFullscreenWillChangeAndDidExitRestoreUndecoratedBorderlessTitleBar", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val titleBar = StyledContainer().apply {
+                setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
+                setAttribute("data-titlebar-enabled", "true")
+                setAttribute("data-titlebar-active", "true")
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.px(32f)
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(titleBar)
+            }
+            val window = Window(title = "W24 Fullscreen Exit TitleBar").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.onFullscreenChanged = { isFs ->
+                GenericUiThreading.runOnUi {
+                    titleBar.setAttribute("data-titlebar-active", (!isFs).toString())
+                    titleBar.isVisible = !isFs
+                }
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val barImpl = titleBar.ensureNativeImpl() as MacosStyledContainerNativeImpl
+            val barView = (barImpl.nativeWidget.nsView).also { expect(it).toBeNotNull() }!!
+            val key = winImpl.nativeWidget.nativePointer
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+
+            // Cycle #1: enter fullscreen, then exit #1 cleanly.
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            GenericUiThreading.flushAllQueues()
+
+            MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
+            expect(titleBar.isVisible).toBe(true)
+            expect(barView.isHidden()).toBe(false)
+            expect(barImpl.nativeWidget.bounds.height).toEqual(32)
+
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+
+            expect(hostWin.isUndecoratedHostWindow).toBe(true)
+            expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+            expect(titleBar.isVisible).toBe(true)
+            expect(barView.isHidden()).toBe(false)
+            expect(barView.alphaValue >= 0.99).toBe(true)
+            expect(barImpl.nativeWidget.bounds.height).toEqual(32)
+
+            // Cycle #2: enter and exit again and confirm borderless overlay titlebar remains healthy.
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+            expect(titleBar.isVisible).toBe(true)
+            expect(barView.isHidden()).toBe(false)
+            expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+
+            window.close()
+        }
+    }
+
+    it("splitThreadingExitFullscreenDrainsUiQueueSynchronouslyForImmediateTitleBarActivation", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val titleBar = StyledContainer().apply {
+                setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
+                setAttribute("data-titlebar-enabled", "true")
+                setAttribute("data-titlebar-active", "true")
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.px(32f)
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(titleBar)
+            }
+            val window = Window(title = "W24 UI Queue Drain").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.onFullscreenChanged = { isFs ->
+                GenericUiThreading.runOnUi {
+                    titleBar.setAttribute("data-titlebar-active", (!isFs).toString())
+                    titleBar.isVisible = !isFs
+                }
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val barImpl = titleBar.ensureNativeImpl() as MacosStyledContainerNativeImpl
+            val barView = (barImpl.nativeWidget.nsView).also { expect(it).toBeNotNull() }!!
+            val key = winImpl.nativeWidget.nativePointer
+
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            GenericUiThreading.flushAllQueues()
+            expect(titleBar.isVisible).toBe(false)
+
+            // Calling willChange must synchronously drain uiPendingTasks so the titlebar is visible & laid out immediately.
+            MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
+            expect(titleBar.isVisible).toBe(true)
+            expect(titleBar.getAttribute("data-titlebar-active")).toBe("true")
+            expect(barView.isHidden()).toBe(false)
+            expect(barImpl.nativeWidget.bounds.height).toEqual(32)
+
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+            window.close()
+        }
+    }
+
+    it("wakeAndFocusRecoverySkipsMidFullscreenTransitionAndReplaysAfterCompletion", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val titleBar = StyledContainer().apply {
+                setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
+                setAttribute("data-titlebar-enabled", "true")
+                setAttribute("data-titlebar-active", "true")
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.px(32f)
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(titleBar)
+            }
+            val window = Window(title = "W24 Recovery Guard").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val key = winImpl.nativeWidget.nativePointer
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+
+            hostWin.markFullscreenTransitionWillChange(enteringFullscreen = true)
+            expect(hostWin.isTransitioningFullscreen).toBe(true)
+
+            MacosNativeWindowHost.onNativeWindowDisplayOrOcclusionChanged(key, isDialog = false)
+            MacosNativeWindowHost.onNativeWindowFocusChanged(key, isDialog = false, focused = true)
+            expect(hostWin.isTransitioningFullscreen).toBe(true)
+
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+            expect(hostWin.isTransitioningFullscreen).toBe(false)
+            expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
+            expect(MacosSurfaceLayerSupport.areWindowBackdropsHealthy(hostWin)).toBe(true)
+
+            window.close()
+        }
+    }
+
+    it("silentToggleFullScreenRejectionReconcilesFullscreenStateSoNextClickWorks", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val window = Window(title = "W24 Rejection Reconciliation").apply {
+                setUndecorated(true)
+                setAlwaysOnTop(true)
+                setAspectRatio(16, 9)
+                setWindowSize(Size(640, 360))
+                setContent(Container())
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            expect(hostWin.onFullscreenTransitionFailed).toBeNotNull()
+
+            // Hide window so toggleFullScreen rejects safely and reconciles winImpl back to windowed state.
+            hostWin.orderOut(null)
+            winImpl.setFullscreen(true)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+            expect(hostWin.isTransitioningFullscreen).toBe(false)
+            expect(winImpl.isFullscreen()).toBe(false)
+
+            // Verify failure hook reconciles even if fullscreenFlag was eagerly latched before toggleFullScreen failed.
+            winImpl.notifyHostResizedFromOs(640, 360, fullscreenNow = true)
+            expect(winImpl.isFullscreen()).toBe(true)
+            hostWin.onFullscreenTransitionFailed?.invoke()
+            expect(winImpl.isFullscreen()).toBe(false)
+
+            window.close()
+        }
+    }
+
+    it("zeroHeightFullscreenTransitionDoesNotChurnGpuBackdropUnderlayToCpu", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val stageContainer = StyledContainer("div").apply {
+                style.width = CssLength.px(640f)
+                style.height = CssLength.px(360f)
+            }
+            val barFilter = CssFilter(blur = CssLength.px(22f), saturate = 1.4f)
+            val titleBar = StyledContainer().apply {
+                setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
+                setAttribute("data-native-titlebar-controls", "true")
+                setAttribute("data-titlebar-enabled", "true")
+                setAttribute("data-titlebar-active", "true")
+                style.width = CssLength.px(640f)
+                style.height = CssLength.px(32f)
+                style.backgroundColor = RgbaColor(16, 18, 24, 173)
+                style.backdropFilter = barFilter
+            }
+
+            val root = LayeredContainer().apply {
+                style.width = CssLength.px(640f)
+                style.height = CssLength.px(360f)
+                addFillLayer(stageContainer, zIndex = 0)
+                addLayer(titleBar, LayerConstraint.float(offsetXPx = 0, offsetYPx = 0, zIndex = 10))
+            }
+            val window = Window(title = "W24 GPU Backdrop Stability").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            val stageHandle = stageContainer.ensureNativeImpl()!!.nativeWidget as MacosViewHandle
+            val containerView = stageHandle.nsView
+            expect(containerView).toBeNotNull()
+            val stageNsView = MacosInteractiveSurfaceView(surfaceWidget = stageHandle)
+            stageNsView.setFrame(NSMakeRect(0.0, 0.0, 640.0, 360.0))
+            containerView!!.addSubview(stageNsView)
+            MacosNativeWindowHost.stageTopologyVersion++
+            stageNsView.setNativeVideoActive(true)
+            MacosNativeWindowHost.pumpVisualWindowEvents(40L)
+            MacosNativeWindowHost.forceSynchronousPaint()
+
+            val barImpl = titleBar.ensureNativeImpl() as MacosStyledContainerNativeImpl
+            val barView = (barImpl.nativeWidget.nsView as? MacosStyledContainerView).also { expect(it).toBeNotNull() }!!
+            MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(hostWin, force = true)
+            expect(barView.surfaceSupport.backdropUnderlayView is MacosGpuBackdropView).toBe(true)
+
+            // Collapse titlebar to zero height (simulating fullscreen) — must keep MacosGpuBackdropView without CPU churn.
+            titleBar.style.height = CssLength.px(0f)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.forceSynchronousPaint()
+            barView.surfaceSupport.applyStyledVisuals(
+                spec = barView.surfaceSupport.activeSurfaceSpec,
+                cornerRadii = barView.surfaceSupport.activeCornerRadii,
+                boxShadow = null,
+                isFocused = false,
+                clipOverflow = true,
+                darkTheme = true,
+                effectiveBackdropFilter = barFilter,
+                effectiveForegroundFilter = null
+            )
+            expect(barView.surfaceSupport.backdropUnderlayView is MacosGpuBackdropView).toBe(true)
+
+            // Restore windowed 640x32 geometry — GPU backdrop and health check must hold immediately.
+            titleBar.style.height = CssLength.px(32f)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.forceSynchronousPaint()
+            MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(hostWin, force = true)
+            val ul = barView.surfaceSupport.backdropUnderlayView
+            expect(ul is MacosGpuBackdropView).toBe(true)
+            ul?.frame?.useContents {
+                expect(kotlin.math.abs(size.width - 640.0) < 0.5).toBe(true)
+                expect(kotlin.math.abs(size.height - 32.0) < 0.5).toBe(true)
+            }
+            expect(MacosSurfaceLayerSupport.areWindowBackdropsHealthy(hostWin)).toBe(true)
+
+            stageNsView.setNativeVideoActive(false)
+            window.close()
+        }
+    }
+
+    it("interactiveLabelFieldDrawsDeterministicallyAcrossFullscreenDisplayRecoveryAndLayerCompositor", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val staticLabel = Label("37:16 / 46:20").apply {
+                style.fontSize = CssLength.px(13f)
+                style.whiteSpace = CssWhiteSpace.NOWRAP
+                style.color = RgbaColor.WHITE
+                style.margin = CssEdgeLengths.ZERO
+            }
+            val pill = StyledContainer("div").apply {
+                style.width = CssLength.px(160f)
+                style.height = CssLength.px(40f)
+                style.backgroundColor = RgbaColor(16, 18, 24, 240)
+                style.alignItems = AlignItems.CENTER
+                style.padding = CssEdgeLengths.symmetric(vertical = CssLength.px(0f), horizontal = CssLength.px(14f))
+                addChild(staticLabel)
+            }
+            val multiLineLabel = Label("Line one caption\nLine two caption").apply {
+                style.width = CssLength.px(240f)
+                style.fontSize = CssLength.px(15f)
+                style.lineHeight = CssLength.px(20f)
+                style.color = RgbaColor.WHITE
+                style.margin = CssEdgeLengths.ZERO
+            }
+            val truncateLabel = Label("00:00:00 / 99:59:59 Long Timestamp").apply {
+                style.width = CssLength.px(88f)
+                style.whiteSpace = CssWhiteSpace.NOWRAP
+                style.fontSize = CssLength.px(13f)
+                style.color = RgbaColor.WHITE
+                style.margin = CssEdgeLengths.ZERO
+            }
+            val root = VStack().apply {
+                style.gap = CssLength.px(8f)
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                style.backgroundColor = RgbaColor(12, 14, 18, 255)
+                style.padding = CssEdgeLengths.all(CssLength.px(16f))
+                addChild(pill)
+                addChild(multiLineLabel)
+                addChild(truncateLabel)
+            }
+            val window = Window(title = "W25 Deterministic Label").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(60L)
+            MacosNativeWindowHost.forceSynchronousPaint()
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            val key = winImpl.nativeWidget.nativePointer
+
+            val staticImpl = staticLabel.ensureNativeImpl() as MacosTextNativeImpl
+            val staticNsView = staticImpl.nativeWidget.nsView
+            expect(staticNsView is NSTextField).toBe(true)
+            expect(staticNsView is MacosInteractiveLabelField).toBe(true)
+            expect(staticNsView?.subviews.orEmpty().isEmpty()).toBe(true)
+            expect(staticNsView?.wantsUpdateLayer()).toBe(false)
+            expect((staticNsView as NSTextField).attributedStringValue().string).toBe("37:16 / 46:20")
+            expect(staticNsView.accessibilityValue()).toBe("37:16 / 46:20")
+
+            val truncImpl = truncateLabel.ensureNativeImpl() as MacosTextNativeImpl
+            val truncField = truncImpl.nativeWidget.nsView as MacosInteractiveLabelField
+            expect(truncField.singleLineDraw).toBe(true)
+            expect(truncField.subviews.isEmpty()).toBe(true)
+            expect(truncateLabel.getBounds().height <= 28).toBe(true)
+
+            fun assertLabelBrightPixels(phase: String, target: Label, minBright: Int = 12) {
+                GenericUiThreading.flushAllQueues()
+                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                val winSize = window.getWindowSize()
+                val shotW = winSize.width.takeIf { it > 0 } ?: 640
+                val shotH = winSize.height.takeIf { it > 0 } ?: 360
+                val wsShot = MacosNativeWindowHost.captureWindowScreenshot(winImpl, shotW, shotH).also { expect(it).toBeNotNull() }!!
+                val caShot = MacosNativeWindowHost.captureWindowLayerCompositorScreenshot(winImpl, shotW, shotH).also { expect(it).toBeNotNull() }!!
+                val lb = target.getBounds()
+                expect(lb.width > 8 && lb.height > 8).toBe(true)
+
+                for ((capName, shot) in listOf("WindowServer" to wsShot, "CALayerCompositor" to caShot)) {
+                    var bright = 0
+                    val x0 = lb.x.coerceIn(0, shot.width - 1)
+                    val x1 = (lb.right - 1).coerceIn(x0, shot.width - 1)
+                    val y0 = lb.y.coerceIn(0, shot.height - 1)
+                    val y1 = (lb.bottom - 1).coerceIn(y0, shot.height - 1)
+                    for (py in y0..y1) {
+                        for (px in x0..x1) {
+                            val o = (py * shot.width + px) * 4
+                            val r = shot.bytes[o].toInt() and 0xFF
+                            val g = shot.bytes[o + 1].toInt() and 0xFF
+                            val b = shot.bytes[o + 2].toInt() and 0xFF
+                            if (r > 180 && g > 180 && b > 180) {
+                                bright++
+                            }
+                        }
+                    }
+                    if (bright < minBright) {
+                        throw AssertionError("$phase ($capName): expected >=$minBright bright glyph px inside $lb, found $bright")
+                    }
+                }
+            }
+
+            assertLabelBrightPixels("Initial static label", staticLabel)
+            assertLabelBrightPixels("Initial multi-line label", multiLineLabel)
+            assertLabelBrightPixels("Initial truncated single-line label", truncateLabel)
+
+            // Simulate fullscreen enter & recovery
+            MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = true)
+            window.setWindowSize(Size(900, 540))
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            MacosSurfaceLayerSupport.recoverSurfaceAndBackdropAfterDisplayChange(hostWin)
+            assertLabelBrightPixels("Fullscreen + display recovery", staticLabel)
+            assertLabelBrightPixels("Fullscreen multi-line", multiLineLabel)
+
+            // Update text while hidden/transparent, then fade back in (HUD fade cycle)
+            staticLabel.style.opacity = 0f
+            GenericUiThreading.flushAllQueues()
+            staticLabel.text = "1:05:30 / 1:42:20"
+            GenericUiThreading.flushAllQueues()
+            staticLabel.style.opacity = 1f
+            expect((staticNsView as NSTextField).attributedStringValue().string).toBe("1:05:30 / 1:42:20")
+            expect(staticNsView.accessibilityValue()).toBe("1:05:30 / 1:42:20")
+            assertLabelBrightPixels("After opacity=0 text update + fade in", staticLabel)
+
+            // Simulate fullscreen exit
+            MacosNativeWindowHost.onNativeWindowFullscreenWillChange(key, isDialog = false, enteringFullscreen = false)
+            window.setWindowSize(Size(640, 360))
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+            assertLabelBrightPixels("After fullscreen exit", staticLabel)
+
+            window.close()
+        }
+    }
+
+    it("managedSublayerOrderCheckReturnsTrueWithoutRedundantSortChurn", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val multiParent = StyledContainer("div").apply {
+                style.width = CssLength.px(320f)
+                style.height = CssLength.px(80f)
+                repeat(3) { idx ->
+                    addChild(
+                        StyledContainer("div").apply {
+                            style.width = CssLength.px(60f)
+                            style.height = CssLength.px(40f)
+                            style.backgroundColor = RgbaColor(40 + idx * 30, 80, 140, 255)
+                        }
+                    )
+                }
+            }
+            val backdropParent = StyledContainer("div").apply {
+                style.width = CssLength.px(320f)
+                style.height = CssLength.px(80f)
+                style.backgroundColor = RgbaColor(20, 24, 32, 180)
+                style.backdropFilter = CssFilter(blur = CssLength.px(12f))
+                repeat(2) {
+                    addChild(
+                        StyledContainer("div").apply {
+                            style.width = CssLength.px(80f)
+                            style.height = CssLength.px(40f)
+                        }
+                    )
+                }
+            }
+            val root = VStack().apply {
+                style.gap = CssLength.px(8f)
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(multiParent)
+                addChild(backdropParent)
+            }
+            val window = Window(title = "W25 Sublayer Identity").apply {
+                setUndecorated(true)
+                setWindowSize(Size(400, 240))
+                setContent(root)
+            }
+            window.show(factory)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val multiView = (multiParent.ensureNativeImpl() as MacosStyledContainerNativeImpl).nativeWidget.nsView as MacosStyledContainerView
+            val multiChildren = multiParent.children.mapNotNull { (it.ensureNativeImpl() as? DesktopBaseNativeImpl<*>)?.let { impl -> MacosAppKitDispatch.resolveOrCreateChildNsView(impl) } }
+            expect(multiChildren.size).toEqual(3)
+            expect(MacosAppKitDispatch.isChildViewHierarchyInSync(multiView, multiChildren, emptyList())).toBe(true)
+
+            val firstSublayer = multiView.layer?.sublayers.orEmpty().firstOrNull { sub ->
+                isSameObjcObject(sub as? NSObject, multiChildren.first().layer)
+            }
+            expect(firstSublayer).toBeNotNull()
+
+            val bdView = (backdropParent.ensureNativeImpl() as MacosStyledContainerNativeImpl).nativeWidget.nsView as MacosStyledContainerView
+            val bdChildren = backdropParent.children.mapNotNull { (it.ensureNativeImpl() as? DesktopBaseNativeImpl<*>)?.let { impl -> MacosAppKitDispatch.resolveOrCreateChildNsView(impl) } }
+            val bdPinned = bdView.surfaceSupport.pinnedBackdropSubviews()
+            expect(MacosAppKitDispatch.isChildViewHierarchyInSync(bdView, bdChildren, bdPinned)).toBe(true)
+
+            window.close()
+        }
+    }
+
+    it("windowRootViewTrackingAndCursorSyncDoNotRecurseIntoLeafAppKitControls", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            var sentinelCalls = 0
+            class SentinelPrivateSubview : NSView(NSMakeRect(0.0, 0.0, 16.0, 16.0)) {
+                override fun updateTrackingAreas() {
+                    sentinelCalls++
+                    super.updateTrackingAreas()
+                }
+
+                override fun resetCursorRects() {
+                    sentinelCalls++
+                    super.resetCursorRects()
+                }
+            }
+
+            val label = Label("Leaf Control").apply {
+                style.width = CssLength.px(120f)
+                style.height = CssLength.px(24f)
+            }
+            val stageHolder = StyledContainer("div").apply {
+                style.width = CssLength.px(160f)
+                style.height = CssLength.px(80f)
+            }
+            val root = VStack().apply {
+                style.gap = CssLength.px(8f)
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(label)
+                addChild(stageHolder)
+            }
+            val window = Window(title = "W25 Leaf Guard").apply {
+                setUndecorated(true)
+                setWindowSize(Size(320, 200))
+                setContent(root)
+            }
+            window.show(factory)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val rootView = (winImpl.nativeWidget.nsView as MacosWindowRootView)
+            val labelView = (label.ensureNativeImpl() as MacosTextNativeImpl).nativeWidget.nsView!!
+            val labelSentinel = SentinelPrivateSubview()
+            labelView.addSubview(labelSentinel)
+
+            val stageHandle = stageHolder.ensureNativeImpl()!!.nativeWidget as MacosViewHandle
+            val stageView = MacosInteractiveSurfaceView(surfaceWidget = stageHandle).apply {
+                setFrame(NSMakeRect(0.0, 0.0, 160.0, 80.0))
+            }
+            stageHandle.nsView!!.addSubview(stageView)
+            val videoSentinel = SentinelPrivateSubview()
+            stageView.addSubview(videoSentinel)
+
+            sentinelCalls = 0
+            rootView.refreshSubtreeTrackingAreas()
+            rootView.resetCursorRects()
+            expect(sentinelCalls).toEqual(0)
+
+            window.close()
+        }
+    }
+
+    it("elementFullscreenUpdatesHostViewportBoundsForDescendantTypography", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val responsiveLabel = Label("Responsive").apply {
+                style.fontSize = CssLength.vmin(5f)
+            }
+            val fsPanel = StyledContainer("div").apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(responsiveLabel)
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(fsPanel)
+            }
+            val window = Window(title = "W25 Element Fullscreen Viewport").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(32L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val rootView = winImpl.nativeWidget.nsView as MacosWindowRootView
+            val windowedHeight = responsiveLabel.getBounds().height
+            winImpl.setFullscreenElement(fsPanel.ensureNativeImpl(), DisplayCutoutMode.SHORT_EDGES)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+            MacosNativeWindowHost.forceSynchronousPaint()
+
+            val (rootW, rootH) = rootView.bounds.useContents { size.width.toInt() to size.height.toInt() }
+            if (rootW <= 640 || rootH <= 360) {
+                throw AssertionError("Expected element-fullscreen rootView bounds > 640x360, got ${rootW}x$rootH")
+            }
+            expect(winImpl.nativeWidget.bounds).toEqual(Rect(0, 0, rootW, rootH))
+            expect(fsPanel.getBounds()).toEqual(Rect(0, 0, rootW, rootH))
+            val fsHeight = responsiveLabel.getBounds().height
+            if (fsHeight <= windowedHeight) {
+                throw AssertionError("Expected responsive label height > $windowedHeight under ${rootW}x$rootH, got $fsHeight")
+            }
+
+            winImpl.setFullscreenElement(null, DisplayCutoutMode.SHORT_EDGES)
+            window.close()
+        }
+    }
+
+    it("hiddenBackdropStyledContainerDoesNotGhostBlankOnDisplayOrFullscreenRecoveryAndRedrawsOnLogicThreadReveal", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            val bubbleLabel = Label("05:00").apply {
+                style.color = RgbaColor.WHITE
+                style.fontSize = CssLength.px(13f)
+                style.margin = CssEdgeLengths.ZERO
+                style.width = CssLength.px(72f)
+                style.height = CssLength.px(24f)
+            }
+            val bubble = StyledContainer("div").apply {
+                style.width = CssLength.px(84f)
+                style.height = CssLength.px(32f)
+                style.backgroundColor = RgbaColor(48, 56, 72, 220)
+                style.borderColor = RgbaColor(220, 228, 242, 220)
+                style.borderWidth = CssEdgeLengths.all(CssLength.px(2f))
+                style.borderRadius = com.nexustools.genericui.style.css.CssCornerRadii.px(10f)
+                style.backdropFilter = CssFilter.parse("blur(12px)")
+                style.padding = CssEdgeLengths.all(CssLength.px(4f))
+                isVisible = false
+                addChild(bubbleLabel)
+            }
+            val backdropBg = StyledContainer("div").apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                style.backgroundColor = RgbaColor(0, 0, 0, 255)
+            }
+            val root = LayeredContainer().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addLayer(
+                    backdropBg,
+                    LayerConstraint.fill(zIndex = 0)
+                )
+                addLayer(
+                    bubble,
+                    LayerConstraint.float(offsetXPx = 220, offsetYPx = 140, zIndex = 5)
+                )
+            }
+            val window = Window(title = "W26 Hidden Backdrop Ghost Guard").apply {
+                setUndecorated(true)
+                setWindowSize(Size(640, 360))
+                setContent(root)
+            }
+            window.show(factory)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(60L)
+            MacosNativeWindowHost.forceSynchronousPaint()
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            val key = winImpl.nativeWidget.nativePointer
+
+            fun countRegionPixels(phase: String, checkGhost: Boolean) {
+                GenericUiThreading.flushAllQueues()
+                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                val wsShot = MacosNativeWindowHost.captureWindowScreenshot(winImpl, 640, 360).also { expect(it).toBeNotNull() }!!
+                val caShot = MacosNativeWindowHost.captureWindowLayerCompositorScreenshot(winImpl, 640, 360).also { expect(it).toBeNotNull() }!!
+                val bb = bubble.getBounds()
+                val x0 = (bb.x - 2).coerceIn(0, wsShot.width - 1)
+                val x1 = (bb.right + 1).coerceIn(x0, wsShot.width - 1)
+                val y0 = (bb.y - 2).coerceIn(0, wsShot.height - 1)
+                val y1 = (bb.bottom + 1).coerceIn(y0, wsShot.height - 1)
+
+                for ((capName, shot) in listOf("WindowServer" to wsShot, "CALayerCompositor" to caShot)) {
+                    var nonBlack = 0
+                    var bright = 0
+                    for (py in y0..y1) {
+                        for (px in x0..x1) {
+                            val o = (py * shot.width + px) * 4
+                            val r = shot.bytes[o].toInt() and 0xFF
+                            val g = shot.bytes[o + 1].toInt() and 0xFF
+                            val b = shot.bytes[o + 2].toInt() and 0xFF
+                            if (r > 12 || g > 12 || b > 12) nonBlack++
+                            if (r > 180 && g > 180 && b > 180) bright++
+                        }
+                    }
+                    if (checkGhost) {
+                        if (nonBlack > 0) {
+                            throw AssertionError("$phase [$capName]: expected 0 ghost pixels while bubble is hidden, found $nonBlack in $bb")
+                        }
+                    } else if (bright < 12) {
+                        throw AssertionError("$phase [$capName]: expected >= 12 bright glyph pixels after reveal, found $bright in $bb")
+                    }
+                }
+            }
+
+            // Phase 1: Realize & render visible bubble so backdropUnderlayView, tintOverlayView, and labelView exist.
+            bubble.isVisible = true
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(60L)
+            val bubbleImpl = (bubble.ensureNativeImpl() as? MacosStyledContainerNativeImpl).also { expect(it).toBeNotNull() }!!
+            val bubbleLabelImpl = (bubbleLabel.ensureNativeImpl() as? MacosTextNativeImpl).also { expect(it).toBeNotNull() }!!
+            val bubbleView = (bubbleImpl.nativeWidget.nsView as? MacosStyledContainerView).also { expect(it).toBeNotNull() }!!
+            val labelView = (bubbleLabelImpl.nativeWidget.nsView as? MacosInteractiveLabelField).also { expect(it).toBeNotNull() }!!
+            countRegionPixels("Initial visible bubble", checkGhost = false)
+
+            // Phase 2: Hide bubble and confirm 0 ghost pixels.
+            bubble.isVisible = false
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+            expect(bubbleView.isHidden()).toBe(true)
+            expect(bubbleView.layer?.hidden).toBe(true)
+            countRegionPixels("Initial hidden bubble", checkGhost = true)
+
+            // Phase 3: Trigger every recovery path that previously flipped CALayer.hidden = false behind AppKit's back.
+            MacosSurfaceLayerSupport.recoverSurfaceAndBackdropAfterDisplayChange(hostWin)
+            bubbleView.viewDidChangeBackingProperties()
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+
+            expect(bubbleView.isHidden()).toBe(true)
+            expect(bubbleView.layer?.hidden).toBe(true)
+            if (bubbleView.surfaceSupport.backdropUnderlayView?.layer?.hidden == false) {
+                throw AssertionError("Hidden bubble backdropUnderlayView layer must remain hidden after display/fullscreen recovery")
+            }
+            if (bubbleView.surfaceSupport.tintOverlayView?.layer?.hidden == false) {
+                throw AssertionError("Hidden bubble tintOverlayView layer must remain hidden after display/fullscreen recovery")
+            }
+            countRegionPixels("After display/backing/fullscreen recovery while hidden", checkGhost = true)
+
+            // Phase 4: Reveal bubble + update label text from the Logic Thread, then assert crisp text in both capture pipelines.
+            GenericUiThreading.runOnLogic {
+                bubbleLabel.text = "12:34"
+                bubble.isVisible = true
+            }
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(60L)
+            expect(bubbleView.isHidden()).toBe(false)
+            expect(bubbleView.layer?.hidden).toBe(false)
+            expect(labelView.isHidden()).toBe(false)
+            expect(labelView.layer?.hidden).toBe(false)
+            countRegionPixels("After Logic-Thread reveal + text update", checkGhost = false)
+
+            // Phase 5: Hide again and confirm fullscreen notification keeps it clean with zero ghosts.
+            GenericUiThreading.runOnLogic {
+                bubble.isVisible = false
+            }
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = true)
+            expect(bubbleView.isHidden()).toBe(true)
+            expect(bubbleView.layer?.hidden).toBe(true)
+            countRegionPixels("After re-hide + fullscreen transition", checkGhost = true)
+
+            window.close()
+        }
+    }
+
+    it("reconcileHoverSuppressedDuringFullscreenTransition", timeoutMs = 15_000L) {
+        withInteractiveMacosHost { factory ->
+            var enterCount = 0
+            val target = StyledContainer("div").apply {
+                style.width = CssLength.px(240f)
+                style.height = CssLength.px(44f)
+                style.backgroundColor = RgbaColor(60, 70, 90, 255)
+                onPointerEnter = { enterCount++ }
+            }
+            val root = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                style.padding = CssEdgeLengths(
+                    top = CssLength.px(80f),
+                    right = CssLength.px(40f),
+                    bottom = CssLength.px(40f),
+                    left = CssLength.px(40f)
+                )
+                addChild(target)
+            }
+            val window = Window(title = "W26 Transition Hover Suppression").apply {
+                setUndecorated(true)
+                setWindowSize(Size(480, 320))
+                setContent(root)
+            }
+            window.show(factory)
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+
+            val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
+            val key = winImpl.nativeWidget.nativePointer
+            val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+            val rootView = winImpl.nativeWidget.nsView as MacosWindowRootView
+            val targetImpl = target.ensureNativeImpl() as MacosStyledContainerNativeImpl
+            val tb = target.getBounds()
+            val cx = tb.x + tb.width * 0.5
+            val cy = tb.y + tb.height * 0.5
+
+            // Keep pointer outside target initially.
+            MacosNativeWindowHost.simulateMouseMove(8f, 8f, flushDisplay = false)
+            GenericUiThreading.flushAllQueues()
+            enterCount = 0
+
+            // During fullscreen transition, both hover reconciliation and simulated mouse move must be suppressed.
+            hostWin.markFullscreenTransitionWillChange(enteringFullscreen = true)
+            expect(hostWin.isTransitioningFullscreen).toBe(true)
+            MacosNativeWindowHost.simulateMouseMove(cx.toFloat(), cy.toFloat(), flushDisplay = false)
+            rootView.reconcileHoverAtLastKnownPoint()
+            GenericUiThreading.flushAllQueues()
+            expect(enterCount).toBe(0)
+            expect(targetImpl.isHoveredState()).toBe(false)
+
+            // Once fullscreen transition completes, hover reconciliation applies cleanly.
+            MacosNativeWindowHost.onNativeWindowFullscreenChanged(key, isDialog = false, fullscreen = false)
+            expect(hostWin.isTransitioningFullscreen).toBe(false)
+            rootView.reconcileHoverAtLastKnownPoint()
+            GenericUiThreading.flushAllQueues()
+            expect(enterCount >= 1).toBe(true)
+            expect(targetImpl.isHoveredState()).toBe(true)
+
+            window.close()
+        }
+    }
+
+    it("embeddedAppAndResSvgKeysRasterizeTo18ptTemplateImageWithoutTitleFallback") {
+        val resolver = MacosResourceResolverImpl()
+        try {
+            expect(resolver.parseEmbeddedResourceKey("app:icon_svg")).toEqual("app" to "icon_svg")
+            expect(resolver.parseEmbeddedResourceKey("res://icon_svg")).toEqual("app" to "icon_svg")
+            expect(resolver.parseEmbeddedResourceKey("genericui:drawable_loading_svg")).toEqual("genericui" to "drawable_loading_svg")
+            expect(resolver.parseEmbeddedResourceKey("C:\\foo\\icon.png")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("file:///tmp/icon.svg")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("http://example.com/icon.svg")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("https://example.com/icon.svg")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("data:image/svg+xml,<svg/>")).toBeNull()
+            expect(resolver.parseEmbeddedResourceKey("blob:https://example.com/1")).toBeNull()
+        } finally {
+            resolver.dispose()
+        }
+
+        val svgBytes = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" fill="#3B82F6"/>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+
+        // Verify MacosAppKitAppearance monochrome mask preserves antialiased alpha and clears RGB.
+        val coloredBuf = com.nexustools.genericui.image.ImageBuffer(
+            2, 1, com.nexustools.genericui.image.PixelFormat.RGBA_8888
+        ).apply {
+            setPixel(0, 0, RgbaColor(59, 130, 246, 128))
+            setPixel(1, 0, RgbaColor(0, 0, 0, 0))
+        }
+        val maskBuf = MacosAppKitAppearance.toMonochromeAlphaMask(coloredBuf)
+        expect(maskBuf.getPixel(0, 0)).toEqual(RgbaColor(0, 0, 0, 128))
+        expect(maskBuf.getPixel(1, 0)).toEqual(RgbaColor(0, 0, 0, 0))
+
+        runOnMainThreadSync {
+            val prevFactory = GenericUI.activeFactory
+            val prevInteractive = MacosApplicationNativeImpl.interactiveMacosGuiEnabled
+            MacosApplicationNativeImpl.interactiveMacosGuiEnabled = true
+            GenericUI.activeFactory = object : NativeFactory by MacosNativeFactory() {
+                override fun createResourceResolver(): ResourceResolverNativeImpl =
+                    object : MacosResourceResolverImpl() {
+                        override fun lookupEmbeddedResourceBytes(group: String, key: String): ByteArray? =
+                            if (group == "app" && key == "icon_svg") svgBytes else null
+                    }
+            }
+            val tray = MacosSystemTrayNativeImpl()
+            try {
+                tray.setTooltip("Episode Caster Radio")
+
+                fun verifyTrayButton(label: String) {
+                    tray.syncNativeStatusItem()
+                    val statusItem = (tray.currentStatusItemForTesting).also { expect(it).toBeNotNull() }!!
+                    val button = (statusItem.button).also { expect(it).toBeNotNull() }!!
+                    val img = (button.image).also { expect(it).toBeNotNull() }!!
+                    expect(img.isTemplate()).toBe(true)
+                    expect(button.title).toEqual("")
+                    img.size.useContents {
+                        expect(abs(width - 18.0) <= 0.1).toBe(true)
+                        expect(abs(height - 18.0) <= 0.1).toBe(true)
+                    }
+                    val reps = img.representations.mapNotNull { it as? NSBitmapImageRep }
+                    val rep1x = (reps.firstOrNull { it.pixelsWide == 18L && it.pixelsHigh == 18L }).also { expect(it).toBeNotNull() }!!
+                    val rep2x = (reps.firstOrNull { it.pixelsWide == 36L && it.pixelsHigh == 36L }).also { expect(it).toBeNotNull() }!!
+                    val centerColor = rep2x.colorAtX(18L, 18L)
+                    expect((centerColor?.alphaComponent ?: 0.0) > 0.9).toBe(true)
+                    var hasEdgeAlpha = false
+                    for (y in 0 until rep1x.pixelsHigh.toInt()) {
+                        for (x in 0 until rep1x.pixelsWide.toInt()) {
+                            val a = rep1x.colorAtX(x.toLong(), y.toLong())?.alphaComponent ?: 0.0
+                            if (a > 0.01 && a < 0.99) {
+                                hasEdgeAlpha = true
+                                break
+                            }
+                        }
+                        if (hasEdgeAlpha) break
+                    }
+                    expect(hasEdgeAlpha).toBe(true)
+                }
+
+                tray.setIcon("app:icon_svg")
+                verifyTrayButton("app:icon_svg")
+
+                tray.setIcon("res://icon_svg")
+                verifyTrayButton("res://icon_svg")
+
+                tray.setMacosIcon("app:icon_svg")
+                verifyTrayButton("explicit macosIcon app:icon_svg")
+            } finally {
+                tray.dispose()
+                MacosApplicationNativeImpl.interactiveMacosGuiEnabled = prevInteractive
+                GenericUI.activeFactory = prevFactory
+            }
+        }
     }
 }

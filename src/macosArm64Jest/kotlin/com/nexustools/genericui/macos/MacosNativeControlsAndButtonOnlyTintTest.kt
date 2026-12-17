@@ -51,6 +51,7 @@ import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.cValue
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.useContents
@@ -60,6 +61,7 @@ import platform.AppKit.NSAppearanceNameAqua
 import platform.AppKit.NSAppearanceNameDarkAqua
 import platform.AppKit.NSApplication
 import platform.AppKit.NSBackingStoreBuffered
+import platform.AppKit.NSBezelStyleGlass
 import platform.AppKit.NSButton
 import platform.AppKit.NSComboBox
 import platform.AppKit.NSGraphicsContext
@@ -95,9 +97,15 @@ import platform.CoreGraphics.CGContextTranslateCTM
 import platform.CoreGraphics.CGImageAlphaInfo
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.kCGBitmapByteOrder32Big
+import platform.Foundation.NSClassFromString
 import platform.Foundation.NSMakePoint
 import platform.Foundation.NSMakeRect
+import platform.Foundation.NSNumber
+import platform.Foundation.NSOperatingSystemVersion
+import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSThread
+import platform.Foundation.valueForKey
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_sync
 import com.nexustools.knode.jest.dsl.JestSuite
@@ -382,7 +390,8 @@ private fun captureSingleComponentArgb(
     comp: AbstractComponent,
     width: Int,
     height: Int,
-    darkMode: Boolean = false
+    darkMode: Boolean = false,
+    inspect: ((MacosViewHandle) -> Unit)? = null
 ): Pair<IntArray, MacosViewHandle> {
     val app = NSApplication.sharedApplication
     val prevAppAppearance = app.appearance()
@@ -391,9 +400,11 @@ private fun captureSingleComponentArgb(
     )
     MacosNativeWindowHost.syncThemeAppearance(if (darkMode) ThemeMode.DARK else ThemeMode.LIGHT)
 
+    val wLen = CssLength.px(width)
+    val hLen = CssLength.px(height)
     comp.style.apply {
-        width = CssLength.px(width)
-        height = CssLength.px(height)
+        this.width = wLen
+        this.height = hLen
     }
     val window = Window(title = "Control Capture", initialSize = Size(width, height))
     window.addChild(comp)
@@ -405,6 +416,7 @@ private fun captureSingleComponentArgb(
         handle.attributes["darkTheme"] = darkMode
         val shot = MacosNativeWindowHost.captureWindowScreenshot(winImpl, width, height)
         expect(shot).toBeNotNull(); if (shot == null) throw AssertionError("Expected shot to be non-null")
+        inspect?.invoke(handle)
         imageBufferToArgb(shot) to handle
     } finally {
         window.removeChild(comp)
@@ -419,10 +431,10 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
 
     it("testProgressBarUsesGenuineNsProgressIndicatorAndIgnoresBootstrapType") {
         withMacosBackend { factory ->
-                val pNone = ProgressBar(progress = 0.25f, indeterminate = false).apply { type = BootstrapType.NONE }
-                val pDanger = ProgressBar(progress = 0.25f, indeterminate = false).apply { type = BootstrapType.DANGER }
-                val pHigh = ProgressBar(progress = 0.85f, indeterminate = false).apply { type = BootstrapType.PRIMARY }
-                val pIndet = ProgressBar(progress = 0f, indeterminate = true).apply { type = BootstrapType.SUCCESS }
+                val pNone = ProgressBar(progress = 0.25f, indeterminate = false).apply { bootstrap.type = BootstrapType.NONE }
+                val pDanger = ProgressBar(progress = 0.25f, indeterminate = false).apply { bootstrap.type = BootstrapType.DANGER }
+                val pHigh = ProgressBar(progress = 0.85f, indeterminate = false).apply { bootstrap.type = BootstrapType.PRIMARY }
+                val pIndet = ProgressBar(progress = 0f, indeterminate = true).apply { bootstrap.type = BootstrapType.SUCCESS }
 
                 val w = 200
                 val h = 20
@@ -507,17 +519,17 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
 
                 // Retained NSScrollView verification across ScrollView, LazyList, Table, and MdiWindow.contentScroll
                 val scrollView = ScrollView().apply {
-                    type = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
                     for (i in 0 until 24) {
                         addChild(Label("ScrollView row $i"))
                     }
                 }
                 val lazyList = LazyList(estimatedItemExtentPx = 44f).apply {
-                    type = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
                     setItems(24, onLoadItem = { idx -> Label("Lazy item $idx") })
                 }
                 val table = Table().apply {
-                    type = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
                     setColumns(listOf(TableColumn("colA", "Name"), TableColumn("colB", "Status")))
                     setRows((0 until 24).map { r ->
                         TableRow("r$r", listOf(TableCell("Row $r"), TableCell("Active")))
@@ -535,7 +547,11 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
 
                 val scrollerKnobX = (w - 15).coerceAtLeast(0) until w
 
-                fun verifyWidgetScrollsAndMovesNsScroller(targetComp: AbstractComponent, yStart: Int) {
+                fun verifyWidgetScrollsAndMovesNsScroller(
+                    targetComp: AbstractComponent,
+                    yStart: Int,
+                    inspectMounted: ((MacosViewHandle) -> Unit)? = null
+                ) {
                     val prevParent = targetComp.parent as? AbstractContainer
                     val prevIndex = prevParent?.children?.indexOf(targetComp) ?: -1
                     targetComp.style.apply {
@@ -579,6 +595,7 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
                         val topCentroid = verticalKnobDeviationCentroid(topPx, w, scrollerKnobX, yScan, refY = yScan.last)
                         val botCentroid = verticalKnobDeviationCentroid(botPx, w, scrollerKnobX, yScan, refY = yScan.first)
                         expect(topCentroid > 0.0 && botCentroid > topCentroid + 15.0).toBe(true)
+                        inspectMounted?.invoke(handle)
                     } finally {
                         hostWin.removeChild(targetComp)
                         if (prevParent != null) {
@@ -592,9 +609,12 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
                     }
                 }
 
+                var tableDocIsTableView = false
                 verifyWidgetScrollsAndMovesNsScroller(scrollView, yStart = 0)
                 verifyWidgetScrollsAndMovesNsScroller(lazyList, yStart = 0)
-                verifyWidgetScrollsAndMovesNsScroller(table, yStart = 30)
+                verifyWidgetScrollsAndMovesNsScroller(table, yStart = 30) { tableHandle ->
+                    tableDocIsTableView = ((tableHandle.nsView as NSScrollView).documentView is NSTableView)
+                }
                 verifyWidgetScrollsAndMovesNsScroller(mdiWin1.contentScroll, yStart = 0)
 
                 val mdiHost = Window(title = "MDI Desktop Check", initialSize = Size(w, h))
@@ -603,8 +623,7 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
                 try {
                     val mdiWinImpl = mdiHost.nativeImpl as MacosWindowNativeImpl
                     MacosNativeWindowHost.captureWindowScreenshot(mdiWinImpl, w, h)
-                    val tableImpl = table.nativeImpl!!
-                    expect(((tableImpl.nativeWidget as MacosViewHandle).nsView as NSScrollView).documentView is NSTableView).toBe(true)
+                    expect(tableDocIsTableView).toBe(true)
                     val mdiDeskView = (mdi.desktopSurface.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView
                     expect(mdiDeskView is MacosContainerView).toBe(true)
                 } finally {
@@ -617,12 +636,12 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
     it("testTabContainerAndTabIgnoreBootstrapTypeAndReflectSelectedTab") {
         withMacosBackend { factory ->
                 val tcDanger = TabContainer().apply {
-                    type = BootstrapType.DANGER
-                    backgroundType = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
+                    bootstrap.backgroundType = BootstrapType.DANGER
                 }
-                val t1 = Tab(title = "General").apply { type = BootstrapType.DANGER }
-                val t2 = Tab(title = "Network").apply { type = BootstrapType.SUCCESS }
-                val t3 = Tab(title = "Privacy").apply { type = BootstrapType.WARNING }
+                val t1 = Tab(title = "General").apply { bootstrap.type = BootstrapType.DANGER }
+                val t2 = Tab(title = "Network").apply { bootstrap.type = BootstrapType.SUCCESS }
+                val t3 = Tab(title = "Privacy").apply { bootstrap.type = BootstrapType.WARNING }
                 tcDanger.addTab(t1, Label("General panel"))
                 tcDanger.addTab(t2, Label("Network panel"))
                 tcDanger.addTab(t3, Label("Privacy panel"))
@@ -634,11 +653,11 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
 
                 val w = 360
                 val h = 80
-                val (dangerPx, dangerHandle) = captureSingleComponentArgb(factory, tcDanger, w, h, darkMode = false)
+                val (dangerPx, _) = captureSingleComponentArgb(factory, tcDanger, w, h, darkMode = false) { dangerHandle ->
+                    val tabsView = (dangerHandle.nsView as? MacosTabContainerView).also { expect(it).toBeNotNull() }!!
+                    expect(tabsView.stripView.subviews.size).toEqual(3)
+                }
                 val (nonePx, _) = captureSingleComponentArgb(factory, tcNone, w, h, darkMode = false)
-
-                val tabsView = (dangerHandle.nsView as? MacosTabContainerView).also { expect(it).toBeNotNull() }!!
-                expect(tabsView.stripView.subviews.size).toEqual(3)
 
                 expect(countOpaque(dangerPx, w, yRange = 0 until 38) > 0).toBe(true)
                 expect(countDifferingPixels(dangerPx, nonePx, w)).toEqual(0)
@@ -668,38 +687,39 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
     it("testStandardNonButtonControlsIgnoreBootstrapTypeAndNeverTint") {
         withMacosBackend { factory ->
                 val checkNone = CheckBox("Agree", checked = true)
-                val checkDanger = CheckBox("Agree", checked = true).apply { type = BootstrapType.DANGER }
+                val checkDanger = CheckBox("Agree", checked = true).apply { bootstrap.type = BootstrapType.DANGER }
                 val radioNone = RadioButton("opt", "Option A", checked = true)
-                val radioDanger = RadioButton("opt", "Option A", checked = true).apply { type = BootstrapType.DANGER }
+                val radioDanger = RadioButton("opt", "Option A", checked = true).apply { bootstrap.type = BootstrapType.DANGER }
                 val switchNone = Switch("Wi-Fi", checked = true)
-                val switchDanger = Switch("Wi-Fi", checked = true).apply { type = BootstrapType.DANGER }
+                val switchDanger = Switch("Wi-Fi", checked = true).apply { bootstrap.type = BootstrapType.DANGER }
                 val sliderNone = Slider(value = 25.0, min = 0.0, max = 100.0)
-                val sliderDanger = Slider(value = 25.0, min = 0.0, max = 100.0).apply { type = BootstrapType.DANGER }
-                val sliderHigh = Slider(value = 80.0, min = 0.0, max = 100.0).apply { type = BootstrapType.DANGER }
-                val rangeDanger = RangeSlider(minValue = 30.0, maxValue = 70.0).apply { type = BootstrapType.DANGER }
+                val sliderDanger = Slider(value = 25.0, min = 0.0, max = 100.0).apply { bootstrap.type = BootstrapType.DANGER }
+                val sliderHigh = Slider(value = 80.0, min = 0.0, max = 100.0).apply { bootstrap.type = BootstrapType.DANGER }
+                val rangeDanger = RangeSlider(minValue = 30.0, maxValue = 70.0).apply { bootstrap.type = BootstrapType.DANGER }
                 val selectNone = Select(listOf(SelectOption("a", "Alpha"), SelectOption("b", "Beta")))
                 val selectDanger = Select(listOf(SelectOption("a", "Alpha"), SelectOption("b", "Beta"))).apply {
-                    type = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
                 }
                 val comboDanger = ComboBox(listOf(SelectOption("x", "Combo"))).apply {
-                    type = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
                 }
-                val textDanger = TextField(value = "hello").apply { type = BootstrapType.DANGER }
-                val numDanger = NumberField(numericValue = 42.0).apply { type = BootstrapType.DANGER }
-                val textAreaDanger = TextArea(value = "notes").apply { type = BootstrapType.DANGER }
-                val spinnerDanger = Spinner(label = "").apply { type = BootstrapType.DANGER }
+                val textDanger = TextField(value = "hello").apply { bootstrap.type = BootstrapType.DANGER }
+                val numDanger = NumberField(numericValue = 42.0).apply { bootstrap.type = BootstrapType.DANGER }
+                val textAreaDanger = TextArea(value = "notes").apply { bootstrap.type = BootstrapType.DANGER }
+                val spinnerDanger = Spinner(label = "").apply { bootstrap.type = BootstrapType.DANGER }
                 val collapsibleNone = CollapsiblePanel(title = "Advanced", expanded = true)
                 val collapsibleDanger = CollapsiblePanel(title = "Advanced", expanded = true).apply {
-                    type = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
                 }
                 val containerDanger = Container().apply {
-                    type = BootstrapType.DANGER
-                    backgroundType = BootstrapType.DANGER
+                    bootstrap.type = BootstrapType.DANGER
+                    bootstrap.backgroundType = BootstrapType.DANGER
                 }
 
                 // Standard Container with BootstrapType must NOT render a tinted/opaque box
-                val (containerPx, containerHandle) = captureSingleComponentArgb(factory, containerDanger, 160, 60)
-                expect(containerHandle.nsView is MacosContainerView).toBe(true)
+                val (containerPx, _) = captureSingleComponentArgb(factory, containerDanger, 160, 60) { containerHandle ->
+                    expect(containerHandle.nsView is MacosContainerView).toBe(true)
+                }
                 expect(countOpaque(containerPx, 160)).toEqual(0)
 
                 // Verify mounted AppKit classes inside an attached Window
@@ -774,58 +794,117 @@ val macosNativeControlsAndButtonOnlyTintSuite: JestSuiteNode = jestSuite("MacosN
                 val btnPrimary = Button("Apply", type = BootstrapType.PRIMARY)
                 val iconDanger = IconButton(icon = "+", type = BootstrapType.DANGER).apply { outline = false }
                 val toggleSelected = ToggleButton("Bold", selected = true, type = BootstrapType.DANGER)
-                val dropdownDanger = DropdownButton(label = "Actions").apply { type = BootstrapType.DANGER }
-                val splitDanger = SplitDropdownButton(label = "Export").apply { type = BootstrapType.DANGER }
+                val dropdownDanger = DropdownButton(label = "Actions").apply { bootstrap.type = BootstrapType.DANGER }
+                val splitDanger = SplitDropdownButton(label = "Export").apply { bootstrap.type = BootstrapType.DANGER }
 
                 val w = 120
                 val h = 36
+                val isMacos26Plus = NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+                    cValue<NSOperatingSystemVersion> {
+                        majorVersion = 26
+                        minorVersion = 0
+                        patchVersion = 0
+                    }
+                )
+                val selTintProminence = NSSelectorFromString("setTintProminence:")
 
-                val (nativePx, nativeHandle) = captureSingleComponentArgb(factory, btnNative, w, h)
-                expect((btnNative.ensureNativeImpl() as MacosButtonNativeImpl).isNativeDefaultButtonMode()).toBe(true)
-                val nativeNsBtn = (nativeHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
-                expect(nativeNsBtn.isBordered()).toBe(true)
-                expect(nativeNsBtn.bezelColor == null && nativeNsBtn.contentTintColor == null).toBe(true)
+                val (nativePx, _) = captureSingleComponentArgb(factory, btnNative, w, h) { nativeHandle ->
+                    expect((btnNative.ensureNativeImpl() as MacosButtonNativeImpl).isNativeDefaultButtonMode()).toBe(true)
+                    val nativeNsBtn = (nativeHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
+                    expect(nativeNsBtn.isBordered()).toBe(true)
+                    expect(nativeNsBtn.bezelColor == null && nativeNsBtn.contentTintColor == null).toBe(true)
+                    if (isMacos26Plus && nativeNsBtn.respondsToSelector(selTintProminence)) {
+                        expect(nativeNsBtn.bezelStyle).toEqual(NSBezelStyleGlass)
+                        expect((nativeNsBtn.valueForKey("tintProminence") as? NSNumber)?.integerValue).toEqual(0L)
+                    }
+                }
                 expect(countOpaque(nativePx, w) > 0).toBe(true)
 
                 for (btn in listOf(btnDanger, iconDanger, toggleSelected)) {
-                    val (_, tintedHandle) = captureSingleComponentArgb(factory, btn, w, h)
-                    val impl = btn.ensureNativeImpl() as MacosButtonNativeImpl
-                    expect(impl.isNativeDefaultButtonMode()).toBe(false)
-                    val nsBtn = (tintedHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
-                    expect(nsBtn.isBordered()).toBe(true)
-                    val bezel = (nsBtn.bezelColor).also { expect(it).toBeNotNull() }!!
-                    val bezelRgba = MacosAppKitAppearance.toRgbaColor(bezel)
-                    expect(bezelRgba.r - bezelRgba.g >= 60 && bezelRgba.r - bezelRgba.b >= 60).toBe(true)
+                    captureSingleComponentArgb(factory, btn, w, h) { tintedHandle ->
+                        val impl = btn.ensureNativeImpl() as MacosButtonNativeImpl
+                        expect(impl.isNativeDefaultButtonMode()).toBe(false)
+                        val nsBtn = (tintedHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
+                        expect(nsBtn.isBordered()).toBe(true)
+                        val bezel = (nsBtn.bezelColor).also { expect(it).toBeNotNull() }!!
+                        val bezelRgba = MacosAppKitAppearance.toRgbaColor(bezel)
+                        expect(bezelRgba.r - bezelRgba.g >= 60 && bezelRgba.r - bezelRgba.b >= 60).toBe(true)
+                        expect(nsBtn.hasDestructiveAction()).toBe(true)
+                        if (isMacos26Plus && nsBtn.respondsToSelector(selTintProminence)) {
+                            expect(nsBtn.bezelStyle).toEqual(NSBezelStyleGlass)
+                            expect((nsBtn.valueForKey("tintProminence") as? NSNumber)?.integerValue).toEqual(2L)
+                        }
+                    }
                 }
 
                 // PRIMARY sets a distinct blue-dominant native bezelColor on NSButton
-                val (_, primaryHandle) = captureSingleComponentArgb(factory, btnPrimary, w, h)
-                val primaryBezel = ((primaryHandle.nsView as? NSButton)?.bezelColor).also { expect(it).toBeNotNull() }!!
-                val primaryBezelRgba = MacosAppKitAppearance.toRgbaColor(primaryBezel)
-                expect(primaryBezelRgba.b - primaryBezelRgba.r >= 60).toBe(true)
+                captureSingleComponentArgb(factory, btnPrimary, w, h) { primaryHandle ->
+                    val primaryNsBtn = (primaryHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
+                    val primaryBezel = (primaryNsBtn.bezelColor).also { expect(it).toBeNotNull() }!!
+                    val primaryBezelRgba = MacosAppKitAppearance.toRgbaColor(primaryBezel)
+                    expect(primaryBezelRgba.b - primaryBezelRgba.r >= 60).toBe(true)
+                    expect(primaryNsBtn.hasDestructiveAction()).toBe(false)
+                    if (isMacos26Plus && primaryNsBtn.respondsToSelector(selTintProminence)) {
+                        expect(primaryNsBtn.bezelStyle).toEqual(NSBezelStyleGlass)
+                        expect((primaryNsBtn.valueForKey("tintProminence") as? NSNumber)?.integerValue).toEqual(2L)
+                    }
+                }
 
-                // Outline & Link buttons use native borderless NSButton + contentTintColor / showsBorderOnlyWhileMouseInside
+                // Outline uses NSBezelStyleGlass + contentTintColor + tintProminence=3 on macOS 26+ (borderless fallback pre-26);
+                // LINK remains borderless with contentTintColor.
                 val btnOutlineDanger = Button("Outline", type = BootstrapType.DANGER).apply { outline = true }
                 val btnOutlinePrimary = Button("Outline", type = BootstrapType.PRIMARY).apply { outline = true }
-                val (outlineDangerPx, outlineHandle) = captureSingleComponentArgb(factory, btnOutlineDanger, w, h)
+                val (outlineDangerPx, _) = captureSingleComponentArgb(factory, btnOutlineDanger, w, h) { outlineHandle ->
+                    val outlineNsBtn = (outlineHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
+                    if (isMacos26Plus && outlineNsBtn.respondsToSelector(selTintProminence)) {
+                        expect(outlineNsBtn.bezelStyle).toEqual(NSBezelStyleGlass)
+                        expect(outlineNsBtn.isBordered()).toBe(true)
+                        expect(outlineNsBtn.showsBorderOnlyWhileMouseInside()).toBe(false)
+                        expect(outlineNsBtn.bezelColor).toBeNull()
+                        expect((outlineNsBtn.valueForKey("tintProminence") as? NSNumber)?.integerValue).toEqual(3L)
+                    } else {
+                        expect(outlineNsBtn.isBordered()).toBe(false)
+                        expect(outlineNsBtn.showsBorderOnlyWhileMouseInside()).toBe(true)
+                    }
+                    val tintColor = (outlineNsBtn.contentTintColor).also { expect(it).toBeNotNull() }!!
+                    val tintRgba = MacosAppKitAppearance.toRgbaColor(tintColor)
+                    expect(tintRgba.r - tintRgba.g >= 60 && tintRgba.r - tintRgba.b >= 60).toBe(true)
+                }
                 val (outlinePrimaryPx, _) = captureSingleComponentArgb(factory, btnOutlinePrimary, w, h)
-                val outlineNsBtn = (outlineHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
-                expect(outlineNsBtn.isBordered()).toBe(false)
-                expect(outlineNsBtn.showsBorderOnlyWhileMouseInside()).toBe(true)
-                val tintColor = (outlineNsBtn.contentTintColor).also { expect(it).toBeNotNull() }!!
-                val tintRgba = MacosAppKitAppearance.toRgbaColor(tintColor)
-                expect(tintRgba.r - tintRgba.g >= 60 && tintRgba.r - tintRgba.b >= 60).toBe(true)
-                expect(countRedDominantPixels(outlineDangerPx) > 100).toBe(true)
-                expect(countDifferingPixels(outlineDangerPx, outlinePrimaryPx, w) > 100).toBe(true)
-                expect(countDifferingPixels(nativePx, outlineDangerPx, w) > 100).toBe(true)
+                expect(countRedDominantPixels(outlineDangerPx) > 20).toBe(true)
+                expect(countDifferingPixels(outlineDangerPx, outlinePrimaryPx, w) > 20).toBe(true)
+                expect(countDifferingPixels(nativePx, outlineDangerPx, w) > 20).toBe(true)
+
+                val btnLink = Button("Docs", type = BootstrapType.LINK)
+                captureSingleComponentArgb(factory, btnLink, w, h) { linkHandle ->
+                    val linkNsBtn = (linkHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
+                    expect(linkNsBtn.isBordered()).toBe(false)
+                    expect(linkNsBtn.bezelColor).toBeNull()
+                    expect(linkNsBtn.contentTintColor).toBeNotNull()
+                }
+
+                // Non-styled Button ignores unsupported CSS aesthetic overrides outside custom style engine
+                val btnCssIgnored = Button("Save", type = BootstrapType.NONE).apply {
+                    style.backgroundColor = com.nexustools.genericui.style.color.RgbaColor(220, 20, 40, 255)
+                    style.borderColor = com.nexustools.genericui.style.color.RgbaColor(0, 220, 40, 255)
+                    style.borderWidth = com.nexustools.genericui.style.css.CssEdgeLengths.all(CssLength.px(3f))
+                }
+                val (cssIgnoredPx, _) = captureSingleComponentArgb(factory, btnCssIgnored, w, h) { cssIgnoredHandle ->
+                    val cssIgnoredNsBtn = (cssIgnoredHandle.nsView as? NSButton).also { expect(it).toBeNotNull() }!!
+                    expect(cssIgnoredNsBtn.bezelColor).toBeNull()
+                }
+                expect(countRedDominantPixels(cssIgnoredPx)).toEqual(0)
+                expect(countDifferingPixels(nativePx, cssIgnoredPx, w)).toEqual(0)
 
                 // DropdownButton & SplitDropdownButton must remain native AppKit popups and ignore BootstrapType.DANGER
-                val (dropPx, dropHandle) = captureSingleComponentArgb(factory, dropdownDanger, w, h)
-                expect(dropHandle.nsView is NSPopUpButton).toBe(true)
+                val (dropPx, _) = captureSingleComponentArgb(factory, dropdownDanger, w, h) { dropHandle ->
+                    expect(dropHandle.nsView is NSPopUpButton).toBe(true)
+                }
                 expect(countRedDominantPixels(dropPx)).toEqual(0)
 
-                val (splitPx, splitHandle) = captureSingleComponentArgb(factory, splitDanger, 160, h)
-                expect(splitHandle.nsView is MacosSplitDropdownView).toBe(true)
+                val (splitPx, _) = captureSingleComponentArgb(factory, splitDanger, 160, h) { splitHandle ->
+                    expect(splitHandle.nsView is MacosSplitDropdownView).toBe(true)
+                }
                 expect(countRedDominantPixels(splitPx)).toEqual(0)
             }
     }

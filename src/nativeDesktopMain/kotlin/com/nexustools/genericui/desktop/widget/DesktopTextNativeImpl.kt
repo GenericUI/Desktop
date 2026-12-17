@@ -13,8 +13,14 @@ open class DesktopTextNativeImpl<out W : DesktopNativeWidget>(
     classPrefix: String = ""
 ) : DesktopBaseNativeImpl<W>(nativeWidget, classPrefix), TextNativeImpl<W> {
 
+    @kotlin.concurrent.Volatile
     protected var textContent: String = ""
+    @kotlin.concurrent.Volatile
     protected var maxLinesLimit: Int? = null
+    private var cachedBadgePrefix: Byte = -1
+    private var cachedIsBadgeRoleAttrVer: Long = -1L
+    private var cachedIsBadgeRoleTokensVer: Long = -1L
+    private var cachedIsBadgeRoleVal: Boolean = false
 
     init {
         if ("tagName" !in nativeWidget.attributes) {
@@ -22,13 +28,51 @@ open class DesktopTextNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
+    private fun hasBadgeClassPrefix(): Boolean {
+        val cached = cachedBadgePrefix
+        if (cached >= 0) return cached == 1.toByte()
+        val matched = hasBadgePrefixToken(componentClassPrefix)
+        cachedBadgePrefix = if (matched) 1 else 0
+        return matched
+    }
+
+    private fun hasBadgePrefixToken(prefix: String): Boolean {
+        if (prefix.isEmpty()) return false
+        var idx = 0
+        val len = prefix.length
+        while (idx < len) {
+            while (idx < len && prefix[idx] == ' ') idx++
+            if (idx >= len) break
+            var end = idx
+            while (end < len && prefix[end] != ' ') end++
+            if (end - idx == 5 && prefix.regionMatches(idx, "badge", 0, 5, ignoreCase = true)) {
+                return true
+            }
+            idx = end + 1
+        }
+        return false
+    }
+
     fun isBadgeRole(): Boolean {
+        if (tagName.equals("badge", ignoreCase = true) || hasBadgeClassPrefix()) {
+            return true
+        }
+        val attrVer = nativeWidget.attrWriteVersion
+        val tokVer = nativeWidget.classTokensVersion
+        if (cachedIsBadgeRoleAttrVer == attrVer && cachedIsBadgeRoleTokensVer == tokVer) {
+            return cachedIsBadgeRoleVal
+        }
         val role = (nativeWidget.attributes["componentRole"] as? String)?.trim()?.lowercase()
-        if (role == "badge") return true
-        val attrTag = (nativeWidget.attributes["tagName"] as? String)?.trim()?.lowercase()
-        if (attrTag == "badge" || tagName.equals("badge", ignoreCase = true)) return true
-        if ("badge" in nativeWidget.cachedAllClassTokens) return true
-        return componentClassPrefix.split(' ').any { it.equals("badge", ignoreCase = true) }
+        val computed = if (role == "badge") {
+            true
+        } else {
+            val attrTag = (nativeWidget.attributes["tagName"] as? String)?.trim()?.lowercase()
+            attrTag == "badge" || ("badge" in nativeWidget.cachedAllClassTokens)
+        }
+        cachedIsBadgeRoleAttrVer = attrVer
+        cachedIsBadgeRoleTokensVer = tokVer
+        cachedIsBadgeRoleVal = computed
+        return computed
     }
 
     private fun normalizedSemanticTag(): String =
@@ -52,7 +96,7 @@ open class DesktopTextNativeImpl<out W : DesktopNativeWidget>(
         else -> null
     }
 
-    override fun acceptsTypographyStyles(): Boolean = true
+    override fun acceptsTypographyStyles(): Boolean = acceptsAestheticSkinStyles() || !isBadgeRole()
 
     override fun setText(text: String) {
         if (textContent != text) {

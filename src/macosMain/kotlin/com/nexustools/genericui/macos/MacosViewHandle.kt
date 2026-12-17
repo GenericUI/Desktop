@@ -24,7 +24,7 @@ class MacosViewHandle(
     var nsView: NSView? = nsView
         set(value) {
             val prev = field
-            if (prev === value) return
+            if (isSameObjcObject(prev, value)) return
             if (prev != null) {
                 MacosFocusSupport.unregisterView(prev, this)
             }
@@ -54,11 +54,12 @@ class MacosViewHandle(
     internal var lastAppliedFrameTransform: CssTransform? = null
     internal var lastAppliedFrameAlignExpand: Boolean = false
     internal var hasNonIdentityLayerTransform: Boolean = false
+    internal var registeredFocusViewKey: Long = 0L
     private var lastAppliedFocusableView: NSView? = null
     private var lastAppliedFocusableValue: Boolean = true
 
     private fun syncFocusableIfNeeded(view: NSView, effective: Boolean) {
-        if (lastAppliedFocusableView === view && lastAppliedFocusableValue == effective) return
+        if (isSameObjcObject(lastAppliedFocusableView, view) && lastAppliedFocusableValue == effective) return
         lastAppliedFocusableView = view
         lastAppliedFocusableValue = effective
         MacosFocusSupport.applyFocusable(view, effective)
@@ -108,14 +109,70 @@ class MacosViewHandle(
         }
     }
 
+    override fun onUnhandledBoundsChanged(rect: Rect) {
+        MacosAppKitDispatch.onMainOrDefer {
+            if (disposed) return@onMainOrDefer
+            val v = nsView ?: if (interactiveSurfaceSpec != null) ensureNsViewOnMain() else null
+            if (v == null || v is MacosWindowRootView) return@onMainOrDefer
+            val parentOffY = parentWidget?.contentOffsetY ?: 0
+            val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+            MacosAppKitDispatch.applyFrameAndTransform(
+                view = v,
+                bounds = framed,
+                transform = cssTransform,
+                useAlignmentRectExpansion = false,
+                knownHandle = this
+            )
+        }
+    }
+
+    override fun onUnhandledVisibilityChanged(visible: Boolean) {
+        MacosAppKitDispatch.onMainOrDefer {
+            if (disposed) return@onMainOrDefer
+            val v = nsView ?: return@onMainOrDefer
+            if (v is MacosWindowRootView) return@onMainOrDefer
+            v.setHidden(!visible)
+        }
+    }
+
+    override fun onUnhandledOpacityChanged(opacity: Float) {
+        MacosAppKitDispatch.onMainOrDefer {
+            if (disposed) return@onMainOrDefer
+            val v = nsView ?: return@onMainOrDefer
+            if (v is MacosWindowRootView) return@onMainOrDefer
+            v.setAlphaValue(opacity.coerceIn(0f, 1f).toDouble())
+        }
+    }
+
+    override fun onUnhandledTransformChanged(transform: CssTransform?) {
+        cssTransform = transform
+        MacosAppKitDispatch.onMainOrDefer {
+            if (disposed) return@onMainOrDefer
+            val v = nsView ?: return@onMainOrDefer
+            if (v is MacosWindowRootView) return@onMainOrDefer
+            val parentOffY = parentWidget?.contentOffsetY ?: 0
+            val rect = bounds
+            val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+            MacosAppKitDispatch.applyFrameAndTransform(
+                view = v,
+                bounds = framed,
+                transform = transform,
+                useAlignmentRectExpansion = false,
+                knownHandle = this
+            )
+        }
+    }
+
     override fun onDisposed() {
+        (nsView as? MacosInteractiveSurfaceView)?.notifyBeforeDispose()
         lastAppliedFrameView = null
         lastAppliedFrameBounds = null
         lastAppliedFrameTransform = null
         hasNonIdentityLayerTransform = false
         lastAppliedFocusableView = null
         lastAppliedFocusableValue = true
-        nsView?.let { MacosFocusSupport.unregisterView(it, this) }
+        MacosFocusSupport.onWidgetDisposed(this, nsView)
+        super.onDisposed()
     }
 
     fun notifyRetainedTreeInvalidated(stageOnly: Boolean = false) {

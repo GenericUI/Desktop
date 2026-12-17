@@ -16,7 +16,9 @@ import platform.AVFoundation.AVMediaTypeAudio
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.authorizationStatusForMediaType
 import platform.AVFoundation.requestAccessForMediaType
+import platform.CoreLocation.CLAuthorizationStatus
 import platform.CoreLocation.CLLocationManager
+import platform.CoreLocation.CLLocationManagerDelegateProtocol
 import platform.CoreLocation.kCLAuthorizationStatusAuthorized
 import platform.CoreLocation.kCLAuthorizationStatusAuthorizedAlways
 import platform.CoreLocation.kCLAuthorizationStatusDenied
@@ -32,20 +34,42 @@ import platform.UserNotifications.UNAuthorizationStatusAuthorized
 import platform.UserNotifications.UNAuthorizationStatusDenied
 import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNUserNotificationCenter
+import platform.darwin.DISPATCH_TIME_NOW
+import platform.darwin.NSObject
+import platform.darwin.NSEC_PER_SEC
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_semaphore_create
+import platform.darwin.dispatch_semaphore_signal
+import platform.darwin.dispatch_semaphore_wait
+import platform.darwin.dispatch_time
+
+private class MacosLocationPermissionDelegate(
+    private val onAuthorizationChanged: (CLAuthorizationStatus) -> Unit
+) : NSObject(), CLLocationManagerDelegateProtocol {
+
+    override fun locationManagerDidChangeAuthorization(manager: CLLocationManager) {
+        onAuthorizationChanged(manager.authorizationStatus)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun locationManager(manager: CLLocationManager, didChangeAuthorizationStatus: CLAuthorizationStatus) {
+        onAuthorizationChanged(didChangeAuthorizationStatus)
+    }
+}
 
 /**
  * macOS (`:desktop:macos`) implementation of [com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl]
  * querying Darwin `AVCaptureDevice`, `CLLocationManager`, `UNUserNotificationCenter` (guarded by
- * `NSBundle.mainBundle.bundleIdentifier` so unbundled CLI/test processes never throw), and
+ * `NSBundle.mainBundle.bundleIdentifier` so unbundled CLI/test processes report denied honestly), and
  * [NSFileManager] home storage access, while honoring explicit [setPermissionOverride] entries.
  */
-class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
+internal class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
     backendToolkit = "macOS TCC / AVCaptureDevice"
 ) {
     var runtimePermissionHandler: ((PermissionId, (PermissionStatus) -> Unit) -> Unit)? = null
-    private var lastNotificationStatus: PermissionStatus = PermissionStatus.PROMPT_REQUIRED
+    private var activeLocationManager: CLLocationManager? = null
+    private var activeLocationDelegate: MacosLocationPermissionDelegate? = null
 
     override fun checkPermission(permission: PermissionId): PermissionStatus {
         check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
@@ -70,28 +94,10 @@ class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
                 }
             }
             else -> when (permission.id.lowercase()) {
-                "camera" -> mapAvStatus(
-                    try {
-                        AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo)
-                    } catch (_: Throwable) {
-                        AVAuthorizationStatusNotDetermined
-                    }
-                )
-                "microphone" -> mapAvStatus(
-                    try {
-                        AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeAudio)
-                    } catch (_: Throwable) {
-                        AVAuthorizationStatusNotDetermined
-                    }
-                )
-                "location" -> mapLocationStatus(
-                    try {
-                        CLLocationManager.authorizationStatus()
-                    } catch (_: Throwable) {
-                        kCLAuthorizationStatusNotDetermined
-                    }
-                )
-                "notifications" -> queryNotificationStatusSafely()
+                "camera" -> mapAvStatus(AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo))
+                "microphone" -> mapAvStatus(AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeAudio))
+                "location" -> mapLocationStatus(CLLocationManager.authorizationStatus())
+                "notifications" -> queryNotificationStatusSynchronously()
                 else -> throw UnsupportedBackendCapabilityException(
                     capability = "permission.${permission.id}",
                     backendName = BackendTarget.MacOS.id,
@@ -125,8 +131,12 @@ class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
             else -> when (permission.id.lowercase()) {
                 "camera" -> {
                     val current = checkPermission(permission)
-                    if (current != PermissionStatus.PROMPT_REQUIRED || !hasUsageDescription("NSCameraUsageDescription")) {
+                    if (current != PermissionStatus.PROMPT_REQUIRED) {
                         onResult(current)
+                        return
+                    }
+                    if (!hasUsageDescription("NSCameraUsageDescription")) {
+                        onResult(PermissionStatus.DENIED)
                         return
                     }
                     AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { granted ->
@@ -137,8 +147,12 @@ class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
 
                 "microphone" -> {
                     val current = checkPermission(permission)
-                    if (current != PermissionStatus.PROMPT_REQUIRED || !hasUsageDescription("NSMicrophoneUsageDescription")) {
+                    if (current != PermissionStatus.PROMPT_REQUIRED) {
                         onResult(current)
+                        return
+                    }
+                    if (!hasUsageDescription("NSMicrophoneUsageDescription")) {
+                        onResult(PermissionStatus.DENIED)
                         return
                     }
                     AVCaptureDevice.requestAccessForMediaType(AVMediaTypeAudio) { granted ->
@@ -149,26 +163,40 @@ class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
 
                 "location" -> {
                     val current = checkPermission(permission)
-                    if (current != PermissionStatus.PROMPT_REQUIRED ||
-                        !hasBundleIdentifier() ||
-                        !MacosApplicationNativeImpl.interactiveMacosGuiEnabled
-                    ) {
+                    if (current != PermissionStatus.PROMPT_REQUIRED) {
                         onResult(current)
                         return
                     }
-                    CLLocationManager().requestWhenInUseAuthorization()
-                    onResult(checkPermission(permission))
+                    val hasLocUsage = hasUsageDescription("NSLocationWhenInUseUsageDescription") ||
+                        hasUsageDescription("NSLocationUsageDescription")
+                    if (!hasLocUsage || !MacosApplicationNativeImpl.interactiveMacosGuiEnabled) {
+                        onResult(PermissionStatus.DENIED)
+                        return
+                    }
+                    val mgr = CLLocationManager()
+                    val delegate = MacosLocationPermissionDelegate { rawStatus ->
+                        val resolved = mapLocationStatus(rawStatus)
+                        if (resolved != PermissionStatus.PROMPT_REQUIRED) {
+                            activeLocationManager?.delegate = null
+                            activeLocationManager = null
+                            activeLocationDelegate = null
+                            dispatch_async(dispatch_get_main_queue()) { onResult(resolved) }
+                        }
+                    }
+                    activeLocationManager = mgr
+                    activeLocationDelegate = delegate
+                    mgr.delegate = delegate
+                    mgr.requestWhenInUseAuthorization()
                 }
 
                 "notifications" -> {
                     if (!hasBundleIdentifier()) {
-                        onResult(lastNotificationStatus)
+                        onResult(PermissionStatus.DENIED)
                         return
                     }
                     val opts = UNAuthorizationOptionAlert or UNAuthorizationOptionBadge or UNAuthorizationOptionSound
                     UNUserNotificationCenter.currentNotificationCenter().requestAuthorizationWithOptions(opts) { granted, _ ->
                         val status = if (granted) PermissionStatus.GRANTED else PermissionStatus.DENIED
-                        lastNotificationStatus = status
                         dispatch_async(dispatch_get_main_queue()) { onResult(status) }
                     }
                 }
@@ -184,6 +212,9 @@ class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
 
     override fun dispose() {
         runtimePermissionHandler = null
+        activeLocationManager?.delegate = null
+        activeLocationManager = null
+        activeLocationDelegate = null
         super.dispose()
     }
 
@@ -193,21 +224,25 @@ class MacosPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
     private fun hasUsageDescription(infoKey: String): Boolean =
         hasBundleIdentifier() && NSBundle.mainBundle.objectForInfoDictionaryKey(infoKey) != null
 
-    private fun queryNotificationStatusSafely(): PermissionStatus {
+    private fun queryNotificationStatusSynchronously(): PermissionStatus {
         if (!hasBundleIdentifier()) {
-            return lastNotificationStatus
+            return PermissionStatus.DENIED
         }
+        val sem = dispatch_semaphore_create(0)
+        var resolved = PermissionStatus.DENIED
         UNUserNotificationCenter.currentNotificationCenter().getNotificationSettingsWithCompletionHandler { settings ->
             if (settings != null) {
-                lastNotificationStatus = when (settings.authorizationStatus) {
+                resolved = when (settings.authorizationStatus) {
                     UNAuthorizationStatusAuthorized,
                     UNAuthorizationStatusProvisional -> PermissionStatus.GRANTED
                     UNAuthorizationStatusDenied -> PermissionStatus.PERMANENTLY_DENIED
                     else -> PermissionStatus.PROMPT_REQUIRED
                 }
             }
+            dispatch_semaphore_signal(sem)
         }
-        return lastNotificationStatus
+        val waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2L * NSEC_PER_SEC.toLong()))
+        return if (waited == 0L) resolved else PermissionStatus.DENIED
     }
 
     private fun mapAvStatus(status: Long): PermissionStatus = when (status) {

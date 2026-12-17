@@ -2,6 +2,7 @@ package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
 import java.io.File
+import java.io.IOException
 
 /**
  * Java Swing / JVM desktop implementation of [UserDirectoryNativeImpl]
@@ -43,7 +44,11 @@ class SwingUserDirectoryNativeImpl(
             ensureDirectoryExists()
             File(directory, sanitizeName(fileName)).writeBytes(bytes)
             true
-        } catch (_: Throwable) {
+        } catch (ex: IOException) {
+            System.err.println("SwingUserDirectoryNativeImpl: failed writing '$fileName': ${ex.message}")
+            false
+        } catch (ex: SecurityException) {
+            System.err.println("SwingUserDirectoryNativeImpl: denied writing '$fileName': ${ex.message}")
             false
         }
     }
@@ -54,7 +59,11 @@ class SwingUserDirectoryNativeImpl(
         if (!file.isFile || !file.exists()) return null
         return try {
             file.readBytes()
-        } catch (_: Throwable) {
+        } catch (ex: IOException) {
+            System.err.println("SwingUserDirectoryNativeImpl: failed reading '$fileName': ${ex.message}")
+            null
+        } catch (ex: SecurityException) {
+            System.err.println("SwingUserDirectoryNativeImpl: denied reading '$fileName': ${ex.message}")
             null
         }
     }

@@ -17,7 +17,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
  * Retained KDE dock panel group supporting tabbed (`QTabBar` + stacked content) and vertical/horizontal
  * split (`DockGroupMode`) arrangements of child [DockPanelNativeImpl]s.
  */
-open class KdeDockGroupNativeImpl(
+internal open class KdeDockGroupNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QTabWidget_DockGroup")
 ) : DesktopDockGroupNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

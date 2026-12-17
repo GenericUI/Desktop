@@ -25,7 +25,7 @@ import javax.swing.text.JTextComponent
  * [JPasswordField], scrollable multiline [JTextArea], optional field label header, translucent
  * placeholder painting, and live [DocumentListener] change callbacks.
  */
-open class SwingTextInputImpl(
+internal open class SwingTextInputImpl(
     initialMultiline: Boolean = false,
     rootComponent: JPanel = JPanel(BorderLayout(0, 4)).apply { isOpaque = false },
     classPrefix: String = "form-control",
@@ -144,7 +144,7 @@ open class SwingTextInputImpl(
     override fun setFocusedState(focused: Boolean) {
         val effective = focused && isEnabled() && isEffectivelyFocusableInSwing()
         focusedStateVal = effective
-        com.nexustools.genericui.event.InputFocusManager.isNativeTextInputFocused = effective
+        com.nexustools.genericui.event.InputFocusManager.setEditableInputFocused(effective, this)
         if (effective) {
             requestAwtFocusOnEdt(activeEditor)
         } else {
@@ -214,12 +214,12 @@ open class SwingTextInputImpl(
                     setFocusedState(false)
                     return
                 }
-                com.nexustools.genericui.event.InputFocusManager.isNativeTextInputFocused = true
+                com.nexustools.genericui.event.InputFocusManager.setEditableInputFocused(true, this@SwingTextInputImpl)
                 setFocusedState(true)
             }
 
             override fun focusLost(e: FocusEvent?) {
-                com.nexustools.genericui.event.InputFocusManager.isNativeTextInputFocused = false
+                com.nexustools.genericui.event.InputFocusManager.setEditableInputFocused(false, this@SwingTextInputImpl)
                 setFocusedState(false)
             }
         })
@@ -263,6 +263,12 @@ open class SwingTextInputImpl(
                 paintPlaceholderIfEmpty(this, g)
             }
         }
+    }
+
+    override fun dispose() {
+        com.nexustools.genericui.event.InputFocusManager.setEditableInputFocused(false, this)
+        activeEditor.document.removeDocumentListener(documentListener)
+        super.dispose()
     }
 
     private fun paintPlaceholderIfEmpty(comp: JTextComponent, g: Graphics) {

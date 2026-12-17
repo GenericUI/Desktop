@@ -58,6 +58,17 @@ import kotlin.math.ceil
  */
 object Win32RetainedControlSupport {
 
+    private var focusTransitionDepth: Int = 0
+
+    fun <T> withFocusTransition(block: () -> T): T {
+        focusTransitionDepth++
+        return try {
+            block()
+        } finally {
+            focusTransitionDepth--
+        }
+    }
+
     private data class TextMeasureCacheKey(
         val text: String,
         val fontKey: Long,
@@ -140,6 +151,7 @@ object Win32RetainedControlSupport {
         }
 
         val currentHostHwnd = handle.hwnd ?: parentHwnd
+        childHandle.desiredZIndex = base.nativeWidget.effectiveZIndex()
         Win32InteractiveSurfaceHwnd.ensureSurfaceChildHwnd(childHandle, base)
         val canBatchNow = handle.lastAppliedW > 0 &&
             handle.lastAppliedH > 0 &&
@@ -282,22 +294,58 @@ object Win32RetainedControlSupport {
         targetHwnd: HWND?,
         focusedRequested: Boolean
     ) {
-        if (!focusedRequested || !owner.isFocusedState() || !owner.isEnabled() || !owner.isFocusable()) return
+        if (focusTransitionDepth > 0) return
         val hwnd = targetHwnd ?: return
+        if (!focusedRequested) {
+            if (IsWindow(hwnd) != 0 && GetFocus() == hwnd) {
+                val rootHwnd = GetAncestor(hwnd, GA_ROOT.toUInt())
+                val parking = Win32ControlMessageRouter.getOrCreateParkingHwnd()
+                withFocusTransition {
+                    if (rootHwnd != null &&
+                        rootHwnd != hwnd &&
+                        rootHwnd != parking &&
+                        IsWindow(rootHwnd) != 0 &&
+                        IsWindowVisible(rootHwnd) != 0
+                    ) {
+                        SetFocus(rootHwnd)
+                    } else {
+                        SetFocus(null)
+                    }
+                }
+            }
+            return
+        }
+        if (!owner.isFocusedState() || !owner.isEnabled() || !owner.isFocusable()) return
         if (IsWindow(hwnd) == 0 || IsWindowEnabled(hwnd) == 0 || IsWindowVisible(hwnd) == 0) return
         if (GetFocus() == hwnd) return
         val rootHwnd = GetAncestor(hwnd, GA_ROOT.toUInt())
         val parking = Win32ControlMessageRouter.getOrCreateParkingHwnd()
-        if (rootHwnd != null && rootHwnd != parking && IsWindow(rootHwnd) != 0 && IsWindowVisible(rootHwnd) != 0) {
-            if (GetActiveWindow() != rootHwnd) {
-                SetActiveWindow(rootHwnd)
+        withFocusTransition {
+            if (rootHwnd != null && rootHwnd != parking && IsWindow(rootHwnd) != 0 && IsWindowVisible(rootHwnd) != 0) {
+                if (GetActiveWindow() != rootHwnd) {
+                    SetActiveWindow(rootHwnd)
+                }
             }
+            SetFocus(hwnd)
         }
-        SetFocus(hwnd)
     }
 
     fun onZIndexChanged(handle: Win32HwndHandle, zIndex: Int) {
         Win32ControlMessageRouter.applyZIndex(handle, zIndex)
+        val parentContainer = handle.parentWidget?.attributes?.get("nativeImpl") as? DesktopBaseContainerNativeImpl<*>
+        parentContainer?.onChildZIndexInvalidated()
+        val parentHandle = handle.parentWidget as? Win32HwndHandle
+        val parentHwnd = parentHandle?.hwnd ?: handle.parentHwnd
+        if (parentContainer != null && parentHandle != null && parentHwnd != null &&
+            parentHandle.lastAppliedW > 0 && parentHandle.lastAppliedH > 0
+        ) {
+            Win32ControlMessageRouter.layoutChildrenBatch(
+                parentHwnd,
+                parentContainer.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
+            )
+            InvalidateRect(parentHwnd, null, 0)
+        }
+        Win32NativeWindowHost.requestCoalescedNonOverlayLayoutSync()
     }
 
     fun onStyleSynced(

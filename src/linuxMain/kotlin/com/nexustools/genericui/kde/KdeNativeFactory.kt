@@ -131,6 +131,7 @@ class KdeNativeFactory : NativeFactory {
     }
 
     init {
+        configureKNodeRuntime(KNodeEventLoop.default)
         DesktopImageCodecHooks.install(backendName)
         ImageLoader.activeNativeCodec = imageCodec
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
@@ -278,13 +279,19 @@ class KdeNativeFactory : NativeFactory {
     override fun createAnimationScheduler(): AnimationNativeImpl = KdeAnimationNativeImpl()
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        LinuxPermissionManagerNativeImpl()
+        LinuxPermissionManagerNativeImpl(backendTarget.id)
 
     override fun createSystemTray(): SystemTrayNativeImpl = KdeSystemTrayNativeImpl()
 
     override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = LinuxScreenWakeLockNativeImpl()
 
-    override fun createClipboardService(): ClipboardService = LinuxClipboardService()
+    override fun createClipboardService(): ClipboardService = LinuxClipboardService(
+        backendDisplayName = backendTarget.displayName,
+        isToolkitAvailable = { KdeDynamicBindings.hasQClipboard() },
+        readToolkitText = { KdeDynamicBindings.getQClipboardText() },
+        writeToolkitText = { text -> KdeDynamicBindings.setQClipboardText(text) },
+        clearToolkitClipboard = { KdeDynamicBindings.clearQClipboard() }
+    )
 
     override fun createSecureCredentialStore(serviceName: String): SecureCredentialStoreNativeImpl =
         LinuxSecretSecureCredentialStoreNativeImpl(serviceName)

@@ -13,7 +13,7 @@ import platform.windows.InvalidateRect
 /**
  * Retained Win32 child `HWND` implementation (`"GenericUIBookContainerW"`) for paginated `BookContainer` documents.
  */
-class WindowsBookContainerNativeImpl(
+internal class WindowsBookContainerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIBookContainerW")
 ) : DesktopBookContainerNativeImpl<Win32HwndHandle>(widget) {
 

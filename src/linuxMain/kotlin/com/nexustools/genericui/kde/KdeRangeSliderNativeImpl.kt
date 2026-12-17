@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  * Retained KDE slider control backed by Qt 6 horizontal **`QSlider`**, mapping continuous
  * floating-point `[minVal..maxVal]` ranges accurately onto discrete Qt slider steps.
  */
-class KdeRangeSliderNativeImpl(
+internal class KdeRangeSliderNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QSlider")
 ) : DesktopRangeSliderNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

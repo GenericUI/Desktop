@@ -6,7 +6,7 @@ import com.nexustools.genericui.geometry.Rect
 /**
  * macOS implementation of floating dock tool windows (`NSPanel`).
  */
-class MacosDockWindowNativeImpl : DesktopDockWindowNativeImpl<MacosViewHandle>(
+internal class MacosDockWindowNativeImpl : DesktopDockWindowNativeImpl<MacosViewHandle>(
     nativeWidget = MacosViewHandle(
         objcClassName = "NSPanel",
         styleMask = MacosViewHandle.NSWindowStyleMaskTitled or

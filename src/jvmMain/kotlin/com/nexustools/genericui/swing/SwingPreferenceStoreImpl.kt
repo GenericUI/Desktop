@@ -9,6 +9,8 @@ import com.nexustools.knode.codecs.BinaryPlist
 import com.nexustools.knode.codecs.BinaryValue
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.ClosedWatchServiceException
 import java.nio.file.FileSystems
 import java.nio.file.StandardWatchEventKinds
 import java.nio.file.WatchKey
@@ -257,11 +259,15 @@ class SwingPreferenceStoreImpl(
         }
         try {
             wk?.cancel()
-        } catch (_: Throwable) {
+        } catch (ex: ClosedWatchServiceException) {
+            // WatchService already closed during shutdown.
+        } catch (ex: SecurityException) {
+            System.err.println("SwingPreferenceStoreImpl: denied cancelling WatchKey: ${ex.message}")
         }
         try {
             ws?.close()
-        } catch (_: Throwable) {
+        } catch (ex: IOException) {
+            System.err.println("SwingPreferenceStoreImpl: failed closing WatchService: ${ex.message}")
         }
     }
 
@@ -276,7 +282,7 @@ class SwingPreferenceStoreImpl(
         } ?: return
         val events = try {
             wk.pollEvents()
-        } catch (_: Throwable) {
+        } catch (ex: ClosedWatchServiceException) {
             null
         } ?: return
         for (ev in events) {
@@ -324,7 +330,8 @@ class SwingPreferenceStoreImpl(
         }
         try {
             wk.reset()
-        } catch (_: Throwable) {
+        } catch (ex: ClosedWatchServiceException) {
+            // WatchService closed concurrently.
         }
     }
 
@@ -346,7 +353,12 @@ class SwingPreferenceStoreImpl(
                     watchKey = wk
                 }
             }
-        } catch (_: Throwable) {
+        } catch (ex: IOException) {
+            System.err.println("SwingPreferenceStoreImpl: WatchService initialization failed for '${directory.path}': ${ex.message}")
+        } catch (ex: UnsupportedOperationException) {
+            System.err.println("SwingPreferenceStoreImpl: filesystem WatchService unsupported for '${directory.path}': ${ex.message}")
+        } catch (ex: SecurityException) {
+            System.err.println("SwingPreferenceStoreImpl: WatchService denied for '${directory.path}': ${ex.message}")
         }
     }
 
@@ -442,7 +454,11 @@ class SwingPreferenceStoreImpl(
         if (file.isFile) {
             try {
                 file.readBytes()
-            } catch (_: Throwable) {
+            } catch (ex: IOException) {
+                System.err.println("SwingPreferenceStoreImpl: failed reading '${file.path}': ${ex.message}")
+                null
+            } catch (ex: SecurityException) {
+                System.err.println("SwingPreferenceStoreImpl: denied reading '${file.path}': ${ex.message}")
                 null
             }
         } else {
@@ -457,7 +473,11 @@ class SwingPreferenceStoreImpl(
             fos.fd.sync()
         }
         true
-    } catch (_: Throwable) {
+    } catch (ex: IOException) {
+        System.err.println("SwingPreferenceStoreImpl: failed syncing '${file.path}': ${ex.message}")
+        false
+    } catch (ex: SecurityException) {
+        System.err.println("SwingPreferenceStoreImpl: denied writing '${file.path}': ${ex.message}")
         false
     }
 

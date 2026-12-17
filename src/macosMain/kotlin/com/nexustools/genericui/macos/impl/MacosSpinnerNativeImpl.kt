@@ -23,7 +23,7 @@ import kotlin.math.ceil
 /**
  * macOS AppKit retained spinning [NSProgressIndicator] implementation of [DesktopSpinnerNativeImpl].
  */
-class MacosSpinnerNativeImpl(
+internal class MacosSpinnerNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopSpinnerNativeImpl<MacosViewHandle>(nativeWidget) {
 

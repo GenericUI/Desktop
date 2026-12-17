@@ -67,10 +67,10 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
                 }
             }
             onKeyPress = { _, info ->
-                dispatchWindowKeyDown(KdePainterSupport.toKeyEvent(info, null))
+                dispatchWindowKeyDown(KdePainterSupport.toKeyEvent(info, null), dispatchToDescendants = false)
             }
             onKeyRelease = { _, info ->
-                dispatchKeyUp(KdePainterSupport.toKeyEvent(info, null))
+                invokeDirectKeyUp(KdePainterSupport.toKeyEvent(info, null))
                 false
             }
             onClose = { _ ->
@@ -228,7 +228,7 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
 
     internal fun syncTitleBarDerivedAttributes() {
         var flags = if (isToolModalWindow) KdeDynamicBindings.WINDOW_TOOL else KdeDynamicBindings.WINDOW_WINDOW
-        if (isUndecorated()) flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
+        if (isUndecorated() && !isFullscreen()) flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
         if (alwaysOnTopFlag || alwaysOnTopOfOwner) flags = flags or KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT
         nativeWidget.kdeWindowFlags = flags
         nativeWidget.attributes["kdeWindowFlags"] = flags
@@ -370,16 +370,23 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
         }
     }
 
-    internal fun dispatchWindowKeyDown(event: KeyEvent): Boolean {
+    internal fun dispatchWindowKeyDown(event: KeyEvent, dispatchToDescendants: Boolean = true): Boolean {
+        if (nativeWidget.enabled && dispatchShortcutKeyDown(event)) {
+            return true
+        }
         if (nativeWidget.enabled && !event.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(event)) {
             return true
         }
-        super.dispatchKeyDown(event)
-        return false
+        if (dispatchToDescendants) {
+            super.dispatchKeyDown(event)
+        } else {
+            invokeDirectKeyDown(event)
+        }
+        return event.isPropagationStopped || event.isDefaultPrevented
     }
 
     override fun dispatchKeyDown(event: KeyEvent) {
-        dispatchWindowKeyDown(event)
+        dispatchWindowKeyDown(event, dispatchToDescendants = true)
     }
 
     override fun closeWindow() {

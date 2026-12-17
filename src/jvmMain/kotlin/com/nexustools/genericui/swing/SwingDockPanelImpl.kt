@@ -23,7 +23,7 @@ import kotlinx.coroutines.Job
  * Java Swing [DockPanelNativeImpl] with theme-aware header styling, action buttons, collapse
  * support, and flexbox multi-child [contentPanel].
  */
-class SwingDockPanelImpl : SwingBaseContainerNativeImpl(
+internal class SwingDockPanelImpl : SwingBaseContainerNativeImpl(
     JPanel(BorderLayout()).apply { isOpaque = false },
     "dock-panel"
 ), DockPanelNativeImpl<JComponent> {

@@ -33,7 +33,7 @@ internal class MacosFlippedDockView(
 /**
  * macOS AppKit retained [NSView] implementation of [DesktopDockWorkspaceNativeImpl].
  */
-class MacosDockWorkspaceNativeImpl(
+internal class MacosDockWorkspaceNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopDockWorkspaceNativeImpl<MacosViewHandle>(nativeWidget) {
 

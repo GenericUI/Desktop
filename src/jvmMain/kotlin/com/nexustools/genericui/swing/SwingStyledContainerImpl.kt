@@ -43,7 +43,7 @@ import kotlin.math.sin
  * Java Swing `JPanel` implementation of [StyledContainerNativeImpl] with Java2D translucent RGBA,
  * [Gradient.LinearGradient] / [Gradient.RadialGradient], and rounded border rendering.
  */
-class SwingStyledContainerImpl(
+internal class SwingStyledContainerImpl(
     classPrefix: String = "styled-container",
     val tagName: String = "div"
 ) : SwingContainerImpl(
@@ -176,7 +176,7 @@ class SwingStyledContainerImpl(
         }
     }
 
-    protected fun applyStyledVisuals(visuals: StyledVisualSpec) {
+    protected fun applyStyledVisuals(visuals: StyledVisualSpec, forceApplyOpacity: Boolean = false) {
         val effBackdrop = SwingSurfacePaintUtil.resolveEffectiveBackdropFilter(this, visuals)
         nativeWidget.putClientProperty("backdropBlurPx", visuals.backdropBlurPx)
         nativeWidget.putClientProperty("backdropFilter", effBackdrop ?: visuals.backdropFilter)
@@ -207,13 +207,7 @@ class SwingStyledContainerImpl(
                 c.a.coerceIn(0, 255)
             )
         }
-        val computedOpacity = lastAppliedComputedOpacity
-        val preserveTransitionOpacity = computedOpacity != null &&
-            visuals.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
-        if (!preserveTransitionOpacity) {
-            visuals.opacity?.let { setOpacityInternal(it) }
-        }
+        syncStyledVisualOpacity(visuals.opacity, forceApplyOpacity)
         visuals.padding?.let { p -> setPaddingInternal(p) }
         if (visuals.widthPx != null || visuals.heightPx != null) {
             setPreferredSizeInternal(com.nexustools.genericui.geometry.Size(visuals.widthPx ?: 0, visuals.heightPx ?: 0))
@@ -222,13 +216,15 @@ class SwingStyledContainerImpl(
         nativeWidget.repaint()
     }
 
-    protected fun syncVisualsToSwing() {
-        applyStyledVisuals(resolveCurrentVisuals())
+    protected fun syncVisualsToSwing(forceApplyOpacity: Boolean = false) {
+        applyStyledVisuals(resolveCurrentVisuals(), forceApplyOpacity = forceApplyOpacity)
     }
 
     override fun setStyledVisuals(visuals: StyledVisualSpec) {
-        styledVisuals = sanitizeIncomingStyledVisuals(visuals)
-        syncVisualsToSwing()
+        val prevOpacity = styledVisuals.opacity
+        val nextVisuals = sanitizeIncomingStyledVisuals(visuals)
+        styledVisuals = nextVisuals
+        syncVisualsToSwing(forceApplyOpacity = nextVisuals.opacity != prevOpacity)
     }
 
     override fun getStyledVisuals(): StyledVisualSpec {
@@ -294,7 +290,10 @@ class SwingStyledContainerImpl(
 
     override fun applyComputedStyle(style: ComputedStyle) {
         super.applyComputedStyle(style)
-        syncVisualsToSwing()
+        if (lastComponentStyle?.opacity == null && styledVisuals.opacity != null) {
+            styledVisuals = styledVisuals.copy(opacity = lastAppliedComputedOpacity)
+        }
+        syncVisualsToSwing(forceApplyOpacity = true)
     }
 
     override fun applyComponentStyle(style: ComponentStyle) {

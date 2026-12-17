@@ -22,7 +22,7 @@ import javax.swing.JComponent
  * visual states, opacity, `cursor: none`, `pointer-events: none` hit-test pass-through, and
  * backdrop-filter blur.
  */
-class SwingStyledComponentImpl(
+internal class SwingStyledComponentImpl(
     classPrefix: String = "styled-component",
     val tagName: String = "genericui:styled-component"
 ) : SwingBaseNativeImpl(
@@ -145,7 +145,7 @@ class SwingStyledComponentImpl(
         }
     }
 
-    private fun syncCurrentVisuals() {
+    private fun syncCurrentVisuals(forceApplyOpacity: Boolean = false) {
         val current = resolveCurrentVisuals()
         val effBackdrop = SwingSurfacePaintUtil.resolveEffectiveBackdropFilter(this, current)
         nativeWidget.isOpaque = false
@@ -168,13 +168,7 @@ class SwingStyledComponentImpl(
         current.textColor?.let { c ->
             nativeWidget.foreground = Color(c.r.coerceIn(0, 255), c.g.coerceIn(0, 255), c.b.coerceIn(0, 255), c.a.coerceIn(0, 255))
         }
-        val computedOpacity = lastAppliedComputedOpacity
-        val preserveTransitionOpacity = computedOpacity != null &&
-            current.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
-        if (!preserveTransitionOpacity) {
-            current.opacity?.let { setOpacityInternal(it) }
-        }
+        syncStyledVisualOpacity(current.opacity, forceApplyOpacity)
         current.padding?.let { pad ->
             nativeWidget.border = BorderFactory.createEmptyBorder(pad.top, pad.left, pad.bottom, pad.right)
         }
@@ -189,8 +183,10 @@ class SwingStyledComponentImpl(
     }
 
     override fun setStyledVisuals(visuals: StyledVisualSpec) {
-        baseVisuals = sanitizeIncomingStyledVisuals(visuals)
-        syncCurrentVisuals()
+        val prevOpacity = baseVisuals.opacity
+        val nextVisuals = sanitizeIncomingStyledVisuals(visuals)
+        baseVisuals = nextVisuals
+        syncCurrentVisuals(forceApplyOpacity = nextVisuals.opacity != prevOpacity)
     }
 
     override fun getStyledVisuals(): StyledVisualSpec = baseVisuals
@@ -262,7 +258,10 @@ class SwingStyledComponentImpl(
 
     override fun applyComputedStyle(style: ComputedStyle) {
         super<SwingBaseNativeImpl>.applyComputedStyle(style)
-        syncCurrentVisuals()
+        if (lastComponentStyle?.opacity == null && baseVisuals.opacity != null) {
+            baseVisuals = baseVisuals.copy(opacity = lastAppliedComputedOpacity)
+        }
+        syncCurrentVisuals(forceApplyOpacity = true)
     }
 
     override fun applyComponentStyle(style: ComponentStyle) {

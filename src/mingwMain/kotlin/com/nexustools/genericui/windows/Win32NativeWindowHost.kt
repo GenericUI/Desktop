@@ -6,6 +6,7 @@ import com.nexustools.genericui.animation.Animator
 import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.core.AbstractComponent
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
@@ -82,6 +83,9 @@ import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import platform.posix.fflush
+import platform.posix.fprintf
+import platform.posix.stderr
 import platform.windows.AdjustWindowRectEx
 import platform.windows.AppendMenuW
 import platform.windows.BITMAPINFO
@@ -114,14 +118,19 @@ import platform.windows.GetClientRect
 import platform.windows.GetClipBox
 import platform.windows.GetCurrentThreadId
 import platform.windows.GetCursorPos
+import platform.windows.GetFocus
 import platform.windows.GetMessageW
 import platform.windows.GetModuleHandleW
 import platform.windows.GetMonitorInfoW
 import platform.windows.GetParent
 import platform.windows.GetSystemMetrics
+import platform.windows.GetWindow
 import platform.windows.GetWindowLongPtrW
 import platform.windows.GetWindowPlacement
 import platform.windows.GetWindowRect
+import platform.windows.GW_CHILD
+import platform.windows.GW_HWNDLAST
+import platform.windows.GW_HWNDPREV
 import platform.windows.HBRUSH
 import platform.windows.HDC
 import platform.windows.HICON
@@ -155,6 +164,7 @@ import platform.windows.IDC_SIZENWSE
 import platform.windows.IDC_SIZEWE
 import platform.windows.IDI_APPLICATION
 import platform.windows.IMAGE_ICON
+import platform.windows.IntersectClipRect
 import platform.windows.InvalidateRect
 import platform.windows.IsChild
 import platform.windows.IsIconic
@@ -175,11 +185,15 @@ import platform.windows.MF_GRAYED
 import platform.windows.MF_POPUP
 import platform.windows.MF_SEPARATOR
 import platform.windows.MF_STRING
+import platform.windows.RestoreDC
+import platform.windows.SaveDC
+import platform.windows.SetViewportOrgEx
 import platform.windows.MINMAXINFO
 import platform.windows.MONITORINFO
 import platform.windows.MONITOR_DEFAULTTOPRIMARY
 import platform.windows.MSG
 import platform.windows.MonitorFromWindow
+import platform.windows.MsgWaitForMultipleObjects
 import platform.windows.NULLREGION
 import platform.windows.PAINTSTRUCT
 import platform.windows.PM_REMOVE
@@ -189,6 +203,7 @@ import platform.windows.PostMessageW
 import platform.windows.PostQuitMessage
 import platform.windows.PostThreadMessageW
 import platform.windows.PrintWindow
+import platform.windows.QS_ALLINPUT
 import platform.windows.QueryPerformanceCounter
 import platform.windows.QueryPerformanceFrequency
 import platform.windows.RECT
@@ -236,14 +251,12 @@ import platform.windows.SetWindowPlacement
 import platform.windows.SetWindowPos
 import platform.windows.SetWindowTextW
 import platform.windows.ShowWindow
-import platform.windows.Sleep
 import platform.windows.SystemParametersInfoW
 import platform.windows.TranslateMessage
 import platform.windows.UINT
 import platform.windows.UpdateWindow
 import platform.windows.WINDOWPLACEMENT
 import platform.windows.VK_ESCAPE
-import platform.windows.VK_F11
 import platform.windows.WindowFromPoint
 import platform.windows.WMSZ_BOTTOM
 import platform.windows.WMSZ_BOTTOMLEFT
@@ -274,6 +287,7 @@ import platform.windows.WM_LBUTTONDOWN
 import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_MBUTTONDOWN
 import platform.windows.WM_MBUTTONUP
+import platform.windows.WM_MENUCHAR
 import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
 import platform.windows.WM_MOUSEWHEEL
@@ -298,7 +312,10 @@ import platform.windows.WM_SETICON
 import platform.windows.WM_SETTINGCHANGE
 import platform.windows.WM_SIZE
 import platform.windows.WM_SIZING
+import platform.windows.WM_SYSCHAR
 import platform.windows.WM_SYSCOMMAND
+import platform.windows.WM_SYSKEYDOWN
+import platform.windows.WM_SYSKEYUP
 import platform.windows.WM_THEMECHANGED
 import platform.windows.WM_TIMER
 import platform.windows.WM_VSCROLL
@@ -396,7 +413,7 @@ object Win32NativeWindowHost {
     private val ownedWindowIconsByHwnd = HashMap<Long, Pair<HICON?, HICON?>>()
     private val activeHostWmSizeHwnds = HashSet<Long>()
     private val sizeMoveSessionsByHwnd = HashMap<Long, PointerDragSession>()
-    private val cachedHostSolidBrushes = HashMap<UInt, HBRUSH>()
+    private val cachedHostSolidBrushes = Win32LruGdiCache<UInt, HBRUSH>(128) { DeleteObject(it) }
     private val fallbackWicCodec: WindowsWicImageCodecNativeImpl by lazy { WindowsWicImageCodecNativeImpl() }
     private var messageLoopThreadId: UInt = 0u
     private val layoutSyncPosted = kotlin.concurrent.AtomicInt(0)
@@ -533,7 +550,8 @@ object Win32NativeWindowHost {
                 isToolWindow = winImpl.isToolModalWindow,
                 extendTopPx = getMainWindowTitleBarHeight(winImpl),
                 isDark = dark,
-                kind = winImpl.titleBarKind
+                kind = winImpl.titleBarKind,
+                doNotRound = winImpl.isUndecorated()
             )
             return
         }
@@ -1191,7 +1209,15 @@ object Win32NativeWindowHost {
                         }
                     }
                 },
-                onError = {}
+                onError = { err ->
+                    fprintf(
+                        stderr,
+                        "[GenericUI][Win32Window] Failed to load window icon '%s': %s\n",
+                        trimmed,
+                        err.message ?: err.toString()
+                    )
+                    fflush(stderr)
+                }
             )?.let { job ->
                 windowIconLoadJobsByHwnd[hwndKey] = job
             }
@@ -1244,6 +1270,9 @@ object Win32NativeWindowHost {
         val (desiredStyle, desiredEx) = computeDesiredWindowStyle(windowImpl)
         SetWindowLongPtrW(hwnd, GWL_STYLE, desiredStyle)
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desiredEx)
+        Win32DwmUxThemeBridge.invalidateWindowDwmState(hwnd)
+        Win32DwmUxThemeBridge.applyWindowCornerPreference(hwnd, doNotRound = undecorated)
+        applyWindowsImmersiveTitleBarTheme(hwnd, isEffectivelyDarkTheme())
         SetWindowPos(hwnd, null, 0, 0, 0, 0, (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED).toUInt())
         layoutAndSyncWindowChildren(hwnd)
         InvalidateRect(hwnd, null, 0)
@@ -1543,6 +1572,8 @@ object Win32NativeWindowHost {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex)
                 SetWindowPos(hwnd, null, 0, 0, 0, 0, (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED).toUInt())
             }
+            Win32DwmUxThemeBridge.invalidateWindowDwmState(hwnd)
+            Win32DwmUxThemeBridge.applyWindowCornerPreference(hwnd, doNotRound = windowImpl.isUndecorated())
             applyWindowsImmersiveTitleBarTheme(hwnd, isEffectivelyDarkTheme())
             layoutAndSyncWindowChildren(hwnd)
             RedrawWindow(
@@ -2115,8 +2146,8 @@ object Win32NativeWindowHost {
     }
 
     private fun obtainHostSolidBrush(colorRef: UInt): HBRUSH? {
-        cachedHostSolidBrushes[colorRef]?.let { return it }
-        return CreateSolidBrush(colorRef)?.also { cachedHostSolidBrushes[colorRef] = it }
+        cachedHostSolidBrushes.get(colorRef)?.let { return it }
+        return CreateSolidBrush(colorRef)?.also { cachedHostSolidBrushes.put(colorRef, it) }
     }
 
     fun paintWindow(hwnd: HWND) {
@@ -2383,7 +2414,48 @@ object Win32NativeWindowHost {
                     dispatchActiveVBlankWidgets()
                 }
                 if (nowUs >= endUs) break
-                Sleep(1u)
+                val remainingMs = ((endUs - nowUs) / 1000L).coerceAtLeast(1L)
+                val waitMs = if (dispatchVBlank) {
+                    val untilVBlankMs = ((lastVBlankUs + intervalUs - nowUs) / 1000L).coerceAtLeast(1L)
+                    minOf(remainingMs, untilVBlankMs)
+                } else {
+                    remainingMs
+                }.coerceIn(1L, 50L)
+                MsgWaitForMultipleObjects(0u, null, 0, waitMs.toUInt(), QS_ALLINPUT.toUInt())
+            }
+        }
+    }
+
+    private fun drainMessagesUntilQuiet(maxWaitMs: Long = 16L) {
+        val deadlineUs = nowMicros() + maxWaitMs.coerceAtLeast(0L) * 1000L
+        memScoped {
+            val msg = alloc<MSG>()
+            while (true) {
+                var drainedAny = false
+                while (PeekMessageW(msg.ptr, null, 0u, 0u, PM_REMOVE.toUInt()) != 0) {
+                    drainedAny = true
+                    if (msg.message == 0x0012u /* WM_QUIT */) {
+                        PostQuitMessage(msg.wParam.toInt())
+                        return
+                    }
+                    if (msg.hwnd == null) {
+                        if (msg.message == WM_APP_UI_DISPATCH) {
+                            WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
+                            continue
+                        }
+                        if (msg.message == WM_APP_LAYOUT_SYNC) {
+                            flushPendingNonOverlayLayoutSyncIfNeeded()
+                            continue
+                        }
+                    }
+                    TranslateMessage(msg.ptr)
+                    DispatchMessageW(msg.ptr)
+                    if (nowMicros() >= deadlineUs) return
+                }
+                val remainingMs = ((deadlineUs - nowMicros()) / 1000L)
+                if (drainedAny || remainingMs <= 0L) return
+                val waitRes = MsgWaitForMultipleObjects(0u, null, 0, remainingMs.coerceAtMost(16L).toUInt(), QS_ALLINPUT.toUInt())
+                if (waitRes != 0u /* WAIT_OBJECT_0 */) return
             }
         }
     }
@@ -2413,28 +2485,47 @@ object Win32NativeWindowHost {
         simulateMouseWheel(clientX, clientY, deltaY, hwnd)
     }
 
-    fun handleKeyDown(hwnd: HWND, vk: Int): Boolean {
+    fun handleKeyDown(
+        hwnd: HWND,
+        vk: Int,
+        lParam: LPARAM = 0L,
+        isSysKey: Boolean = false
+    ): Boolean {
         val winImpl = resolveWindowForHwnd(hwnd)
         if (vk == VK_ESCAPE) {
             dialogHwnds.entries.lastOrNull()?.key?.let { dlg ->
                 dlg.closeDialog()
                 return true
             }
-            if (winImpl != null && isFullscreenForWindow(hwnd, winImpl)) {
-                winImpl.setFullscreen(false)
-                winImpl.setFullscreenElement(null)
-                winImpl.notifyHostFullscreenExited()
-                return true
+        }
+        val focusedHwnd = GetFocus()
+        val isTargetTextInput = Win32KeyTranslator.isHwndTextInput(focusedHwnd) ||
+            InputFocusManager.isTypingInTextInput
+        val keyEvent = Win32KeyTranslator.translate(
+            vk = vk,
+            lParam = lParam,
+            isTargetTextInput = isTargetTextInput,
+            isKeyDown = true
+        )
+        if (winImpl != null && winImpl.dispatchShortcutKeyDown(keyEvent)) {
+            if (isSysKey) {
+                Win32KeyTranslator.markSuppressedSysChar(hwnd, hwnd)
             }
-        } else if (vk == VK_F11 && !InputFocusManager.isTypingInTextInput && winImpl != null) {
-            winImpl.setFullscreen(!winImpl.isFullscreen())
             return true
         }
-        val keyEvent = KeyEvent(key = "Key$vk", keyCode = vk)
         if (WindowInputHooks.dispatchGlobalKeyEvent(keyEvent)) {
+            if (isSysKey) {
+                Win32KeyTranslator.markSuppressedSysChar(hwnd, hwnd)
+            }
             return true
         }
         winImpl?.dispatchKeyDown(keyEvent)
+        if (keyEvent.isDefaultPrevented || (isSysKey && keyEvent.isPropagationStopped)) {
+            if (isSysKey) {
+                Win32KeyTranslator.markSuppressedSysChar(hwnd, hwnd)
+            }
+            return true
+        }
         return false
     }
 
@@ -2579,6 +2670,48 @@ object Win32NativeWindowHost {
                 }
                 return allSentinel || allZeroRgb
             }
+            fun renderViaWmPrintTree() {
+                fun printRecursive(curHwnd: HWND, depth: Int) {
+                    if (depth >= 32 || IsWindow(curHwnd) == 0 || IsWindowVisible(curHwnd) == 0) return
+                    val curRect = alloc<RECT>()
+                    if (GetWindowRect(curHwnd, curRect.ptr) == 0) return
+                    val wx = curRect.left - wr.left
+                    val wy = curRect.top - wr.top
+                    val wRight = curRect.right - wr.left
+                    val wBottom = curRect.bottom - wr.top
+                    if (wRight <= wx || wBottom <= wy) return
+
+                    val saved = SaveDC(memDc)
+                    try {
+                        IntersectClipRect(memDc, wx, wy, wRight, wBottom)
+                        SetViewportOrgEx(memDc, wx, wy, null)
+                        SendMessageW(curHwnd, 0x0317u /* WM_PRINT */, memDc.toLong().toULong(), 0x0000000EL /* PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND */)
+                        val cPt = alloc<POINT>()
+                        cPt.x = 0
+                        cPt.y = 0
+                        platform.windows.ClientToScreen(curHwnd, cPt.ptr)
+                        val cx = cPt.x - wr.left
+                        val cy = cPt.y - wr.top
+                        SetViewportOrgEx(memDc, cx, cy, null)
+                        SendMessageW(curHwnd, 0x0318u /* WM_PRINTCLIENT */, memDc.toLong().toULong(), 0x00000006L /* PRF_CLIENT | PRF_ERASEBKGND */)
+                    } finally {
+                        if (saved != 0) RestoreDC(memDc, saved)
+                    }
+
+                    val firstChild = GetWindow(curHwnd, GW_CHILD.toUInt()) ?: return
+                    val lastChild = GetWindow(firstChild, GW_HWNDLAST.toUInt()) ?: firstChild
+                    var sib: HWND? = lastChild
+                    var guard = 0
+                    while (sib != null && guard < 256) {
+                        printRecursive(sib, depth + 1)
+                        sib = GetWindow(sib, GW_HWNDPREV.toUInt())
+                        guard++
+                    }
+                }
+                printRecursive(hwnd, 0)
+                platform.windows.GdiFlush()
+            }
+
             fillSentinel()
             var ok = PrintWindow(hwnd, memDc, PW_RENDERFULLCONTENT_FLAG) != 0
             platform.windows.GdiFlush()
@@ -2591,13 +2724,17 @@ object Win32NativeWindowHost {
                     (RDW_INVALIDATE or RDW_UPDATENOW or RDW_ALLCHILDREN).toUInt()
                 )
                 platform.windows.GdiFlush()
-                Sleep(16u)
+                drainMessagesUntilQuiet(16L)
                 ok = PrintWindow(hwnd, memDc, PW_RENDERFULLCONTENT_FLAG) != 0
                 platform.windows.GdiFlush()
                 if (!ok || isClientUntouchedOrBlank()) {
                     fillSentinel()
                     PrintWindow(hwnd, memDc, 0u)
                     platform.windows.GdiFlush()
+                    if (isClientUntouchedOrBlank()) {
+                        fillSentinel()
+                        renderViaWmPrintTree()
+                    }
                 }
             }
 
@@ -3378,14 +3515,40 @@ object Win32NativeWindowHost {
                 return null
             }
 
-            WM_KEYDOWN -> {
+            WM_KEYDOWN, WM_SYSKEYDOWN -> {
                 val vk = (wParam and 0xFFFFuL).toInt()
-                return if (handleKeyDown(hwnd, vk)) 0L else null
+                return if (handleKeyDown(hwnd, vk, lParam, isSysKey = (msgInt == WM_SYSKEYDOWN))) 0L else null
             }
 
-            WM_KEYUP -> {
+            WM_KEYUP, WM_SYSKEYUP -> {
+                if (msgInt == WM_SYSKEYUP) {
+                    Win32KeyTranslator.clearSuppressedSysChar(hwnd, hwnd)
+                }
                 val vk = (wParam and 0xFFFFuL).toInt()
-                winImpl?.dispatchKeyUp(KeyEvent(key = "Key$vk", keyCode = vk))
+                val focusedHwnd = GetFocus()
+                val isTargetTextInput = Win32KeyTranslator.isHwndTextInput(focusedHwnd) ||
+                    InputFocusManager.isTypingInTextInput
+                val keyEvent = Win32KeyTranslator.translate(
+                    vk = vk,
+                    lParam = lParam,
+                    isTargetTextInput = isTargetTextInput,
+                    isKeyDown = false
+                )
+                winImpl?.dispatchKeyUp(keyEvent)
+                return null
+            }
+
+            WM_SYSCHAR -> {
+                if (Win32KeyTranslator.consumeSuppressedSysChar(hwnd)) {
+                    return 0L
+                }
+                return null
+            }
+
+            WM_MENUCHAR -> {
+                if (Win32KeyTranslator.consumeSuppressedMenuChar(hwnd)) {
+                    return (1L shl 16)
+                }
                 return null
             }
 
@@ -3427,7 +3590,7 @@ object Win32NativeWindowHost {
             }
 
             WM_APP_TRAY_ICON.toInt() -> {
-                WindowsSystemTrayNativeImpl.handleTrayCallback(hwnd, lParam.toInt())
+                WindowsSystemTrayNativeImpl.handleTrayCallback(hwnd, lParam.toInt(), wParam.toUInt())
                 return 0L
             }
 
@@ -3653,15 +3816,8 @@ object Win32NativeWindowHost {
             return true
         }
         val attrs = widget.attributes
-        if (attrs["titlebarTabStrip"] == true ||
+        return attrs["titlebarTabStrip"] == true ||
             (attrs["data-titlebar-tab-strip"] as? String)?.equals("true", ignoreCase = true) == true
-        ) {
-            return true
-        }
-        val rawCls = attrs["class"]?.toString() ?: return false
-        return rawCls.split(' ', '\t', '\n', '\r').any {
-            it == "gui-tab-strip" || it == "gui-tab-strip--titlebar" || it == "genericui-tabbed-desktop-strip"
-        }
     }
 
     internal fun isExpandingTitleBarStripComponent(
@@ -3823,12 +3979,8 @@ object Win32NativeWindowHost {
             ?.let { resolveHwndForWindow(it)?.takeIf { h -> IsWindow(h) != 0 && IsWindowVisible(h) != 0 } }
     }
 
-    private fun isDialogFooterWidget(impl: DesktopBaseNativeImpl<*>): Boolean {
-        val w = impl.nativeWidget
-        if ("modal-footer" in w.cachedAllClassTokens) return true
-        val cls = w.attributes["class"]?.toString() ?: return false
-        return cls.split(' ', '\t', '\n', '\r').any { it == "modal-footer" }
-    }
+    private fun isDialogFooterWidget(impl: DesktopBaseNativeImpl<*>): Boolean =
+        "modal-footer" in impl.nativeWidget.cachedAllClassTokens
 
     private fun isDialogChildVisible(impl: DesktopBaseNativeImpl<*>): Boolean {
         val w = impl.nativeWidget
@@ -4147,45 +4299,57 @@ object Win32NativeWindowHost {
         val lastDot = withoutScheme.lastIndexOf('.')
         val withoutSchemeStem = if (lastDot > lastSlash) withoutScheme.substring(0, lastDot) else withoutScheme
         val leafStem = withoutSchemeStem.substringAfterLast('/')
-        val resolver = WindowsResourceResolverImpl()
+        val createdFactoryResolver = GenericUI.activeFactory?.createResourceResolver()
+        val resolver = (createdFactoryResolver as? WindowsResourceResolverImpl) ?: WindowsResourceResolverImpl()
 
-        fun bytesForResource(resId: ResourceID): ByteArray? {
-            ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-            resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-            return null
-        }
-
-        Resources.getDrawable(clean)?.let { drawable ->
-            bytesForResource(drawable.resId)?.let { return it }
-        }
-        val matchedId = Resources.activeTable.findResourceId(clean)
-            ?: Resources.activeTable.findResourceId(ResourceType.DRAWABLE, clean)
-        if (matchedId != null) {
-            bytesForResource(matchedId)?.let { return it }
-        }
-        val allowBareNameMatch = !withoutScheme.contains('/')
-        for (drawable in Resources.activeTable.allDrawables()) {
-            val id = drawable.resId
-            val matches = ("res://${id.canonicalStem}").equals(clean, ignoreCase = true) ||
-                ("res://${id.type.directoryName}/${id.name}").equals(clean, ignoreCase = true) ||
-                id.canonicalRelativePath.equals(withoutScheme, ignoreCase = true) ||
-                id.canonicalStem.equals(withoutSchemeStem, ignoreCase = true) ||
-                id.nativeResourceKey.equals(withoutScheme, ignoreCase = true) ||
-                id.flatName.equals(withoutSchemeStem, ignoreCase = true) ||
-                (allowBareNameMatch && leafStem.isNotEmpty() && id.name.equals(leafStem, ignoreCase = true))
-            if (matches) {
-                bytesForResource(id)?.let { return it }
+        try {
+            resolver.parseEmbeddedResourceKey(iconPath)?.let { (group, key) ->
+                resolver.lookupEmbeddedResourceBytes(group, key)?.takeIf { it.isNotEmpty() }?.let { return it }
             }
-        }
 
-        return resolver.resolveBytes(
-            ResourceID(
-                id = 0,
-                type = ResourceType.DRAWABLE,
-                name = leafStem,
-                relativePath = withoutScheme
-            )
-        )?.takeIf { it.isNotEmpty() }
+            fun bytesForResource(resId: ResourceID): ByteArray? {
+                ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
+                resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
+                return null
+            }
+
+            Resources.getDrawable(clean)?.let { drawable ->
+                bytesForResource(drawable.resId)?.let { return it }
+            }
+            val matchedId = Resources.activeTable.findResourceId(clean)
+                ?: Resources.activeTable.findResourceId(ResourceType.DRAWABLE, clean)
+            if (matchedId != null) {
+                bytesForResource(matchedId)?.let { return it }
+            }
+            val allowBareNameMatch = !withoutScheme.contains('/')
+            for (drawable in Resources.activeTable.allDrawables()) {
+                val id = drawable.resId
+                val matches = ("res://${id.canonicalStem}").equals(clean, ignoreCase = true) ||
+                    ("res://${id.type.directoryName}/${id.name}").equals(clean, ignoreCase = true) ||
+                    id.canonicalRelativePath.equals(withoutScheme, ignoreCase = true) ||
+                    id.canonicalStem.equals(withoutSchemeStem, ignoreCase = true) ||
+                    id.nativeResourceKey.equals(withoutScheme, ignoreCase = true) ||
+                    id.flatName.equals(withoutSchemeStem, ignoreCase = true) ||
+                    (allowBareNameMatch && leafStem.isNotEmpty() && id.name.equals(leafStem, ignoreCase = true))
+                if (matches) {
+                    bytesForResource(id)?.let { return it }
+                }
+            }
+
+            return resolver.resolveBytes(
+                ResourceID(
+                    id = 0,
+                    type = ResourceType.DRAWABLE,
+                    name = leafStem,
+                    relativePath = withoutScheme
+                )
+            )?.takeIf { it.isNotEmpty() }
+        } finally {
+            if (createdFactoryResolver != null && createdFactoryResolver !== resolver) {
+                createdFactoryResolver.dispose()
+            }
+            resolver.dispose()
+        }
     }
 
     internal fun decodeImageBytesToHIcon(bytes: ByteArray, targetW: Int, targetH: Int): HICON? {
@@ -4277,8 +4441,23 @@ object Win32NativeWindowHost {
                 raw.startsWith("data:", ignoreCase = true) ||
                 raw.startsWith("memory://", ignoreCase = true)
 
-            // (b) Local filesystem paths (direct, exe-dir, KMP resources) and GenericUI resources
+            // (b) Embedded resource keys (<group>:<key> / res://<key>), local filesystem paths, and GenericUI resources
             if (!isRemoteOrDataUri) {
+                val createdFactoryResolver = GenericUI.activeFactory?.createResourceResolver()
+                val resolver = (createdFactoryResolver as? WindowsResourceResolverImpl) ?: WindowsResourceResolverImpl()
+                val parsedEmbedded = try {
+                    resolver.parseEmbeddedResourceKey(raw)
+                } finally {
+                    if (createdFactoryResolver != null && createdFactoryResolver !== resolver) {
+                        createdFactoryResolver.dispose()
+                    }
+                    resolver.dispose()
+                }
+                if (parsedEmbedded != null) {
+                    resolveGenericUiIconBytes(raw)?.let { resourceBytes ->
+                        decodeImageBytesToHIcon(resourceBytes, targetW, targetH)?.let { return it to true }
+                    }
+                }
                 DesktopConfigDirectoryHelper.resolveLocalAssetFilePath(raw)?.let { diskPath ->
                     resolveLocalHIconFromPath(diskPath, targetW, targetH)?.let { return it to true }
                 }

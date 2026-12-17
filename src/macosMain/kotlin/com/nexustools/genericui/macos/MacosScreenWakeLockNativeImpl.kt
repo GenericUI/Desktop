@@ -4,11 +4,10 @@ package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
 import com.nexustools.genericui.system.WakeLockKind
-import kotlinx.cinterop.CPointer
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.UIntVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.value
 import platform.CoreFoundation.CFRelease
@@ -24,10 +23,6 @@ import platform.IOKit.IOPMAssertionCreateWithName
 import platform.IOKit.IOPMAssertionRelease
 import platform.IOKit.kIOPMAssertionLevelOn
 import platform.darwin.NSObjectProtocol
-import platform.posix.pthread_mutex_init
-import platform.posix.pthread_mutex_lock
-import platform.posix.pthread_mutex_t
-import platform.posix.pthread_mutex_unlock
 
 /**
  * macOS (`:desktop:macos`) [ScreenWakeLockNativeImpl] backed by `IOKit`
@@ -36,9 +31,7 @@ import platform.posix.pthread_mutex_unlock
  */
 internal class MacosScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
 
-    private val mutex: CPointer<pthread_mutex_t> = nativeHeap.alloc<pthread_mutex_t>().also {
-        pthread_mutex_init(it.ptr, null)
-    }.ptr
+    private val lock = KNodePlatformLock()
 
     private var displayAssertionId: UInt = 0u
     private var systemAssertionId: UInt = 0u
@@ -48,13 +41,13 @@ internal class MacosScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
     private var disposedState: Boolean = false
 
     override val isHeld: Boolean
-        get() = withMutex { !disposedState && heldState }
+        get() = lock.withLock { !disposedState && heldState }
 
     override val isDisposed: Boolean
-        get() = withMutex { disposedState }
+        get() = lock.withLock { disposedState }
 
     override fun acquire(reason: String, kind: WakeLockKind) {
-        withMutex {
+        lock.withLock {
             if (disposedState) return
             if (heldState && activeKind == kind) return
             if (heldState) {
@@ -79,7 +72,7 @@ internal class MacosScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
     }
 
     override fun release() {
-        withMutex {
+        lock.withLock {
             if (!heldState) return
             releaseAssertionsLocked()
             activeKind = null
@@ -88,7 +81,7 @@ internal class MacosScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
     }
 
     override fun dispose() {
-        withMutex {
+        lock.withLock {
             if (disposedState) return
             disposedState = true
             releaseAssertionsLocked()
@@ -135,15 +128,6 @@ internal class MacosScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
         } finally {
             CFRelease(reasonCf)
             CFRelease(typeCf)
-        }
-    }
-
-    private inline fun <T> withMutex(block: () -> T): T {
-        pthread_mutex_lock(mutex)
-        try {
-            return block()
-        } finally {
-            pthread_mutex_unlock(mutex)
         }
     }
 }

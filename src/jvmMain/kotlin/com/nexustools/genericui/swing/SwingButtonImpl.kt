@@ -25,7 +25,7 @@ import kotlinx.coroutines.Job
  *   while preserving native button bevels, borders, and hover/pressed/disabled shading, draws the
  *   tinted [BufferedImage] onto `Graphics2D`, and draws contrasting text and icon on top afterward.
  */
-open class SwingButtonImpl(
+internal open class SwingButtonImpl(
     classPrefix: String = "btn",
     button: JButton = SwingControlTintRenderUtil.createNativeOrTintedButton()
 ) : SwingBaseNativeImpl(button, classPrefix), ButtonNativeImpl<JComponent> {

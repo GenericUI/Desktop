@@ -16,7 +16,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE custom-styled button (`KdeStyledButtonWidget`) with hover/press/focus/disabled state
  * visuals, rounded backgrounds, gradients, borders, 10-op `backdrop-filter`, and centered typography.
  */
-open class KdeStyledButtonNativeImpl(
+internal open class KdeStyledButtonNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeStyledButtonWidget"),
     classPrefix: String = "styled-btn"
 ) : DesktopStyledButtonNativeImpl<KdeWidgetHandle>(nativeWidget, classPrefix) {
@@ -95,14 +95,18 @@ open class KdeStyledButtonNativeImpl(
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
-        val base = super.measureIntrinsicSize(maxWidth, maxHeight)
+        nativeWidget.preferredSize?.let { pref ->
+            if (pref.width > 0 || pref.height > 0) return pref
+        }
         val label = getText()
-        if (label.isEmpty()) return base
+        if (label.isEmpty()) {
+            return Size(44f, 34f)
+        }
         val fontSize = lastComputedStyle?.fontSize?.resolvePx() ?: (nativeWidget.attributes["fontSizePx"] as? Number)?.toFloat() ?: 14f
         val measured = KdeDynamicBindings.measureTextSize(label, fontSize)
         return Size(
-            maxOf(base.width.toFloat(), (measured.first + 24.0).toFloat()),
-            maxOf(base.height.toFloat(), (measured.second + 14.0).toFloat())
+            (measured.first + 24.0).toFloat().coerceAtLeast(44f),
+            (measured.second + 14.0).toFloat().coerceAtLeast(34f)
         )
     }
 

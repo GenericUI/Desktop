@@ -30,25 +30,30 @@ open class DesktopLibJpegImageCodecImpl(
     override var isDisposed: Boolean = false
         protected set
 
+    private val decodeHook: (ByteArray) -> ImageBuffer = { jpegBytes ->
+        decodeJpegScanlines(jpegBytes)
+    }
+    private val encodeHook: (ImageBuffer, Int) -> ByteArray? = { buffer, quality ->
+        encodeJpegScanlines(buffer, quality)
+    }
+
     init {
         installCodecHooks()
     }
 
     fun installCodecHooks() {
+        if (isDisposed) return
         if (LibJpegCodec.nativeLibJpegDecodeHook == null) {
-            LibJpegCodec.nativeLibJpegDecodeHook = { jpegBytes ->
-                decodeJpegScanlines(jpegBytes)
-            }
+            LibJpegCodec.nativeLibJpegDecodeHook = decodeHook
         }
         if (LibJpegCodec.nativeLibJpegEncodeHook == null) {
-            LibJpegCodec.nativeLibJpegEncodeHook = { buffer, quality ->
-                encodeJpegScanlines(buffer, quality)
-            }
+            LibJpegCodec.nativeLibJpegEncodeHook = encodeHook
         }
         ImageLoader.activeNativeCodec = this
     }
 
     override fun probeMetadata(source: ImageSource): ImageMetadata? {
+        if (isDisposed) return null
         source.memoryBuffer?.let { buf ->
             return ImageMetadata(
                 width = buf.width,
@@ -67,12 +72,13 @@ open class DesktopLibJpegImageCodecImpl(
             ImageFormat.JPEG -> LibJpegCodec.probeJpegMetadata(bytes)
             ImageFormat.PNG -> LibPngCodec.probePngMetadata(bytes)
             ImageFormat.WEBP -> LibWebpCodec.probeWebpMetadata(bytes)
-            ImageFormat.SVG -> ImageMetadata(width = 48, height = 48, format = ImageFormat.SVG)
+            ImageFormat.SVG -> probeSvgMetadata(bytes)
             else -> null
         }
     }
 
     override fun decode(source: ImageSource, options: ImageDecodeOptions): ImageBuffer? {
+        if (isDisposed) return null
         source.memoryBuffer?.let { return it.copy() }
         val bytes = source.encodedBytes
             ?: source.resId?.let { ResourceResolver.getBytes(it) }
@@ -89,6 +95,7 @@ open class DesktopLibJpegImageCodecImpl(
     }
 
     override fun decodeAnimated(source: ImageSource, options: ImageDecodeOptions): AnimatedImage? {
+        if (isDisposed) return null
         val firstFrame = decode(source, options) ?: return null
         return AnimatedImage(
             width = firstFrame.width,
@@ -98,12 +105,73 @@ open class DesktopLibJpegImageCodecImpl(
     }
 
     override fun encode(buffer: ImageBuffer, options: ImageEncodeOptions): ByteArray? {
+        if (isDisposed) return null
         return when (options.format) {
             ImageFormat.JPEG -> LibJpegCodec.encode(buffer, options.quality)
             ImageFormat.PNG -> LibPngCodec.encode(buffer, options.compressionLevel)
             ImageFormat.RAW_RGBA -> buffer.toRgba8888().bytes
             else -> null
         }
+    }
+
+    protected open fun probeSvgMetadata(svgBytes: ByteArray): ImageMetadata? {
+        val text = svgBytes.decodeToString()
+        val svgOpenIdx = text.indexOf("<svg", ignoreCase = true)
+        if (svgOpenIdx < 0) return null
+        val svgCloseIdx = text.indexOf('>', startIndex = svgOpenIdx)
+        val header = if (svgCloseIdx > svgOpenIdx) {
+            text.substring(svgOpenIdx, svgCloseIdx)
+        } else {
+            text.substring(svgOpenIdx)
+        }
+        val explicitW = parseSvgAttrDimension(header, "width")
+        val explicitH = parseSvgAttrDimension(header, "height")
+        var widthPx = explicitW
+        var heightPx = explicitH
+        if (widthPx == null || heightPx == null) {
+            val vbMatch = Regex("""viewBox\s*=\s*["']\s*([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(header)
+                ?.groupValues
+                ?.getOrNull(1)
+            val nums = vbMatch
+                ?.trim()
+                ?.split(Regex("""[\s,]+"""))
+                ?.mapNotNull { it.toFloatOrNull() }
+            if (nums != null && nums.size >= 4) {
+                val vbW = nums[2]
+                val vbH = nums[3]
+                if (vbW > 0f && vbH > 0f) {
+                    if (widthPx == null && heightPx == null) {
+                        widthPx = vbW
+                        heightPx = vbH
+                    } else if (widthPx == null && heightPx != null) {
+                        widthPx = heightPx * (vbW / vbH)
+                    } else if (heightPx == null && widthPx != null) {
+                        heightPx = widthPx * (vbH / vbW)
+                    }
+                }
+            }
+        }
+        val w = kotlin.math.round(widthPx ?: return null).toInt()
+        val h = kotlin.math.round(heightPx ?: return null).toInt()
+        if (w <= 0 || h <= 0) return null
+        return ImageMetadata(width = w, height = h, format = ImageFormat.SVG)
+    }
+
+    private fun parseSvgAttrDimension(header: String, attrName: String): Float? {
+        val raw = Regex("""\b$attrName\s*=\s*["']\s*([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(header)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?: return null
+        if (raw.endsWith("%")) return null
+        val cleaned = raw
+            .removeSuffix("px")
+            .removeSuffix("PX")
+            .trim()
+        val parsed = cleaned.toFloatOrNull() ?: return null
+        return if (parsed.isFinite() && parsed > 0f) parsed else null
     }
 
     /**
@@ -127,6 +195,12 @@ open class DesktopLibJpegImageCodecImpl(
 
     override fun dispose() {
         isDisposed = true
+        if (LibJpegCodec.nativeLibJpegDecodeHook === decodeHook) {
+            LibJpegCodec.nativeLibJpegDecodeHook = null
+        }
+        if (LibJpegCodec.nativeLibJpegEncodeHook === encodeHook) {
+            LibJpegCodec.nativeLibJpegEncodeHook = null
+        }
         if (ImageLoader.activeNativeCodec === this) {
             ImageLoader.activeNativeCodec = null
         }

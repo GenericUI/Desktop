@@ -18,7 +18,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE menu backed by Qt 6 **`QMenu`** supporting actions, checkable/radio toggles,
  * keyboard shortcuts, separators, and nested submenus.
  */
-open class KdeMenuNativeImpl(
+internal open class KdeMenuNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QMenu")
 ) : DesktopMenuNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

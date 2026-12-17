@@ -12,6 +12,7 @@ import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
@@ -22,7 +23,7 @@ import platform.windows.InvalidateRect
  * Retained Win32 status bar host (`"GenericUIStatusBarW"`) laying out status panes horizontally
  * with a clean top hairline divider and semantic Fluent background surface.
  */
-class WindowsStatusBarNativeImpl(
+internal class WindowsStatusBarNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIStatusBarW"),
     classPrefix: String = "status-bar"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix) {
@@ -45,15 +46,21 @@ class WindowsStatusBarNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            val fallbackBorder = if (dark) RgbaColor(54, 58, 66) else RgbaColor(216, 220, 226)
+            val osColors = Win32DwmUxThemeBridge.resolveChromeSurfaceColors(
+                hwnd,
+                dark,
+                uxClassBase = "STATUS",
+                partId = Win32DwmUxThemeBridge.SP_PANE,
+                stateId = 0
+            )
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
                 hdc = hdc,
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = resolveStatusBarSurfaceBg(dark, resolved.backgroundColor),
-                    borderColor = resolved.borderColor ?: fallbackBorder,
+                    backgroundColor = resolved.backgroundColor ?: osColors.background,
+                    borderColor = resolved.borderColor ?: osColors.border,
                     borderWidthPx = resolved.borderWidthPx ?: 1f,
                     borderRadiusPx = 0f,
                     backgroundGradient = resolved.backgroundGradient
@@ -68,13 +75,16 @@ class WindowsStatusBarNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            resolveStatusBarSurfaceBg(dark, resolved.backgroundColor)
+            resolved.backgroundColor ?: Win32DwmUxThemeBridge.resolveChromeSurfaceColors(
+                nativeWidget.hwnd,
+                dark,
+                uxClassBase = "STATUS",
+                partId = Win32DwmUxThemeBridge.SP_PANE,
+                stateId = 0
+            ).background
         }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
-
-    private fun resolveStatusBarSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
-        explicit ?: if (dark) RgbaColor(28, 30, 36) else RgbaColor(242, 244, 247)
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size =
         Size((maxWidth?.toInt() ?: 480).coerceAtLeast(160), 28)

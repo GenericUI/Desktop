@@ -4,6 +4,7 @@ package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.apple.AppleImageIoCodecNativeImpl
 import com.nexustools.genericui.apple.AppleSvgCoreGraphicsRasterizer
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageDecodeOptions
@@ -17,15 +18,16 @@ import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.resources.ResourceType
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComputedStyle
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot
 import com.nexustools.genericui.threading.PlatformReentrantLock
 import com.nexustools.genericui.threading.withLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.reinterpret
-import kotlinx.cinterop.set
 import kotlinx.cinterop.usePinned
 import platform.AppKit.NSApplication
+import platform.AppKit.NSBaselineOffsetAttributeName
 import platform.AppKit.NSColor
 import platform.AppKit.NSFont
 import platform.AppKit.NSFontAttributeName
@@ -40,6 +42,8 @@ import platform.AppKit.NSForegroundColorAttributeName
 import platform.AppKit.NSImage
 import platform.AppKit.NSItalicFontMask
 import platform.AppKit.NSKernAttributeName
+import platform.AppKit.NSLineBreakByWordWrapping
+import platform.AppKit.NSLineBreakMode
 import platform.AppKit.NSMutableParagraphStyle
 import platform.AppKit.NSParagraphStyleAttributeName
 import platform.AppKit.NSStrikethroughStyleAttributeName
@@ -129,12 +133,16 @@ internal object MacosAppKitAppearance {
     fun isDarkTheme(widget: DesktopNativeWidget? = null): Boolean {
         var cur = widget
         while (cur != null) {
-            val attrTheme = cur.attributes["darkTheme"] as? Boolean
-            if (attrTheme != null) return attrTheme
-            val bsTheme = (cur.attributes["data-bs-theme"] as? String)?.trim()?.lowercase()
-            if (bsTheme == "dark") return true
-            if (bsTheme == "light") return false
+            when (cur.cachedThemeOverride) {
+                1.toByte() -> return true
+                2.toByte() -> return false
+            }
             cur = cur.parentWidget
+        }
+        when (com.nexustools.genericui.component.shell.Application.current?.getResolvedTheme()) {
+            com.nexustools.genericui.enums.ui.ThemeMode.DARK -> return true
+            com.nexustools.genericui.enums.ui.ThemeMode.LIGHT -> return false
+            else -> Unit
         }
         val sharedApp = NSApplication.sharedApplication
         val appearanceName = sharedApp.appearance()?.name ?: sharedApp.effectiveAppearance.name ?: return true
@@ -162,9 +170,15 @@ internal object MacosAppKitAppearance {
         style: ComputedStyle?,
         snapshot: BootstrapStyleSnapshot? = null,
         defaultSizePt: Double = 13.0,
-        defaultBold: Boolean = false
+        defaultBold: Boolean = false,
+        viewportWidthPx: Float = 1280f,
+        viewportHeightPx: Float = 800f
     ): NSFont {
-        val px = style?.fontSize?.resolvePx()?.toDouble()
+        val cssCtx = CssResolveContext(
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx
+        )
+        val px = style?.fontSize?.resolvePx(cssCtx)?.toDouble()
             ?: when (snapshot?.size) {
                 com.nexustools.genericui.enums.bootstrap.BootstrapSize.SM -> 12.0
                 com.nexustools.genericui.enums.bootstrap.BootstrapSize.LG -> 16.0
@@ -218,8 +232,16 @@ internal object MacosAppKitAppearance {
         alignment: NSTextAlignment = NSTextAlignmentLeft,
         underline: Boolean = false,
         strikethrough: Boolean = false,
-        applyLineHeight: Boolean = true
+        applyLineHeight: Boolean = true,
+        applyHalfLeadingBaselineOffset: Boolean = true,
+        lineBreakMode: NSLineBreakMode = NSLineBreakByWordWrapping,
+        viewportWidthPx: Float = 1280f,
+        viewportHeightPx: Float = 800f
     ): NSAttributedString {
+        val cssCtx = CssResolveContext(
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx
+        )
         val attrs = mutableMapOf<Any?, Any?>()
         attrs[NSFontAttributeName] = defaultFont
         if (textColor != null) {
@@ -232,20 +254,35 @@ internal object MacosAppKitAppearance {
         if (strikethrough || "line-through" in deco) {
             attrs[NSStrikethroughStyleAttributeName] = NSNumber.numberWithInteger(NSUnderlineStyleSingle.toLong())
         }
-        val fontSizePx = style?.fontSize?.resolvePx() ?: defaultFont.pointSize.toFloat()
+        val fontSizePx = style?.fontSize?.resolvePx(cssCtx) ?: defaultFont.pointSize.toFloat()
         val pStyle = NSMutableParagraphStyle()
         pStyle.setAlignment(alignment)
+        pStyle.setLineBreakMode(lineBreakMode)
         if (applyLineHeight) {
-            style?.lineHeight?.resolvePx(parentFontSizePx = fontSizePx)?.let { lh ->
+            style?.lineHeight?.resolveLineHeightPx(
+                CssResolveContext(
+                    referenceBasisPx = fontSizePx,
+                    parentFontSizePx = fontSizePx,
+                    viewportWidthPx = viewportWidthPx,
+                    viewportHeightPx = viewportHeightPx
+                )
+            )?.let { lh ->
                 if (lh > 0f) {
                     pStyle.setMinimumLineHeight(lh.toDouble())
                     pStyle.setMaximumLineHeight(lh.toDouble())
+                    if (applyHalfLeadingBaselineOffset) {
+                        val naturalLineHeight = defaultFont.ascender - defaultFont.descender + defaultFont.leading
+                        val extraLeading = lh.toDouble() - naturalLineHeight
+                        if (extraLeading > 0.0) {
+                            attrs[NSBaselineOffsetAttributeName] = NSNumber.numberWithDouble(extraLeading * 0.5)
+                        }
+                    }
                 }
             }
         }
         attrs[NSParagraphStyleAttributeName] = pStyle
         val attrString = NSMutableAttributedString.create(string = text, attributes = attrs)
-        val kernPx = style?.letterSpacing?.resolvePx(parentFontSizePx = fontSizePx)
+        val kernPx = style?.letterSpacing?.resolvePx(referencePx = fontSizePx, parentFontSizePx = fontSizePx)
         if (kernPx != null && kernPx != 0f && text.length > 1) {
             attrString.setAttributes(
                 attrs + (NSKernAttributeName to NSNumber.numberWithDouble(kernPx.toDouble())),
@@ -364,76 +401,168 @@ internal object MacosAppKitAppearance {
     ) {
         val src = buffer.bytes
         val pxCount = buffer.width * buffer.height
-        val tintR = tintColor?.r ?: 0
-        val tintG = tintColor?.g ?: 0
-        val tintB = tintColor?.b ?: 0
-        val tintA = tintColor?.a ?: 255
+        if (pxCount <= 0) return
+        val out = ByteArray(pxCount * 4)
 
-        for (i in 0 until pxCount) {
-            var r = 0
-            var g = 0
-            var b = 0
-            var a = 255
+        if (tintColor != null) {
+            val tintR = tintColor.r
+            val tintG = tintColor.g
+            val tintB = tintColor.b
+            val tintA = tintColor.a
             when (buffer.pixelFormat) {
-                PixelFormat.RGBA_8888 -> {
-                    val o = i * 4
-                    if (o + 3 < src.size) {
-                        r = src[o].toInt() and 0xFF
-                        g = src[o + 1].toInt() and 0xFF
-                        b = src[o + 2].toInt() and 0xFF
-                        a = src[o + 3].toInt() and 0xFF
+                PixelFormat.RGBA_8888, PixelFormat.BGRA_8888 -> {
+                    for (i in 0 until pxCount) {
+                        val o = i * 4
+                        val rawA = if (o + 3 < src.size) src[o + 3].toInt() and 0xFF else 255
+                        val a = (rawA * tintA + 127) / 255
+                        out[o] = (if (a == 255) tintR else (tintR * a + 127) / 255).toByte()
+                        out[o + 1] = (if (a == 255) tintG else (tintG * a + 127) / 255).toByte()
+                        out[o + 2] = (if (a == 255) tintB else (tintB * a + 127) / 255).toByte()
+                        out[o + 3] = a.toByte()
                     }
                 }
-                PixelFormat.BGRA_8888 -> {
-                    val o = i * 4
-                    if (o + 3 < src.size) {
-                        b = src[o].toInt() and 0xFF
-                        g = src[o + 1].toInt() and 0xFF
-                        r = src[o + 2].toInt() and 0xFF
-                        a = src[o + 3].toInt() and 0xFF
-                    }
-                }
-                PixelFormat.RGB_888 -> {
-                    val o = i * 3
-                    if (o + 2 < src.size) {
-                        r = src[o].toInt() and 0xFF
-                        g = src[o + 1].toInt() and 0xFF
-                        b = src[o + 2].toInt() and 0xFF
-                    }
-                }
-                PixelFormat.GRAY_8 -> {
-                    if (i < src.size) {
-                        val v = src[i].toInt() and 0xFF
-                        r = v; g = v; b = v
+                PixelFormat.RGB_888, PixelFormat.GRAY_8 -> {
+                    val pr = if (tintA == 255) tintR else (tintR * tintA + 127) / 255
+                    val pg = if (tintA == 255) tintG else (tintG * tintA + 127) / 255
+                    val pb = if (tintA == 255) tintB else (tintB * tintA + 127) / 255
+                    val prB = pr.toByte()
+                    val pgB = pg.toByte()
+                    val pbB = pb.toByte()
+                    val aB = tintA.toByte()
+                    for (i in 0 until pxCount) {
+                        val dstOff = i * 4
+                        out[dstOff] = prB
+                        out[dstOff + 1] = pgB
+                        out[dstOff + 2] = pbB
+                        out[dstOff + 3] = aB
                     }
                 }
                 PixelFormat.GRAY_ALPHA_88 -> {
-                    val o = i * 2
-                    if (o + 1 < src.size) {
-                        val v = src[o].toInt() and 0xFF
-                        r = v; g = v; b = v
-                        a = src[o + 1].toInt() and 0xFF
+                    for (i in 0 until pxCount) {
+                        val o = i * 2
+                        val rawA = if (o + 1 < src.size) src[o + 1].toInt() and 0xFF else 255
+                        val a = (rawA * tintA + 127) / 255
+                        val dstOff = i * 4
+                        out[dstOff] = (if (a == 255) tintR else (tintR * a + 127) / 255).toByte()
+                        out[dstOff + 1] = (if (a == 255) tintG else (tintG * a + 127) / 255).toByte()
+                        out[dstOff + 2] = (if (a == 255) tintB else (tintB * a + 127) / 255).toByte()
+                        out[dstOff + 3] = a.toByte()
                     }
                 }
                 PixelFormat.RGBA_F16, PixelFormat.RGBA_F32 -> {
-                    // Fallback black transparent when non-8bit buffer reaches CG raster
-                    r = 0; g = 0; b = 0; a = 0
+                    val a = (0 * tintA + 127) / 255
+                    if (a != 0) {
+                        val prB = ((tintR * a + 127) / 255).toByte()
+                        val pgB = ((tintG * a + 127) / 255).toByte()
+                        val pbB = ((tintB * a + 127) / 255).toByte()
+                        val aB = a.toByte()
+                        for (i in 0 until pxCount) {
+                            val dstOff = i * 4
+                            out[dstOff] = prB
+                            out[dstOff + 1] = pgB
+                            out[dstOff + 2] = pbB
+                            out[dstOff + 3] = aB
+                        }
+                    }
                 }
             }
-            if (tintColor != null) {
-                r = tintR
-                g = tintG
-                b = tintB
-                a = (a * tintA + 127) / 255
+        } else {
+            when (buffer.pixelFormat) {
+                PixelFormat.RGBA_8888 -> {
+                    for (i in 0 until pxCount) {
+                        val o = i * 4
+                        if (o + 3 < src.size) {
+                            val a = src[o + 3].toInt() and 0xFF
+                            if (a == 255) {
+                                out[o] = src[o]
+                                out[o + 1] = src[o + 1]
+                                out[o + 2] = src[o + 2]
+                                out[o + 3] = (-1).toByte()
+                            } else if (a > 0) {
+                                val r = src[o].toInt() and 0xFF
+                                val g = src[o + 1].toInt() and 0xFF
+                                val b = src[o + 2].toInt() and 0xFF
+                                out[o] = ((r * a + 127) / 255).toByte()
+                                out[o + 1] = ((g * a + 127) / 255).toByte()
+                                out[o + 2] = ((b * a + 127) / 255).toByte()
+                                out[o + 3] = a.toByte()
+                            }
+                        } else {
+                            out[o + 3] = (-1).toByte()
+                        }
+                    }
+                }
+                PixelFormat.BGRA_8888 -> {
+                    for (i in 0 until pxCount) {
+                        val o = i * 4
+                        if (o + 3 < src.size) {
+                            val a = src[o + 3].toInt() and 0xFF
+                            if (a == 255) {
+                                out[o] = src[o + 2]
+                                out[o + 1] = src[o + 1]
+                                out[o + 2] = src[o]
+                                out[o + 3] = (-1).toByte()
+                            } else if (a > 0) {
+                                val b = src[o].toInt() and 0xFF
+                                val g = src[o + 1].toInt() and 0xFF
+                                val r = src[o + 2].toInt() and 0xFF
+                                out[o] = ((r * a + 127) / 255).toByte()
+                                out[o + 1] = ((g * a + 127) / 255).toByte()
+                                out[o + 2] = ((b * a + 127) / 255).toByte()
+                                out[o + 3] = a.toByte()
+                            }
+                        } else {
+                            out[o + 3] = (-1).toByte()
+                        }
+                    }
+                }
+                PixelFormat.RGB_888 -> {
+                    for (i in 0 until pxCount) {
+                        val o = i * 3
+                        val dstOff = i * 4
+                        if (o + 2 < src.size) {
+                            out[dstOff] = src[o]
+                            out[dstOff + 1] = src[o + 1]
+                            out[dstOff + 2] = src[o + 2]
+                        }
+                        out[dstOff + 3] = (-1).toByte()
+                    }
+                }
+                PixelFormat.GRAY_8 -> {
+                    for (i in 0 until pxCount) {
+                        val vB = if (i < src.size) src[i] else 0
+                        val dstOff = i * 4
+                        out[dstOff] = vB
+                        out[dstOff + 1] = vB
+                        out[dstOff + 2] = vB
+                        out[dstOff + 3] = (-1).toByte()
+                    }
+                }
+                PixelFormat.GRAY_ALPHA_88 -> {
+                    for (i in 0 until pxCount) {
+                        val o = i * 2
+                        val dstOff = i * 4
+                        if (o + 1 < src.size) {
+                            val v = src[o].toInt() and 0xFF
+                            val a = src[o + 1].toInt() and 0xFF
+                            val pv = (if (a == 255) v else (v * a + 127) / 255).toByte()
+                            out[dstOff] = pv
+                            out[dstOff + 1] = pv
+                            out[dstOff + 2] = pv
+                            out[dstOff + 3] = a.toByte()
+                        } else {
+                            out[dstOff + 3] = (-1).toByte()
+                        }
+                    }
+                }
+                PixelFormat.RGBA_F16, PixelFormat.RGBA_F32 -> {
+                    // Fallback black transparent when non-8bit buffer reaches CG raster (`out` already zeroed)
+                }
             }
-            val pr = if (a == 255) r else (r * a + 127) / 255
-            val pg = if (a == 255) g else (g * a + 127) / 255
-            val pb = if (a == 255) b else (b * a + 127) / 255
-            val dstOff = i * 4
-            dst[dstOff] = pr.toByte()
-            dst[dstOff + 1] = pg.toByte()
-            dst[dstOff + 2] = pb.toByte()
-            dst[dstOff + 3] = a.toByte()
+        }
+
+        out.usePinned { pinned ->
+            platform.posix.memcpy(dst, pinned.addressOf(0), out.size.toULong())
         }
     }
 
@@ -536,16 +665,34 @@ internal object MacosAppKitAppearance {
         return resolvedImg
     }
 
+    internal fun toMonochromeAlphaMask(buffer: ImageBuffer): ImageBuffer {
+        val rgba = buffer.asRgba8888()
+        val src = rgba.bytes
+        val out = ByteArray(src.size)
+        var i = 0
+        while (i + 3 < src.size) {
+            val a = src[i + 3].toInt() and 0xFF
+            out[i] = 0
+            out[i + 1] = 0
+            out[i + 2] = 0
+            out[i + 3] = a.toByte()
+            i += 4
+        }
+        return ImageBuffer(rgba.width, rgba.height, PixelFormat.RGBA_8888, rgba.colorSpace, out)
+    }
+
     private fun bufferToNsImage(
         buffer: ImageBuffer,
         desiredPx: Int,
         tintColor: RgbaColor?,
         templateIfMonochrome: Boolean
     ): NSImage? {
-        val cgImage = createCgImageFromBuffer(buffer, tintColor = tintColor) ?: return null
+        val isTemplate = templateIfMonochrome && tintColor == null && isLikelyMonochromeBuffer(buffer)
+        val effectiveBuffer = if (isTemplate) toMonochromeAlphaMask(buffer) else buffer
+        val cgImage = createCgImageFromBuffer(effectiveBuffer, tintColor = tintColor) ?: return null
         return try {
             val img = NSImage(cGImage = cgImage, size = CGSizeMake(desiredPx.toDouble(), desiredPx.toDouble()))
-            if (templateIfMonochrome && tintColor == null && isLikelyMonochromeBuffer(buffer)) {
+            if (isTemplate) {
                 img.setTemplate(true)
             }
             img
@@ -629,20 +776,24 @@ internal object MacosAppKitAppearance {
             }
         }
         if (decoded != null) {
-            cacheLock.withLock {
-                immutableDecodedBuffers.add(ImmutableBufferRef(decoded))
-                decodedBufferCache.remove(cacheKey)
-                decodedBufferCache[cacheKey] = decoded
-                if (decodedBufferCache.size > MAX_DECODED_BUFFER_CACHE_SIZE) {
-                    val removedKey = decodedBufferCache.keys.firstOrNull()
-                    val removedBuf = removedKey?.let { decodedBufferCache.remove(it) }
-                    if (removedBuf != null && decodedBufferCache.values.none { it === removedBuf }) {
-                        immutableDecodedBuffers.remove(ImmutableBufferRef(removedBuf))
-                    }
+            cacheDecodedBuffer(cacheKey, decoded)
+        }
+        return decoded
+    }
+
+    private fun cacheDecodedBuffer(cacheKey: DecodedBufferKey, decoded: ImageBuffer) {
+        cacheLock.withLock {
+            immutableDecodedBuffers.add(ImmutableBufferRef(decoded))
+            decodedBufferCache.remove(cacheKey)
+            decodedBufferCache[cacheKey] = decoded
+            if (decodedBufferCache.size > MAX_DECODED_BUFFER_CACHE_SIZE) {
+                val removedKey = decodedBufferCache.keys.firstOrNull()
+                val removedBuf = removedKey?.let { decodedBufferCache.remove(it) }
+                if (removedBuf != null && decodedBufferCache.values.none { it === removedBuf }) {
+                    immutableDecodedBuffers.remove(ImmutableBufferRef(removedBuf))
                 }
             }
         }
-        return decoded
     }
 
     private fun resolveBytesForResource(resId: ResourceID): ByteArray? {
@@ -659,28 +810,55 @@ internal object MacosAppKitAppearance {
         return resolveResourceOrFileBytes(resId.canonicalRelativePath)
     }
 
-    fun decodeDrawableToBuffer(drawable: DrawableResource): ImageBuffer? {
-        val rawBytes = resolveBytesForResource(drawable.resId) ?: return null
-
-        val options = ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888)
-        if (AppleSvgCoreGraphicsRasterizer.probeDimensions(rawBytes) != null) {
-            return AppleSvgCoreGraphicsRasterizer.rasterize(rawBytes, options)
-        }
-        return decodeImageBytes(rawBytes, options)
-    }
+    fun decodeDrawableToBuffer(drawable: DrawableResource): ImageBuffer? =
+        decodeResourceToImageBuffer(drawable.resId, ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888))
 
     fun decodeResourceToImageBuffer(
         resId: ResourceID,
         options: ImageDecodeOptions = ImageDecodeOptions(preferredPixelFormat = PixelFormat.RGBA_8888)
     ): ImageBuffer? {
-        val rawBytes = resolveBytesForResource(resId) ?: return null
-        if (AppleSvgCoreGraphicsRasterizer.probeDimensions(rawBytes) != null) {
-            return AppleSvgCoreGraphicsRasterizer.rasterize(rawBytes, options)
+        val normW = options.targetWidth?.takeIf { it > 0 } ?: 0
+        val normH = options.targetHeight?.takeIf { it > 0 } ?: 0
+        val cacheKey = DecodedBufferKey(
+            source = "resId:${resId.id}:${resId.canonicalRelativePath}:${options.preferredPixelFormat.name}:${options.antialiasing}",
+            desiredWidth = normW,
+            desiredHeight = normH,
+            tableId = Resources.activeTable.hashCode()
+        )
+        cacheLock.withLock {
+            val cached = decodedBufferCache[cacheKey]
+            if (cached != null) {
+                decodedBufferCache.remove(cacheKey)
+                decodedBufferCache[cacheKey] = cached
+                return cached
+            }
         }
-        return decodeImageBytes(rawBytes, options)
+        val rawBytes = resolveBytesForResource(resId) ?: return null
+        val decoded = if (AppleSvgCoreGraphicsRasterizer.probeDimensions(rawBytes) != null) {
+            AppleSvgCoreGraphicsRasterizer.rasterize(rawBytes, options)
+        } else {
+            decodeImageBytes(rawBytes, options)
+        }
+        if (decoded != null) {
+            cacheDecodedBuffer(cacheKey, decoded)
+        }
+        return decoded
     }
 
     private fun resolveResourceOrFileBytes(spec: String): ByteArray? {
+        val createdFactoryResolver = GenericUI.activeFactory?.createResourceResolver()
+        val resolver = (createdFactoryResolver as? MacosResourceResolverImpl) ?: MacosResourceResolverImpl()
+        try {
+            resolver.parseEmbeddedResourceKey(spec)?.let { (group, key) ->
+                resolver.lookupEmbeddedResourceBytes(group, key)?.takeIf { it.isNotEmpty() }?.let { return it }
+            }
+            resolver.lookupEmbeddedAppBytes(spec)?.takeIf { it.isNotEmpty() }?.let { return it }
+        } finally {
+            if (createdFactoryResolver != null && createdFactoryResolver !== resolver) {
+                createdFactoryResolver.dispose()
+            }
+            resolver.dispose()
+        }
         if (spec.startsWith("res://", ignoreCase = true) || spec.startsWith("drawable://", ignoreCase = true)) {
             val resId = resolveResourceIdFromUri(spec)
             if (resId != null) {

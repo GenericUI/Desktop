@@ -207,7 +207,7 @@ val macosWindowAspectRatioAlwaysOnTopAndDockIconSuite: JestSuiteNode = jestSuite
         val svgBytes = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1E88E5"/></svg>""".encodeToByteArray()
         val resId = ResourceID(id = 0x7F010099, type = ResourceType.DRAWABLE, name = "icon", relativePath = "drawable/icon.svg")
         val prevFactory = GenericUI.activeFactory
-        GenericUI.activeFactory = object : MacosNativeFactory() {
+        GenericUI.activeFactory = object : NativeFactory by MacosNativeFactory() {
             override fun createResourceResolver(): ResourceResolverNativeImpl =
                 object : MacosResourceResolverImpl() {
                     override fun resolveBytes(resId: ResourceID): ByteArray? =
@@ -236,7 +236,7 @@ val macosWindowAspectRatioAlwaysOnTopAndDockIconSuite: JestSuiteNode = jestSuite
         val svgBytes = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#FFFFFF"><path d="M4 4a.5.5 0 0 1 1 0v3.248l6.267-3.636c.54-.313 1.232.066 1.232.696v7.384c0 .63-.692 1.01-1.232.697L5 8.753V12a.5.5 0 0 1-1 0z"/></svg>""".encodeToByteArray()
         val resId = ResourceID(id = 0x7F01009A, type = ResourceType.DRAWABLE, name = "ic_prev_dot", relativePath = "drawable/ic_prev_dot.svg")
         val prevFactory = GenericUI.activeFactory
-        GenericUI.activeFactory = object : MacosNativeFactory() {
+        GenericUI.activeFactory = object : NativeFactory by MacosNativeFactory() {
             override fun createResourceResolver(): ResourceResolverNativeImpl =
                 object : MacosResourceResolverImpl() {
                     override fun resolveBytes(resId: ResourceID): ByteArray? =

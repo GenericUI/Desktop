@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.linux
 
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.image.DesktopLibJpegImageCodecImpl
 import com.nexustools.genericui.image.AnimatedImage
 import com.nexustools.genericui.image.ImageBuffer
@@ -14,6 +15,7 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageMetadata
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
+import com.nexustools.genericui.image.cache.ImageCacheManager
 import com.nexustools.genericui.image.codec.LibJpegCodec
 import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.image.codec.LibWebpCodec
@@ -222,28 +224,45 @@ open class LinuxGdkPixbufImageCodecNativeImpl(
     private fun resolveDrawableBytes(uriOrName: String): ByteArray? {
         val clean = uriOrName.substringBefore('?').substringBefore('#').trim()
         if (clean.isEmpty()) return null
-        val stripped = clean
-            .removePrefix("res://")
-            .removePrefix("qrc://")
-            .removePrefix("qrc:/")
-            .removePrefix("resource://")
-            .removePrefix("res/")
-            .trimStart('/')
-        val shortName = stripped.substringAfterLast('/').substringBeforeLast('.')
-        val resId = Resources.activeTable.findResourceId(clean)
-            ?: Resources.activeTable.findResourceId(stripped)
-            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.activeTable.findResourceId(ResourceType.DRAWABLE, it) }
-            ?: Resources.getDrawable(clean)?.resId
-            ?: Resources.getDrawable(stripped)?.resId
-            ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.getDrawable(it)?.resId }
-            ?: return null
-        ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
-        return LinuxResourceResolverImpl().let { resolver ->
-            try {
-                resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }
-            } finally {
-                resolver.dispose()
+        val createdFactoryResolver = GenericUI.activeFactory?.createResourceResolver()
+        val resolver = (createdFactoryResolver as? LinuxResourceResolverImpl) ?: LinuxResourceResolverImpl()
+        try {
+            val parsedEmbedded = resolver.parseEmbeddedResourceKey(clean)
+            if (parsedEmbedded != null) {
+                val (group, key) = parsedEmbedded
+                resolver.lookupEmbeddedResourceBytes(group, key)?.takeIf { it.isNotEmpty() }?.let { return it }
             }
+            val stripped = clean
+                .removePrefix("res://")
+                .removePrefix("qrc://")
+                .removePrefix("qrc:/")
+                .removePrefix("resource://")
+                .removePrefix("res/")
+                .trimStart('/')
+            val embeddedKey = parsedEmbedded?.second
+            val shortName = stripped.substringAfterLast('/').substringBeforeLast('.')
+            val resId = Resources.activeTable.findResourceId(clean)
+                ?: Resources.activeTable.findResourceId(stripped)
+                ?: embeddedKey?.let { Resources.activeTable.findResourceId(it) }
+                ?: embeddedKey?.let { k ->
+                    Resources.activeTable.allDrawables().firstOrNull { d ->
+                        d.resId.nativeResourceKey.equals(k, ignoreCase = true) ||
+                            d.resId.flatName.equals(k, ignoreCase = true) ||
+                            d.resId.canonicalStem.equals(k, ignoreCase = true)
+                    }?.resId
+                }
+                ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.activeTable.findResourceId(ResourceType.DRAWABLE, it) }
+                ?: Resources.getDrawable(clean)?.resId
+                ?: Resources.getDrawable(stripped)?.resId
+                ?: shortName.takeIf { it.isNotEmpty() }?.let { Resources.getDrawable(it)?.resId }
+                ?: return null
+            ResourceResolver.getBytes(resId)?.takeIf { it.isNotEmpty() }?.let { return it }
+            return resolver.resolveBytes(resId)?.takeIf { it.isNotEmpty() }
+        } finally {
+            if (createdFactoryResolver != null && createdFactoryResolver !== resolver) {
+                createdFactoryResolver.dispose()
+            }
+            resolver.dispose()
         }
     }
 

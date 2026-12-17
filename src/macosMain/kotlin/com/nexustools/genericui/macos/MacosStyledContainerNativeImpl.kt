@@ -6,9 +6,9 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
-import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.desktop.widget.DesktopStyledContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
+import com.nexustools.genericui.enums.ui.GlassSurfaceStyle
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -17,11 +17,15 @@ import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.style.transition.CssTransitionSpec
 import kotlinx.cinterop.CValue
+import kotlinx.cinterop.useContents
+import platform.AppKit.NSColorSpace
 import platform.AppKit.NSEvent
 import platform.AppKit.NSView
 import platform.CoreGraphics.CGPoint
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSRect
+import platform.QuartzCore.CALayer
+import platform.QuartzCore.CATransaction
 
 internal class MacosStyledContainerView(
     private val owner: MacosStyledContainerNativeImpl,
@@ -30,8 +34,12 @@ internal class MacosStyledContainerView(
 
     val surfaceSupport = MacosSurfaceLayerSupport(this)
     private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
     var interactiveSurfaceView: MacosInteractiveSurfaceView? = null
     internal var isClippingOverflow: Boolean = false
+    private var lastObservedBackingScale: Double = -1.0
+    private var lastObservedColorSpace: NSColorSpace? = null
 
     init {
         setWantsLayer(true)
@@ -44,24 +52,84 @@ internal class MacosStyledContainerView(
 
     override fun isFlipped(): Boolean = true
 
+    override fun wantsUpdateLayer(): Boolean = true
+
+    override fun updateLayer() {
+        // Surface layers are updated eagerly on visual/state/window-attach passes.
+    }
+
+    internal fun resyncChildZOrderIfAttached() {
+        owner.resyncChildZOrderOnWindowAttach()
+    }
+
+    internal fun invalidateVisualScaleCacheOnHiddenBackingChange() {
+        owner.invalidateVisualScaleCache()
+    }
+
+    internal fun syncSurfaceVisualsOnDisplayRecovery() {
+        if (isHidden() || isHiddenOrHasHiddenAncestor()) {
+            owner.invalidateVisualScaleCache()
+            return
+        }
+        owner.syncSurfaceVisualsOnWindowAttach(force = true)
+    }
+
+    internal fun syncSurfaceVisualsOnWindowAttachIfVisible(force: Boolean = false) {
+        if (isHidden() || isHiddenOrHasHiddenAncestor()) {
+            owner.invalidateVisualScaleCache()
+            return
+        }
+        owner.syncSurfaceVisualsOnWindowAttach(force = force)
+    }
+
+    override fun viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        val win = window ?: return
+        val scale = win.backingScaleFactor.takeIf { it >= 1.0 } ?: 1.0
+        val cs = win.colorSpace
+        if (lastObservedBackingScale > 0.0 &&
+            lastObservedBackingScale == scale &&
+            isSameObjcObject(lastObservedColorSpace, cs) &&
+            surfaceSupport.isActiveSurfaceHostLayerHealthy()
+        ) {
+            if (!isHidden() && !isHiddenOrHasHiddenAncestor()) {
+                owner.syncSurfaceVisualsOnWindowAttach(force = false)
+            }
+            return
+        }
+        lastObservedBackingScale = scale
+        lastObservedColorSpace = cs
+        surfaceSupport.recoverAfterDisplayOrScaleChange()
+        if (isHidden() || isHiddenOrHasHiddenAncestor()) {
+            owner.invalidateVisualScaleCache()
+        } else {
+            owner.syncSurfaceVisualsOnWindowAttach(force = true)
+        }
+    }
+
     override fun acceptsFirstMouse(event: NSEvent?): Boolean = true
 
     override fun mouseDownCanMoveWindow(): Boolean = isWithinOverlayTitleBarNonControlArea(this)
 
     override fun viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
-        if (window != null) {
+        val win = window
+        if (win != null && surfaceSupport.activeBackdropFilter != null) {
+            surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        }
+        if (win != null) {
+            owner.syncSurfaceVisualsOnWindowAttach()
             owner.resyncChildZOrderOnWindowAttach()
         }
         if (owner.nativeWidget.attributes["cursor"] != null || owner.nativeWidget.attributes["customCursor"] != null) {
-            window?.invalidateCursorRectsForView(this)
+            win?.invalidateCursorRectsForView(this)
         }
     }
 
     override fun layout() {
         super.layout()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        owner.syncGlassBackdropFrameOnLayout()
+        surfaceSupport.refreshBackdropUnderlayFromLayout()
     }
 
     override fun hitTest(point: CValue<CGPoint>): NSView? {
@@ -73,6 +141,9 @@ internal class MacosStyledContainerView(
             } else {
                 null
             }
+        }
+        if (hit === this && !isClippingOverflow) {
+            MacosAppKitDispatch.hitTestOverflowChildren(this, point)?.let { return it }
         }
         if (owner.nativeWidget.isSelfPointerEventsNone()) {
             if (hit == this || MacosFocusSupport.shouldPassThroughPointerHit(hit, this)) {
@@ -138,7 +209,7 @@ internal class MacosStyledContainerView(
  * gradients, borders, shadows, focus rings, opacity, and all 10 W3C `filter` / `backdrop-filter`
  * operations via [MacosSurfaceLayerSupport].
  */
-class MacosStyledContainerNativeImpl(
+internal class MacosStyledContainerNativeImpl(
     nativeWidget: MacosViewHandle,
     classPrefix: String = "styled-container",
     tagName: String = "genericui:styled-container"
@@ -146,14 +217,28 @@ class MacosStyledContainerNativeImpl(
 
     private var styledView: MacosStyledContainerView? = null
     private val overflowSupport = MacosOverflowScrollSupport(this)
+    private val glassBackdropSupport = MacosGlassBackdropSupport(this)
+    private val glassUnderlapHelper = MacosGlassUnderlapHelper(this, tagName)
 
     internal fun hasWheelListener(): Boolean = onWheelListener != null
+    private var lastVisualBoundsX: Int = Int.MIN_VALUE
+    private var lastVisualBoundsY: Int = Int.MIN_VALUE
     private var lastVisualBoundsW: Int = -1
     private var lastVisualBoundsH: Int = -1
-    private var zOrderSyncedInLayout: Boolean = false
+    private var inUpdateLayerSync: Boolean = false
+    private var isResyncingChildZOrder: Boolean = false
     private var lastSyncedChildOrder: List<DesktopBaseNativeImpl<*>> = emptyList()
     private var lastSyncedBackdropCount: Int = -1
+    private var lastSyncedBackdropUnderlay: NSView? = null
+    private var lastSyncedTintOverlay: NSView? = null
+    private var lastSyncedGlassBackdrop: NSView? = null
     private var lastSyncedHasInteractiveSurface: Boolean = false
+    private var lastSyncedOverflowUsesScroll: Boolean = false
+    private var lastSyncedHierarchyVersion: Long = -1L
+    private var zOrderSyncedInLayout: Boolean = false
+    private var lastSyncedVisualLayer: CALayer? = null
+    private var lastSyncedVisualDarkTheme: Boolean? = null
+    private var lastSyncedVisualScale: Double = -1.0
 
     init {
         val controller = DesktopContainerLayoutController(
@@ -162,7 +247,7 @@ class MacosStyledContainerNativeImpl(
         )
         controller.onZOrderUpdated = { ordered ->
             zOrderSyncedInLayout = true
-            syncSubviewsWithOrder(ordered)
+            syncSubviewsWithOrder(glassUnderlapHelper.applyUnderlapZOrder(ordered))
         }
         layoutController = controller
         nativeWidget.viewMaterializer = {
@@ -182,7 +267,15 @@ class MacosStyledContainerNativeImpl(
         val view = MacosStyledContainerView(this)
         styledView = view
         nativeWidget.nsView = view
+        view.setAlphaValue(nativeWidget.opacity.coerceIn(0f, 1f).toDouble())
         view.setHidden(!nativeWidget.visible)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        try {
+            view.layer?.hidden = !nativeWidget.visible
+        } finally {
+            CATransaction.commit()
+        }
         view.setToolTip(nativeWidget.tooltipText)
         return view
     }
@@ -193,6 +286,8 @@ class MacosStyledContainerNativeImpl(
             return
         }
         val view = ensureStyledView()
+        lastVisualBoundsX = nativeWidget.bounds.x
+        lastVisualBoundsY = nativeWidget.bounds.y
         lastVisualBoundsW = nativeWidget.bounds.width
         lastVisualBoundsH = nativeWidget.bounds.height
         val isDark = MacosAppKitAppearance.isDarkTheme(nativeWidget)
@@ -213,6 +308,11 @@ class MacosStyledContainerNativeImpl(
         val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
         val effForeground = nativeWidget.attributes["cssFilter"] as? CssFilter
 
+        val (bw, bh) = view.bounds.useContents { size.width to size.height }
+        val targetW = if (bw > 0.0) bw else nativeWidget.bounds.width.coerceAtLeast(0).toDouble()
+        val targetH = if (bh > 0.0) bh else nativeWidget.bounds.height.coerceAtLeast(0).toDouble()
+        glassBackdropSupport.syncForHost(view, targetW, targetH)
+
         view.surfaceSupport.applyStyledVisuals(
             spec = resolved,
             cornerRadii = computed?.borderRadius,
@@ -223,24 +323,75 @@ class MacosStyledContainerNativeImpl(
             effectiveBackdropFilter = effBackdrop,
             effectiveForegroundFilter = effForeground
         )
+        lastSyncedVisualLayer = view.layer
+        lastSyncedVisualDarkTheme = isDark
+        lastSyncedVisualScale = view.window?.backingScaleFactor?.coerceAtLeast(1.0) ?: 1.0
 
         if (syncChildren) {
-            syncSubviewsWithOrder(
-                layoutController?.resolveChildrenSortedByZIndex()
-                    ?: getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
-            )
+            val ordered = resolveOrderedChildren()
+            val backdropCount = view.surfaceSupport.pinnedBackdropSubviews().size
+            val backdropUnderlay = view.surfaceSupport.backdropUnderlayView
+            val glassView = glassBackdropSupport.activeBackdropView()
+            val hasInteractive = view.interactiveSurfaceView != null
+            val childrenChanged = lastSyncedHasInteractiveSurface != hasInteractive ||
+                lastSyncedBackdropCount != backdropCount ||
+                !isSameObjcObject(lastSyncedBackdropUnderlay, backdropUnderlay) ||
+                !isSameObjcObject(lastSyncedGlassBackdrop, glassView) ||
+                ordered.size != lastSyncedChildOrder.size ||
+                ordered.indices.any { ordered[it] !== lastSyncedChildOrder[it] }
+            if (childrenChanged) {
+                syncSubviewsWithOrder(ordered)
+            }
         }
+    }
+
+    internal fun syncGlassBackdropFrameOnLayout() {
+        glassBackdropSupport.syncFrame(styledView)
+    }
+
+    internal fun hasOpaqueSurfaceForGlass(): Boolean {
+        if (glassSurfaceStyle != GlassSurfaceStyle.NONE) return true
+        if (isHostedInCustomStyleEngine()) {
+            val eff = resolveEffectiveStyle() ?: lastComputedStyle
+            if (eff?.backgroundColor?.let { it.a > 0 } == true) return true
+            if (eff?.backgroundImage?.gradient != null) return true
+        }
+        val resolved = (nativeWidget.attributes["styledContainerVisuals"]
+            ?: nativeWidget.attributes["styledVisuals"]) as? StyledVisualSpec
+            ?: getStyledVisuals()
+        if (resolved.backgroundColor?.let { it.a > 0 } == true) return true
+        if (resolved.backgroundGradient != null) return true
+        return false
+    }
+
+    override fun setGlassSurfaceAppearance(
+        style: GlassSurfaceStyle,
+        cornerRadiusPx: Float?,
+        isFloatingChrome: Boolean
+    ) {
+        super.setGlassSurfaceAppearance(style, cornerRadiusPx, isFloatingChrome)
+        if (!MacosAppKitDispatch.isMainThread()) {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) syncMacosStyledContainerVisuals(syncChildren = true)
+            }
+            return
+        }
+        syncMacosStyledContainerVisuals(syncChildren = true)
     }
 
     override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {
         if (!MacosAppKitDispatch.isMainThread()) {
             MacosAppKitDispatch.onMainOrDefer {
-                if (!isDisposed) overflowSupport.syncOverflowPolicy(styledView, overflowXState, overflowYState)
+                if (!isDisposed) {
+                    overflowSupport.syncOverflowPolicy(styledView, overflowXState, overflowYState)
+                    syncMacosStyledContainerVisuals(syncChildren = true)
+                    nativeWidget.requestRetainedRelayout()
+                }
             }
             return
         }
         overflowSupport.syncOverflowPolicy(styledView, overflowX, overflowY)
-        applyResolvedStyledVisuals(syncChildren = true)
+        syncMacosStyledContainerVisuals(syncChildren = true)
         nativeWidget.requestRetainedRelayout()
     }
 
@@ -256,54 +407,96 @@ class MacosStyledContainerNativeImpl(
         overflowSupport.updateOverflowMetrics(styledView, viewportWidth, viewportHeight, contentWidth, contentHeight)
     }
 
-    private fun hasBoundsDependentVisualEffects(): Boolean {
+    private fun hasBoundsDependentVisualEffects(
+        view: MacosStyledContainerView,
+        prevW: Int,
+        prevH: Int,
+        newW: Int,
+        newH: Int
+    ): Boolean {
         val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
         if (effBackdrop != null && !effBackdrop.isNone && effBackdrop.hasActiveEffects) return true
         val effForeground = nativeWidget.attributes["cssFilter"] as? CssFilter
         if (effForeground != null && !effForeground.isNone && effForeground.hasActiveEffects) return true
         if (isFocusedState()) return true
-        val resolved = (nativeWidget.attributes["styledContainerVisuals"]
-            ?: nativeWidget.attributes["styledVisuals"]) as? StyledVisualSpec
-            ?: getStyledVisuals()
-        if (resolved.backgroundGradient != null || resolved.boxShadowColor != null) return true
-        if ((resolved.borderRadiusPx ?: 0f) > 0f || (resolved.borderWidthPx ?: 0f) > 0f) return true
-        val computed = lastComputedStyle ?: return false
-        if (computed.backgroundImage?.gradient != null || computed.borderRadius != null) return true
-        if ((computed.borderRadius?.topLeft?.resolvePx() ?: 0f) > 0f ||
-            (computed.borderWidth?.top?.resolvePx() ?: 0f) > 0f
-        ) return true
-        if (computed.boxShadow?.shadows?.isNotEmpty() == true) return true
-        return false
+        return view.surfaceSupport.hasBoundsDependentVisuals(prevW, prevH, newW, newH)
     }
 
-    private fun resolveOrderedChildren(): List<DesktopBaseNativeImpl<*>> =
-        layoutController?.resolveChildrenSortedByZIndex()
+    private fun resolveOrderedChildren(): List<DesktopBaseNativeImpl<*>> {
+        val base = layoutController?.resolveChildrenSortedByZIndex()
             ?: getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>()
+        return glassUnderlapHelper.applyUnderlapZOrder(base)
+    }
 
-    private fun isOverlayRootOrTitleBar(): Boolean {
-        if (nativeWidget.attributes["data-stacking-mode"] == "layered" ||
-            nativeWidget.attributes["isLayeredHost"] == "true" ||
-            nativeWidget.attributes["isLayeredHost"] == true
-        ) {
-            return true
+    private fun buildPinnedBackViews(view: MacosStyledContainerView): List<NSView> {
+        val backdropPinned = view.surfaceSupport.pinnedBackdropSubviews()
+        val glassView = glassBackdropSupport.activeBackdropView()
+        val pinnedBack = ArrayList<NSView>(2 + backdropPinned.size)
+        glassView?.let { pinnedBack.add(it) }
+        view.interactiveSurfaceView?.let { pinnedBack.add(it) }
+        pinnedBack.addAll(backdropPinned)
+        return pinnedBack
+    }
+
+    internal fun invalidateVisualScaleCache() {
+        lastSyncedVisualScale = -1.0
+    }
+
+    internal fun syncSurfaceVisualsOnWindowAttach(force: Boolean = false) {
+        val view = styledView ?: return
+        if (inUpdateLayerSync || isDisposed) return
+        val isDark = MacosAppKitAppearance.isDarkTheme(nativeWidget)
+        val curScale = view.window?.backingScaleFactor?.coerceAtLeast(1.0) ?: 1.0
+        if (!force &&
+            view.layer != null &&
+            isSameObjcObject(view.layer, lastSyncedVisualLayer) &&
+            lastSyncedVisualDarkTheme == isDark &&
+            lastSyncedVisualScale == curScale &&
+            view.surfaceSupport.isActiveSurfaceHostLayerHealthy()
+        ) return
+        inUpdateLayerSync = true
+        try {
+            syncMacosStyledContainerVisuals(syncChildren = false)
+        } finally {
+            inUpdateLayerSync = false
         }
-        val chromeRole = (nativeWidget.attributes["data-window-chrome-role"] as? String)
-            ?.trim()
-            ?.lowercase()
-        return chromeRole == WindowChromeRole.TITLE_BAR.attributeValue
     }
 
     internal fun resyncChildZOrderOnWindowAttach() {
-        if (!MacosAppKitDispatch.isMainThread() || isDisposed || styledView?.window == null) return
-        layoutController?.invalidateZOrder()
-        lastSyncedChildOrder = emptyList()
-        syncSubviewsWithOrder(resolveOrderedChildren())
+        val view = styledView ?: return
+        if (!MacosAppKitDispatch.isMainThread() ||
+            isDisposed ||
+            isResyncingChildZOrder ||
+            view.window == null ||
+            MacosAppKitDispatch.isSyncingChildHierarchy(view)
+        ) return
+        isResyncingChildZOrder = true
+        try {
+            val ordered = resolveOrderedChildren()
+            val backdropPinned = view.surfaceSupport.pinnedBackdropSubviews()
+            val hasInteractive = view.interactiveSurfaceView != null
+            val glassView = glassBackdropSupport.activeBackdropView()
+            if (ordered.size <= 1 && backdropPinned.isEmpty() && !hasInteractive && glassView == null && view.subviews.size == ordered.size) {
+                return
+            }
+            val pinnedBack = buildPinnedBackViews(view)
+            val childViews = ArrayList<NSView>(ordered.size)
+            for (child in ordered) {
+                val v = MacosAppKitDispatch.resolveOrCreateChildNsView(child)
+                if (v != null) childViews.add(v)
+            }
+            if (!MacosAppKitDispatch.isChildViewHierarchyInSync(view, childViews, pinnedBack)) {
+                syncSubviewsWithOrder(ordered)
+            }
+        } finally {
+            isResyncingChildZOrder = false
+        }
     }
 
     override fun onChildZIndexInvalidated() {
         super.onChildZIndexInvalidated()
-        lastSyncedChildOrder = emptyList()
         MacosAppKitDispatch.onMainOrDefer {
+            lastSyncedChildOrder = emptyList()
             if (!isDisposed && styledView != null) {
                 syncSubviewsWithOrder(resolveOrderedChildren())
             }
@@ -321,25 +514,30 @@ class MacosStyledContainerNativeImpl(
         }
         val parentView = ensureStyledView()
         val backdropPinned = parentView.surfaceSupport.pinnedBackdropSubviews()
-        val pinnedBack = ArrayList<NSView>(1 + backdropPinned.size)
-        parentView.interactiveSurfaceView?.let { pinnedBack.add(it) }
-        pinnedBack.addAll(backdropPinned)
+        val glassView = glassBackdropSupport.activeBackdropView()
+        val pinnedBack = buildPinnedBackViews(parentView)
 
-        val childViews = ArrayList<NSView>(orderedChildren.size)
-        for (child in orderedChildren) {
+        val effectiveOrder = glassUnderlapHelper.applyUnderlapZOrder(orderedChildren)
+        val childViews = ArrayList<NSView>(effectiveOrder.size)
+        for (child in effectiveOrder) {
             val v = MacosAppKitDispatch.resolveOrCreateChildNsView(child)
             if (v != null) childViews.add(v)
         }
         overflowSupport.syncChildViews(parentView, childViews, pinnedBack)
-        lastSyncedChildOrder = orderedChildren
+        lastSyncedChildOrder = effectiveOrder
         lastSyncedBackdropCount = backdropPinned.size
+        lastSyncedBackdropUnderlay = parentView.surfaceSupport.backdropUnderlayView
+        lastSyncedTintOverlay = parentView.surfaceSupport.tintOverlayView
+        lastSyncedGlassBackdrop = glassView
         lastSyncedHasInteractiveSurface = parentView.interactiveSurfaceView != null
+        lastSyncedOverflowUsesScroll = overflowSupport.usesScrollView()
+        lastSyncedHierarchyVersion = MacosAppKitDispatch.globalViewReparentOrSwapVersion
     }
 
     override fun onChildAddedNative(childImpl: NativeImpl<*>, index: Int) {
         super.onChildAddedNative(childImpl, index)
-        lastSyncedChildOrder = emptyList()
         MacosAppKitDispatch.onMainOrDefer {
+            lastSyncedChildOrder = emptyList()
             if (!isDisposed && styledView != null) {
                 syncSubviewsWithOrder(resolveOrderedChildren())
             }
@@ -349,8 +547,8 @@ class MacosStyledContainerNativeImpl(
 
     override fun onChildRemovedNative(childImpl: NativeImpl<*>) {
         super.onChildRemovedNative(childImpl)
-        lastSyncedChildOrder = emptyList()
         MacosAppKitDispatch.onMainOrDefer {
+            lastSyncedChildOrder = emptyList()
             if (!isDisposed && styledView != null) {
                 syncSubviewsWithOrder(resolveOrderedChildren())
             }
@@ -360,8 +558,8 @@ class MacosStyledContainerNativeImpl(
 
     override fun onChildrenClearedNative() {
         super.onChildrenClearedNative()
-        lastSyncedChildOrder = emptyList()
         MacosAppKitDispatch.onMainOrDefer {
+            lastSyncedChildOrder = emptyList()
             if (!isDisposed && styledView != null) {
                 syncSubviewsWithOrder(resolveOrderedChildren())
             }
@@ -371,12 +569,21 @@ class MacosStyledContainerNativeImpl(
 
     override fun layoutChildrenInBounds(width: Float, height: Float) {
         zOrderSyncedInLayout = false
-        val didLayout = layoutController?.layoutInBounds(width, height) ?: true
+        val wasRealizedBeforeLayout = styledView != null
+        val childrenChangedDuringLayout = glassUnderlapHelper.layoutWithGlassUnderlap(width, height, layoutController)
         if (MacosAppKitDispatch.isMainThread()) {
-            val wasRealized = styledView != null
+            val wasRealized = wasRealizedBeforeLayout && styledView != null
             val parentView = ensureStyledView()
+            glassBackdropSupport.syncForHost(
+                parentView,
+                width.toDouble().coerceAtLeast(0.0),
+                height.toDouble().coerceAtLeast(0.0)
+            )
             val ordered = resolveOrderedChildren()
-            if (didLayout || !wasRealized) {
+            if (!wasRealized ||
+                overflowSupport.currentChildOffsetX() != 0 ||
+                overflowSupport.currentChildOffsetY() != 0
+            ) {
                 for (child in ordered) {
                     val childView = MacosAppKitDispatch.resolveOrCreateChildNsView(child) ?: continue
                     MacosAppKitDispatch.applyFrameAndTransform(
@@ -389,25 +596,51 @@ class MacosStyledContainerNativeImpl(
                 }
             }
             if (!zOrderSyncedInLayout) {
-                val backdropPinned = parentView.surfaceSupport.pinnedBackdropSubviews()
-                val pinnedBack = ArrayList<NSView>(1 + backdropPinned.size)
-                parentView.interactiveSurfaceView?.let { pinnedBack.add(it) }
-                pinnedBack.addAll(backdropPinned)
-                val expectedChildViews = ArrayList<NSView>(ordered.size)
-                for (child in ordered) {
-                    val v = MacosAppKitDispatch.resolveOrCreateChildNsView(child)
-                    if (v != null) expectedChildViews.add(v)
-                }
-                val needsOrderSync = !wasRealized ||
-                    lastSyncedHasInteractiveSurface != (parentView.interactiveSurfaceView != null) ||
-                    lastSyncedBackdropCount != backdropPinned.size ||
-                    ordered.size != lastSyncedChildOrder.size ||
-                    ordered.indices.any { ordered[it] !== lastSyncedChildOrder[it] } ||
-                    !overflowSupport.isChildViewHierarchyInSync(parentView, expectedChildViews, pinnedBack)
-                if (needsOrderSync) {
-                    syncSubviewsWithOrder(ordered)
-                } else {
+                val curUnderlay = parentView.surfaceSupport.backdropUnderlayView
+                val curTint = parentView.surfaceSupport.tintOverlayView
+                val curBackdropCount = (if (curUnderlay != null) 1 else 0) + (if (curTint != null) 1 else 0)
+                val glassView = glassBackdropSupport.activeBackdropView()
+                val curHierarchyVer = MacosAppKitDispatch.globalViewReparentOrSwapVersion
+                val curOverflowScroll = overflowSupport.usesScrollView()
+                val curHasInteractive = parentView.interactiveSurfaceView != null
+                val fastHierarchyValid = wasRealized &&
+                    lastSyncedHierarchyVersion == curHierarchyVer &&
+                    lastSyncedOverflowUsesScroll == curOverflowScroll &&
+                    lastSyncedHasInteractiveSurface == curHasInteractive &&
+                    lastSyncedBackdropCount == curBackdropCount &&
+                    isSameObjcObject(lastSyncedBackdropUnderlay, curUnderlay) &&
+                    isSameObjcObject(lastSyncedTintOverlay, curTint) &&
+                    isSameObjcObject(lastSyncedGlassBackdrop, glassView) &&
+                    ordered.size == lastSyncedChildOrder.size &&
+                    ordered.indices.all {
+                        ordered[it] === lastSyncedChildOrder[it] &&
+                            (ordered[it].nativeWidget as? MacosViewHandle)?.nsView != null
+                    }
+                if (fastHierarchyValid) {
                     overflowSupport.syncViewConfiguration(parentView)
+                } else {
+                    val pinnedBack = buildPinnedBackViews(parentView)
+                    val expectedChildViews = ArrayList<NSView>(ordered.size)
+                    for (child in ordered) {
+                        val v = MacosAppKitDispatch.resolveOrCreateChildNsView(child)
+                        if (v != null) expectedChildViews.add(v)
+                    }
+                    val needsOrderSync = !wasRealized ||
+                        lastSyncedHasInteractiveSurface != curHasInteractive ||
+                        lastSyncedBackdropCount != curBackdropCount ||
+                        !isSameObjcObject(lastSyncedBackdropUnderlay, curUnderlay) ||
+                        !isSameObjcObject(lastSyncedTintOverlay, curTint) ||
+                        !isSameObjcObject(lastSyncedGlassBackdrop, glassView) ||
+                        ordered.size != lastSyncedChildOrder.size ||
+                        ordered.indices.any { ordered[it] !== lastSyncedChildOrder[it] } ||
+                        !overflowSupport.isChildViewHierarchyInSync(parentView, expectedChildViews, pinnedBack)
+                    if (needsOrderSync) {
+                        syncSubviewsWithOrder(ordered)
+                    } else {
+                        lastSyncedHierarchyVersion = curHierarchyVer
+                        lastSyncedOverflowUsesScroll = curOverflowScroll
+                        overflowSupport.syncViewConfiguration(parentView)
+                    }
                 }
             } else {
                 overflowSupport.syncViewConfiguration(parentView)
@@ -428,30 +661,52 @@ class MacosStyledContainerNativeImpl(
             return
         }
         val view = ensureStyledView()
+        val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
+        val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
         MacosAppKitDispatch.applyFrameAndTransform(
             view = view,
-            bounds = rect,
+            bounds = framed,
             transform = nativeWidget.cssTransform,
             useAlignmentRectExpansion = false,
             knownHandle = nativeWidget
         )
-        if (rect.width != lastVisualBoundsW || rect.height != lastVisualBoundsH) {
+        glassBackdropSupport.syncFrame(view)
+        val prevW = lastVisualBoundsW
+        val prevH = lastVisualBoundsH
+        if (rect.width != prevW || rect.height != prevH) {
             lastVisualBoundsW = rect.width
             lastVisualBoundsH = rect.height
-            if (hasBoundsDependentVisualEffects()) {
+            lastVisualBoundsX = rect.x
+            lastVisualBoundsY = rect.y
+            if (hasBoundsDependentVisualEffects(view, prevW, prevH, rect.width, rect.height)) {
                 syncMacosStyledContainerVisuals(syncChildren = false)
+                val curBackdropCount = view.surfaceSupport.pinnedBackdropSubviews().size
+                if (!isSameObjcObject(view.surfaceSupport.backdropUnderlayView, lastSyncedBackdropUnderlay) ||
+                    curBackdropCount != lastSyncedBackdropCount
+                ) {
+                    syncSubviewsWithOrder(resolveOrderedChildren())
+                }
+            }
+        } else if (rect.x != lastVisualBoundsX || rect.y != lastVisualBoundsY) {
+            lastVisualBoundsX = rect.x
+            lastVisualBoundsY = rect.y
+            val filter = view.surfaceSupport.activeBackdropFilter
+            val hasBackdrop = view.surfaceSupport.pinnedBackdropSubviews().isNotEmpty() ||
+                (filter != null && !filter.isNone && filter.hasActiveEffects)
+            if (hasBackdrop) {
+                view.surfaceSupport.refreshBackdropUnderlayFromLayout()
             }
         }
     }
 
     override fun onNativeVisibilityChanged(visible: Boolean) {
         MacosAppKitDispatch.onMainOrDefer {
-            styledView?.setHidden(!visible)
-            if (visible) {
-                styledView?.surfaceSupport?.refreshBackdropUnderlayIfNeeded(force = true)
-            }
-            if (isOverlayRootOrTitleBar()) {
-                MacosNativeWindowHost.syncAllNativeOverlayTitleBars()
+            if (isDisposed) return@onMainOrDefer
+            val view = styledView ?: return@onMainOrDefer
+            view.setHidden(!visible)
+            view.surfaceSupport.syncHostAndSubsurfaceLayerVisibility()
+            if (visible && !view.isHiddenOrHasHiddenAncestor()) {
+                MacosSurfaceLayerSupport.refreshVisibleDescendantsOnReveal(view)
             }
             nativeWidget.requestRetainedRelayout()
         }
@@ -464,18 +719,21 @@ class MacosStyledContainerNativeImpl(
     override fun onNativeOpacityChanged(opacity: Float) {
         MacosAppKitDispatch.onMainOrDefer {
             styledView?.setAlphaValue(opacity.coerceIn(0f, 1f).toDouble())
-            if (isOverlayRootOrTitleBar()) {
-                MacosNativeWindowHost.syncAllNativeOverlayTitleBars()
-            }
         }
     }
 
     override fun onNativeTooltipChanged(tooltip: String?) {
-        styledView?.setToolTip(tooltip)
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            styledView?.setToolTip(tooltip)
+        }
     }
 
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        styledView?.let { v -> v.window?.invalidateCursorRectsForView(v) }
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            styledView?.let { v -> v.window?.invalidateCursorRectsForView(v) }
+        }
     }
 
     override fun onNativeZIndexChanged(zIndex: Int) {
@@ -486,12 +744,28 @@ class MacosStyledContainerNativeImpl(
 
     override fun onNativeTransformChanged(transform: CssTransform?) {
         nativeWidget.cssTransform = transform
-        val view = styledView ?: return
-        MacosAppKitDispatch.applyFrameAndTransform(view, nativeWidget.bounds, transform, useAlignmentRectExpansion = false, knownHandle = nativeWidget)
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            val view = styledView ?: return@onMainOrDefer
+            val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
+            val rect = nativeWidget.bounds
+            val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+            MacosAppKitDispatch.applyFrameAndTransform(view, framed, nativeWidget.cssTransform, useAlignmentRectExpansion = false, knownHandle = nativeWidget)
+        }
     }
 
     override fun onNativeStyleSynced() {
         syncMacosStyledContainerVisuals()
+    }
+
+    override fun onThemeChanged() {
+        super.onThemeChanged()
+        syncMacosStyledContainerVisuals(syncChildren = false)
+        for (child in rawChildImplsSnapshot()) {
+            if (!child.isDisposed) {
+                child.onThemeChanged()
+            }
+        }
     }
 
     override fun setAttribute(name: String, value: String?) {
@@ -514,6 +788,8 @@ class MacosStyledContainerNativeImpl(
         } else if (name == "filter") {
             val parsed = CssFilter.parse(value)
             setStyledVisuals(getStyledVisuals().copy(filter = parsed))
+        } else if (name == "data-style-engine") {
+            syncMacosStyledContainerVisuals(syncChildren = true)
         }
     }
 
@@ -525,33 +801,27 @@ class MacosStyledContainerNativeImpl(
         onComplete: () -> Unit
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
-        if (property.equals("opacity", ignoreCase = true)) {
+        if (handled) return true
+        if (property.equals("opacity", ignoreCase = true) && spec.durationMs <= 0f) {
             val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
             setOpacityInternal(targetAlpha)
-            if (spec.durationMs <= 0f) {
-                onComplete()
-            }
+            onComplete()
             return true
         }
-        return handled
+        return false
     }
 
     override fun dispose() {
         val view = styledView
         styledView = null
+        glassBackdropSupport.dispose()
         MacosAppKitDispatch.onMainOrDefer {
             overflowSupport.dispose()
             view?.interactiveSurfaceView?.disposeResources()
-            view?.removeFromSuperview()
-        }
-        super.dispose()
-    }
-        styledView = null
-        MacosAppKitDispatch.onMainOrDefer {
-            view?.interactiveSurfaceView?.disposeResources()
+            view?.surfaceSupport?.clearSurface()
             view?.removeFromSuperview()
         }
         super.dispose()

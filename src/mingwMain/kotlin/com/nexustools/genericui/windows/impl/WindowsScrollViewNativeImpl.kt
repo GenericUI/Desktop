@@ -74,7 +74,7 @@ import kotlin.math.roundToInt
  * Retained Win32 scroll viewport (`"GenericUIScrollViewW"`) using native `SetScrollInfo`/`WM_VSCROLL`
  * and `WM_HSCROLL` / `WM_MOUSEWHEEL` offsets batched through `BeginDeferWindowPos`.
  */
-class WindowsScrollViewNativeImpl(
+internal class WindowsScrollViewNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIScrollViewW")
 ) : DesktopScrollViewNativeImpl<Win32HwndHandle>(widget) {
 

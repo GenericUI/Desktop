@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.gtk
 
+import com.nexustools.genericui.linux.LinuxConditionSignal
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.linux.LinuxReentrantLock
 import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
@@ -19,7 +20,6 @@ import kotlinx.coroutines.launch
 import platform.posix.pthread_equal
 import platform.posix.pthread_self
 import platform.posix.pthread_t
-import platform.posix.usleep
 import kotlin.coroutines.CoroutineContext
 
 class GtkUiThreadDispatcherNativeImpl(
@@ -27,6 +27,7 @@ class GtkUiThreadDispatcherNativeImpl(
     private val onUiDrainComplete: (() -> Unit)? = null
 ) : UiThreadDispatcherNativeImpl {
     private val lock = LinuxReentrantLock()
+    private val queueSignal = LinuxConditionSignal()
     private val uiPendingTasks = ArrayDeque<() -> Unit>()
     private val serialLogicDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var inFlightLogicCount = 0
@@ -34,7 +35,6 @@ class GtkUiThreadDispatcherNativeImpl(
     private var uiMainThreadId: pthread_t = pthread_self()
     private var logicThreadId: pthread_t? = null
     private var uiIdleScheduled = false
-    private val selfRef = StableRef.create(this)
 
     override val isSplitThreadingEnabled: Boolean
         get() = isSplitDispatchActive()
@@ -90,6 +90,7 @@ class GtkUiThreadDispatcherNativeImpl(
                 false
             }
         }
+        queueSignal.signalAll()
         if (needIdle && LinuxGlibGioBindings.ensureLoaded()) {
             val cb = staticCFunction { userData: COpaquePointer? ->
                 if (userData != null) {
@@ -98,10 +99,21 @@ class GtkUiThreadDispatcherNativeImpl(
                 }
                 LinuxGlibGioBindings.G_SOURCE_REMOVE
             }
-            val sourceId = LinuxGlibGioBindings.idleAdd(cb, selfRef.asCPointer())
+            val destroyNotify = staticCFunction { userData: COpaquePointer? ->
+                if (userData != null) {
+                    userData.asStableRef<GtkUiThreadDispatcherNativeImpl>().dispose()
+                }
+            }
+            val ref = StableRef.create(this)
+            val sourceId = LinuxGlibGioBindings.idleAddFull(
+                callback = cb,
+                userData = ref.asCPointer(),
+                destroyNotify = destroyNotify
+            )
             if (sourceId != 0u) {
                 LinuxGlibGioBindings.mainContextWakeup(LinuxGlibGioBindings.mainContextDefault())
             } else {
+                ref.dispose()
                 lock.withLock { uiIdleScheduled = false }
             }
         }
@@ -114,6 +126,7 @@ class GtkUiThreadDispatcherNativeImpl(
         var value: Any? = null
         var failure: Throwable? = null
         val doneLock = LinuxReentrantLock()
+        val doneSignal = LinuxConditionSignal()
         var completed = false
         dispatchToUi {
             try {
@@ -122,17 +135,13 @@ class GtkUiThreadDispatcherNativeImpl(
                 failure = t
             } finally {
                 doneLock.withLock { completed = true }
+                doneSignal.signalAll()
             }
         }
-        while (true) {
-            val done = doneLock.withLock { completed }
-            if (done) {
-                failure?.let { throw it }
-                @Suppress("UNCHECKED_CAST")
-                return value as T
-            }
-            usleep(1000u)
-        }
+        doneSignal.awaitUntil { doneLock.withLock { completed } }
+        failure?.let { throw it }
+        @Suppress("UNCHECKED_CAST")
+        return value as T
     }
 
     override fun dispatchToLogic(block: () -> Unit) {
@@ -150,6 +159,7 @@ class GtkUiThreadDispatcherNativeImpl(
                     if (inFlightLogicCount > 0) inFlightLogicCount--
                     drainedLogicCounter++
                 }
+                queueSignal.signalAll()
             }
         }
     }
@@ -165,6 +175,7 @@ class GtkUiThreadDispatcherNativeImpl(
                     if (inFlightLogicCount > 0) inFlightLogicCount--
                     drainedLogicCounter++
                 }
+                queueSignal.signalAll()
             }
         }
     }
@@ -185,6 +196,7 @@ class GtkUiThreadDispatcherNativeImpl(
         }
         if (executed > 0) {
             onUiDrainComplete?.invoke()
+            queueSignal.signalAll()
         }
         return executed
     }
@@ -194,35 +206,52 @@ class GtkUiThreadDispatcherNativeImpl(
             return 0
         }
         val startCount = lock.withLock { drainedLogicCounter }
-        val ctx = if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled) LinuxGlibGioBindings.mainContextDefault() else null
+        val onUi = isOnUiThread()
+        val ctx = if (onUi && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
+            LinuxGlibGioBindings.mainContextDefault()
+        } else null
         while (true) {
-            if (isOnUiThread()) {
+            if (onUi) {
                 drainUiQueueOnMain()
             }
             val remaining = lock.withLock { inFlightLogicCount }
             if (remaining <= 0) break
-            if (ctx != null && isOnUiThread()) {
-                LinuxGlibGioBindings.mainContextIteration(ctx, false)
+            if (ctx != null) {
+                while (LinuxGlibGioBindings.mainContextIteration(ctx, false)) {
+                    // drain pending GLib events
+                }
+                drainUiQueueOnMain()
+                if (lock.withLock { inFlightLogicCount } <= 0) break
             }
-            usleep(1000u)
+            queueSignal.awaitUntilOrTimeoutMs(if (ctx != null) 25L else 250L) {
+                lock.withLock { inFlightLogicCount <= 0 || (onUi && uiPendingTasks.isNotEmpty()) }
+            }
         }
         val endCount = lock.withLock { drainedLogicCounter }
         return (endCount - startCount).coerceAtLeast(0)
     }
 
     override fun flushAllQueues() {
-        val ctx = if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled) LinuxGlibGioBindings.mainContextDefault() else null
+        val onUi = isOnUiThread()
+        val ctx = if (onUi && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
+            LinuxGlibGioBindings.mainContextDefault()
+        } else null
         while (true) {
-            val drainedUi = if (isOnUiThread()) drainUiQueueOnMain() else 0
+            val drainedUi = if (onUi) drainUiQueueOnMain() else 0
             val pending = lock.withLock { uiPendingTasks.size + inFlightLogicCount }
             if (pending == 0) {
                 if (drainedUi == 0) break
                 continue
             }
-            if (ctx != null && isOnUiThread()) {
-                LinuxGlibGioBindings.mainContextIteration(ctx, false)
+            if (ctx != null) {
+                while (LinuxGlibGioBindings.mainContextIteration(ctx, false)) {
+                    // drain pending GLib events
+                }
             }
-            usleep(1000u)
+            if (onUi && lock.withLock { uiPendingTasks.isNotEmpty() }) continue
+            queueSignal.awaitUntilOrTimeoutMs(if (ctx != null || !onUi) 25L else 250L) {
+                lock.withLock { (uiPendingTasks.isEmpty() && inFlightLogicCount <= 0) || (onUi && uiPendingTasks.isNotEmpty()) }
+            }
         }
     }
 

@@ -72,7 +72,7 @@ internal class MacosToolPaletteRootView(
 /**
  * macOS AppKit retained tool palette implementation of [DesktopToolPaletteNativeImpl].
  */
-class MacosToolPaletteNativeImpl(
+internal class MacosToolPaletteNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopToolPaletteNativeImpl<MacosViewHandle>(nativeWidget) {
 

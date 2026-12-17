@@ -15,7 +15,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 menu model backing `Menu` submenus inside `GtkMenuBarNativeImpl` and
  * `GtkContextMenuNativeImpl` via GIO `GMenu` and live optional `GtkMenuButton` materialization.
  */
-class GtkMenuNativeImpl(
+internal class GtkMenuNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GMenu")
 ) : DesktopMenuNativeImpl<GtkWidgetHandle>(nativeWidget) {
 

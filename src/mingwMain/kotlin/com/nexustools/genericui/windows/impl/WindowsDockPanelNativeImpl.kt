@@ -27,7 +27,7 @@ import platform.windows.SetWindowTextW
  * Retained Win32 dockable panel (`"GenericUISemanticSurfaceW"` when docked, transitioning
  * seamlessly to/from a floating `WS_EX_TOOLWINDOW` host `HWND` via [Win32NativeWindowHost]).
  */
-class WindowsDockPanelNativeImpl(
+internal class WindowsDockPanelNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUISemanticSurfaceW")
 ) : DesktopDockPanelNativeImpl<Win32HwndHandle>(widget) {
 

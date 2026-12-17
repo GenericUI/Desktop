@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
  * Retained Win32 virtualized `LazyList` / `LazyColumn` viewport (`"GenericUIScrollViewW"`),
  * mounting materialized recycled item child `HWND`s directly inside a native scrolling viewport.
  */
-class WindowsLazyListNativeImpl(
+internal class WindowsLazyListNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIScrollViewW")
 ) : DesktopLazyListNativeImpl<Win32HwndHandle>(widget) {
 

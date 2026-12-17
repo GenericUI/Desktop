@@ -24,6 +24,7 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import javax.swing.Icon
 import javax.swing.ImageIcon
 import javax.swing.JButton
 import javax.swing.SwingUtilities
@@ -33,10 +34,22 @@ import javax.swing.SwingUtilities
  * empty-text offscreen native sprite capture + [JvmControlTintPixelUtil] pixel tinting
  * + contrasting text/icon overlay when `BootstrapType != BootstrapType.NONE`.
  */
-object SwingControlTintRenderUtil {
+internal object SwingControlTintRenderUtil {
 
     fun createNativeOrTintedButton(): JButton = object : JButton() {
         private var paintingOffscreenNativeSprite: Boolean = false
+
+        override fun getText(): String =
+            if (paintingOffscreenNativeSprite) "" else super.getText()
+
+        override fun getIcon(): Icon? =
+            if (paintingOffscreenNativeSprite) null else super.getIcon()
+
+        override fun isContentAreaFilled(): Boolean =
+            if (paintingOffscreenNativeSprite) true else super.isContentAreaFilled()
+
+        override fun isBorderPainted(): Boolean =
+            if (paintingOffscreenNativeSprite) true else super.isBorderPainted()
 
         override fun contains(x: Int, y: Int): Boolean {
             val impl = getClientProperty(SwingBaseNativeImpl.CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl ?: return super.contains(x, y)
@@ -151,55 +164,32 @@ object SwingControlTintRenderUtil {
         val h = height.coerceAtLeast(1)
         val offscreen = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
 
-        val savedText = button.text
-        val savedIcon = button.icon
-        val savedFilled = button.isContentAreaFilled
-        val savedBorderPainted = button.isBorderPainted
-        val savedWidth = button.width
-        val savedHeight = button.height
-
+        val offG2 = offscreen.createGraphics()
         try {
-            button.text = ""
-            button.icon = null
-            button.isContentAreaFilled = true
-            button.isBorderPainted = true
-            if (savedWidth <= 0 || savedHeight <= 0) {
-                button.setSize(w, h)
-            }
-            val offG2 = offscreen.createGraphics()
-            try {
-                offG2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                if (paintEmptyNativeDelegate != null) {
-                    paintEmptyNativeDelegate(offG2)
-                } else {
-                    button.ui?.update(offG2, button)
+            offG2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            if (paintEmptyNativeDelegate != null) {
+                paintEmptyNativeDelegate(offG2)
+            } else {
+                val proxy = JButton().apply {
+                    isEnabled = button.isEnabled
+                    font = button.font
+                    margin = button.margin
+                    isContentAreaFilled = true
+                    isBorderPainted = true
+                    model.isRollover = hovered
+                    model.isArmed = pressed
+                    model.isPressed = pressed
+                    model.isSelected = button.model?.isSelected == true
+                    setSize(w, h)
                 }
-            } finally {
-                offG2.dispose()
+                proxy.ui?.update(offG2, proxy)
             }
         } finally {
-            button.text = savedText
-            button.icon = savedIcon
-            button.isContentAreaFilled = savedFilled
-            button.isBorderPainted = savedBorderPainted
-            if (savedWidth <= 0 || savedHeight <= 0) {
-                button.setSize(savedWidth, savedHeight)
-            }
+            offG2.dispose()
         }
 
         val pixels = IntArray(w * h)
         offscreen.getRGB(0, 0, w, h, pixels, 0, w)
-
-        var hasVisiblePixels = false
-        for (px in pixels) {
-            if (((px ushr 24) and 0xFF) > 16) {
-                hasVisiblePixels = true
-                break
-            }
-        }
-        if (!hasVisiblePixels) {
-            JvmControlTintPixelUtil.synthesizeFallbackNativeButtonSurface(pixels, w, h, isDark)
-        }
 
         val tintColor = BootstrapColorPalette.resolveColor(type, isDark, themeConfig)
         tintNativeControlPixels(
@@ -210,7 +200,9 @@ object SwingControlTintRenderUtil {
             outlineMode = outline,
             hovered = hovered,
             pressed = pressed,
-            disabled = disabled
+            disabled = disabled,
+            isLink = (type == BootstrapType.LINK),
+            darkMode = isDark
         )
         offscreen.setRGB(0, 0, w, h, pixels, 0, w)
         return offscreen
@@ -240,7 +232,9 @@ object SwingControlTintRenderUtil {
         outlineMode: Boolean = false,
         hovered: Boolean = false,
         pressed: Boolean = false,
-        disabled: Boolean = false
+        disabled: Boolean = false,
+        isLink: Boolean = false,
+        darkMode: Boolean = false
     ) {
         JvmControlTintPixelUtil.tintNativeControlPixels(
             pixels = pixels,
@@ -250,7 +244,9 @@ object SwingControlTintRenderUtil {
             outline = outlineMode,
             hovered = hovered,
             pressed = pressed,
-            disabled = disabled
+            disabled = disabled,
+            isLink = isLink,
+            darkMode = darkMode
         )
     }
 
@@ -454,7 +450,9 @@ object SwingControlTintRenderUtil {
                     SwingUtilities.invokeLater { onLoaded(icon) }
                 }
             },
-            onError = {}
+            onError = { err ->
+                System.err.println("SwingControlTintRenderUtil: failed loading icon '$source': ${err.message}")
+            }
         )
     }
 

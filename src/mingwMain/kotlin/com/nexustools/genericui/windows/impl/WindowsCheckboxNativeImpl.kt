@@ -50,7 +50,7 @@ import kotlin.math.min
  * Retained Win32 implementation for `CheckBox` (`"Button"` + `BS_AUTOCHECKBOX`), `RadioButton`
  * (`"Button"` + `BS_RADIOBUTTON`), and `Switch` (custom toggle `"GenericUISwitchW"`).
  */
-class WindowsCheckboxNativeImpl(
+internal class WindowsCheckboxNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Button"),
     switchStyle: Boolean = false,
     radioStyle: Boolean = false

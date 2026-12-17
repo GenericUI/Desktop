@@ -47,8 +47,9 @@ internal class LinuxScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
                 }
                 acquireGnomeSessionLocked(bus, safeReason, kind)
             }
-            activeKind = kind
-            heldState = true
+            val acquired = fdoCookie != 0u || gnomeCookie != 0u
+            activeKind = if (acquired) kind else null
+            heldState = acquired
         }
     }
 

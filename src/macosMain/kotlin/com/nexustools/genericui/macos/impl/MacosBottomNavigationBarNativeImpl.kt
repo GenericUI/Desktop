@@ -20,6 +20,7 @@ import com.nexustools.genericui.style.css.StyledVisualSpec
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSButton
+import platform.AppKit.NSButtonTypeMomentaryPushIn
 import platform.AppKit.NSImageAbove
 import platform.AppKit.NSNoImage
 import platform.AppKit.NSView
@@ -43,7 +44,7 @@ internal class MacosBottomNavView(
 /**
  * macOS AppKit retained navigation bar implementation of [DesktopBottomNavigationBarNativeImpl].
  */
-class MacosBottomNavigationBarNativeImpl(
+internal class MacosBottomNavigationBarNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopBottomNavigationBarNativeImpl<MacosViewHandle>(nativeWidget) {
 
@@ -111,23 +112,71 @@ class MacosBottomNavigationBarNativeImpl(
                 setSelectedItemId(id)
             }
             itemTargets.add(target)
-            val btn = NSButton.buttonWithTitle(label, target = target, action = target.actionSelector).apply {
-                setBordered(false)
-                val fg = if (isSelected) accent else normalFg
-                val font = MacosAppKitAppearance.resolveFont(null, null, 11.5, defaultBold = isSelected)
-                setAttributedTitle(MacosAppKitAppearance.buildAttributedString(label, null, fg, font))
-                val img = icon?.let { MacosAppKitAppearance.resolveNsImage(it, 18, tintColor = fg) }
-                if (img != null) {
-                    setImage(img)
-                    setImagePosition(NSImageAbove)
-                } else {
-                    setImagePosition(NSNoImage)
-                }
+            val btn = NSButton(frame = NSMakeRect(0.0, 0.0, 0.0, 0.0)).apply {
+                setButtonType(NSButtonTypeMomentaryPushIn)
+                setTitle(label)
+                setTarget(target)
+                setAction(target.actionSelector)
+                applyItemButtonAppearance(
+                    btn = this,
+                    label = label,
+                    icon = icon,
+                    isSelected = isSelected,
+                    accent = accent,
+                    normalFg = normalFg
+                )
             }
             v.addSubview(btn)
             itemButtons.add(btn)
         }
         layoutItems()
+    }
+
+    private fun applyItemButtonAppearance(
+        btn: NSButton,
+        label: String,
+        icon: String?,
+        isSelected: Boolean,
+        accent: RgbaColor,
+        normalFg: RgbaColor
+    ) {
+        btn.setBordered(false)
+        val fg = if (isSelected) accent else normalFg
+        val font = MacosAppKitAppearance.resolveFont(null, null, 11.5, defaultBold = isSelected)
+        btn.setAttributedTitle(MacosAppKitAppearance.buildAttributedString(label, null, fg, font))
+        val img = icon?.let { MacosAppKitAppearance.resolveNsImage(it, 18, tintColor = fg) }
+        if (img != null) {
+            btn.setImage(img)
+            btn.setImagePosition(NSImageAbove)
+        } else {
+            btn.setImage(null)
+            btn.setImagePosition(NSNoImage)
+        }
+    }
+
+    private fun syncSelectionInPlace() {
+        if (!MacosAppKitDispatch.isMainThread()) {
+            MacosAppKitDispatch.onMainOrDefer { syncSelectionInPlace() }
+            return
+        }
+        if (barView == null || itemButtons.size != itemsList.size) {
+            rebuildItems()
+            return
+        }
+        val darkTheme = MacosAppKitAppearance.isDarkTheme(nativeWidget)
+        val accent = BootstrapColorPalette.resolveColor(BootstrapType.PRIMARY, darkTheme)
+        val normalFg = if (darkTheme) RgbaColor(185, 190, 200, 255) else RgbaColor(90, 96, 108, 255)
+        for (i in itemsList.indices) {
+            val (id, label, icon) = itemsList[i]
+            applyItemButtonAppearance(
+                btn = itemButtons[i],
+                label = label,
+                icon = icon,
+                isSelected = (id == selectedId),
+                accent = accent,
+                normalFg = normalFg
+            )
+        }
     }
 
     private fun layoutItems() {
@@ -152,7 +201,7 @@ class MacosBottomNavigationBarNativeImpl(
 
     override fun setSelectedItemId(itemId: String) {
         super.setSelectedItemId(itemId)
-        rebuildItems()
+        syncSelectionInPlace()
     }
 
     override fun onNativeBoundsChanged(rect: Rect) {

@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.kde
 
+import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.desktop.widget.DesktopTextNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.css.CssBorderStyle
@@ -24,7 +25,7 @@ import kotlin.math.roundToInt
  * - custom pill/rounded `KdeBadgeWidget` when [isBadgeRole] holds,
  * - genuine Qt6 `QLabel` otherwise.
  */
-class KdeTextNativeImpl(
+internal class KdeTextNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QLabel"),
     tagName: String = "span",
     classPrefix: String = ""
@@ -89,19 +90,16 @@ class KdeTextNativeImpl(
     }
 
     private fun paintBadge(widgetPtr: COpaquePointer, painter: COpaquePointer, w: Int, h: Int) {
-        val dark = SystemThemeDetector.resolveTheme(ThemeMode.AUTO) == ThemeMode.DARK
-        val computed = getComputedStyle()
-        val bType = getBackgroundType()?.takeIf { it != BootstrapType.NONE }
-            ?: getType()?.takeIf { it != BootstrapType.NONE }
+        val dark = (Application.current?.getResolvedTheme() ?: SystemThemeDetector.resolveTheme(ThemeMode.AUTO)) == ThemeMode.DARK
+        val allowAesthetics = acceptsAestheticSkinStyles()
+        val computed = if (allowAesthetics) getComputedStyle() else null
+        val bType = styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+            ?: styleSnapshot.type?.takeIf { it != BootstrapType.NONE }
             ?: BootstrapType.SECONDARY
         val bg = getEffectiveBackgroundColor() ?: BootstrapColorPalette.resolveColor(bType, dark)
-        val fg = getEffectiveTextColor() ?: if (bType == BootstrapType.LIGHT || bType == BootstrapType.WARNING) {
-            RgbaColor(33, 37, 41)
-        } else {
-            RgbaColor.WHITE
-        }
+        val fg = getEffectiveTextColor() ?: BootstrapColorPalette.resolveForegroundOn(bType, dark)
         val pill = "rounded-pill" in nativeWidget.cachedAllClassTokens
-        val radius = if (pill) (h / 2f) else (computed?.borderRadiusPx ?: 6f)
+        val radius = if (pill) (h / 2f) else (computed?.borderRadius?.topLeft?.resolvePx() ?: 6f)
         val spec = StyledVisualSpec(
             backgroundColor = bg,
             textColor = fg,
@@ -120,7 +118,13 @@ class KdeTextNativeImpl(
             opacity = getOpacityInternal()
         )
         if (textContent.isNotEmpty()) {
-            val fontSize = computed?.fontSize?.resolvePx() ?: 12f
+            val fontSize = if (allowAesthetics && computed != null) {
+                val (vpW, vpH) = resolveViewportSizePx()
+                val vpCtx = com.nexustools.genericui.style.css.CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+                computed.fontSize?.resolvePx(vpCtx) ?: 12f
+            } else {
+                12f
+            }
             KdeDynamicBindings.painterDrawText(
                 p = painter,
                 text = textContent,
@@ -152,11 +156,13 @@ class KdeTextNativeImpl(
             else -> KdeDynamicBindings.ALIGN_LEFT or KdeDynamicBindings.ALIGN_VCENTER
         }
         val wrap = (maxLinesLimit == null || (maxLinesLimit ?: 0) > 1)
+        val (vpW, vpH) = resolveViewportSizePx()
+        val vpCtx = com.nexustools.genericui.style.css.CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
         KdeDynamicBindings.setLabelState(ptr, textContent, wrap = wrap, alignFlags = align)
         KdeDynamicBindings.setWidgetFontStyle(
             ptr,
             computed?.fontFamily?.resolvedPrimaryName(),
-            computed?.fontSize?.resolvePx(),
+            computed?.fontSize?.resolvePx(vpCtx),
             bold = (computed?.fontWeightNumeric ?: 400) >= 600,
             italic = computed?.fontStyle == CssFontStyle.ITALIC
         )
@@ -183,15 +189,19 @@ class KdeTextNativeImpl(
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
-        val fontSize = lastComputedStyle?.fontSize?.resolvePx() ?: if (activeBadgeMode) 12f else 14f
-        val weight = lastComputedStyle?.fontWeightNumeric ?: if (activeBadgeMode) 700 else 400
-        val italic = lastComputedStyle?.fontStyle == CssFontStyle.ITALIC
+        val allowTypography = acceptsTypographyStyles()
+        val typographyStyle = if (allowTypography) lastComputedStyle else null
+        val (vpW, vpH) = resolveViewportSizePx()
+        val vpCtx = com.nexustools.genericui.style.css.CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+        val fontSize = typographyStyle?.fontSize?.resolvePx(vpCtx) ?: if (activeBadgeMode) 12f else 14f
+        val weight = typographyStyle?.fontWeightNumeric ?: if (activeBadgeMode) 700 else 400
+        val italic = typographyStyle?.fontStyle == CssFontStyle.ITALIC
         val measured = KdeDynamicBindings.measureTextSize(
             textContent.ifEmpty { " " },
             fontSize,
             fontWeight = weight,
             italic = italic,
-            fontFamily = lastComputedStyle?.fontFamily?.resolvedPrimaryName()
+            fontFamily = typographyStyle?.fontFamily?.resolvedPrimaryName()
         )
         val padW = if (activeBadgeMode) 16.0 else 4.0
         val padH = if (activeBadgeMode) 8.0 else 4.0

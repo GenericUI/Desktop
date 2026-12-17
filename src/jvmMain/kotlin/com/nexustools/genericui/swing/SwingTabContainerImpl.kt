@@ -15,7 +15,7 @@ import javax.swing.JTabbedPane
  * Mounts each tab's native [SwingTabImpl] header component directly into the `JTabbedPane`
  * tab bar via `JTabbedPane.setTabComponentAt(index, tabImpl.nativeWidget)`.
  */
-class SwingTabContainerImpl : SwingBaseContainerNativeImpl(JTabbedPane(), "nav-tabs"), TabContainerNativeImpl<JComponent> {
+internal class SwingTabContainerImpl : SwingBaseContainerNativeImpl(JTabbedPane(), "nav-tabs"), TabContainerNativeImpl<JComponent> {
     override val supportsNativeFadeTransition: Boolean = false
 
     private val tabbedPane: JTabbedPane = nativeWidget as JTabbedPane

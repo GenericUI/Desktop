@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * KDE (`QWidget(Qt::Tool)`) floating dock utility window implementation of
  * [DesktopDockWindowNativeImpl].
  */
-class KdeDockWindowNativeImpl : DesktopDockWindowNativeImpl<KdeWidgetHandle>(
+internal class KdeDockWindowNativeImpl : DesktopDockWindowNativeImpl<KdeWidgetHandle>(
     nativeWidget = KdeWidgetHandle("QWidget_ToolWindow").apply {
         isTopLevelWindow = true
         attributes["floatingUtilityWindow"] = true

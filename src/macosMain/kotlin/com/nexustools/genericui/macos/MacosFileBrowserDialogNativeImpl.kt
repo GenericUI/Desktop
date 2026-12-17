@@ -9,9 +9,12 @@ import com.nexustools.genericui.component.dialog.FileTypeFilter
 import com.nexustools.genericui.component.dialog.SelectedFile
 import com.nexustools.genericui.desktop.dialog.DesktopFileBrowserDialogNativeImpl
 import com.nexustools.genericui.desktop.dialog.DesktopFileBrowserHelper
-import com.nexustools.genericui.desktop.system.DesktopConfigDirectoryHelper
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
+import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.threading.GenericUiThreading
+import com.nexustools.knode.KNode
+import com.nexustools.knode.buffer.KNodeBuffer
+import com.nexustools.knode.model.KNodeFsWriteStreamOptions
 import kotlinx.cinterop.BooleanVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
@@ -31,7 +34,7 @@ import platform.Foundation.NSURL
  * Configures `canChooseDirectories`, `canChooseFiles`, `allowsMultipleSelection`, and
  * `allowedContentTypes` via [DesktopFileBrowserHelper.extractMacosAllowedExtensions].
  */
-class MacosFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
+internal class MacosFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
     nativeDialogType = "macOS_NSOpenPanel_NSSavePanel"
 ) {
     var canChooseDirectories: Boolean = false
@@ -153,12 +156,38 @@ class MacosFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
                 mimeType = if (isDir) "inode/directory" else FileTypeFilter.inferMimeTypeFromExtension(ext),
                 isDirectory = isDir,
                 bytesReader = if (!isDir) {
-                    suspend { DesktopConfigDirectoryHelper.readBytesFromFile(fullPath) ?: ByteArray(0) }
+                    suspend {
+                        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+                        KNode.fs.readFile(fullPath).await().toByteArray()
+                    }
                 } else {
                     null
                 },
                 bytesWriter = if (!isDir) {
-                    suspend { data -> DesktopConfigDirectoryHelper.writeBytesToFile(fullPath, data) }
+                    suspend { data ->
+                        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+                        KNode.fs.writeFile(fullPath, KNodeBuffer.wrap(data)).await()
+                    }
+                } else {
+                    null
+                },
+                readableOpener = if (!isDir) {
+                    suspend {
+                        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+                        KNode.fs.access(fullPath).await()
+                        KNode.fs.createReadStream(fullPath)
+                    }
+                } else {
+                    null
+                },
+                writableOpener = if (!isDir) {
+                    suspend { append ->
+                        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
+                        KNode.fs.createWriteStream(
+                            fullPath,
+                            KNodeFsWriteStreamOptions(flags = if (append) "a" else "w")
+                        )
+                    }
                 } else {
                     null
                 },

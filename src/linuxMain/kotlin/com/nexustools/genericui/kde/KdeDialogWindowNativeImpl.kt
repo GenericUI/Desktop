@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
  * KDE (`QDialog` / translucent backdrop-dismissible modal overlay) implementation of
  * [DesktopDialogWindowNativeImpl].
  */
-open class KdeDialogWindowNativeImpl(
+internal open class KdeDialogWindowNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QDialog").apply {
         attributes["isSeparateNativeWindow"] = true
         attributes["inWindowOverlay"] = false
@@ -105,7 +105,7 @@ open class KdeDialogWindowNativeImpl(
         layoutChildrenInBounds(width.toFloat(), height.toFloat())
     }
 
-    fun setPreferredSizeInternal(size: Size?) {
+    override fun setPreferredSizeInternal(size: Size?) {
         super.setPreferredSizeInternal(size)
         if (size != null && nativeWidget.qWidgetPtr != null) {
             KdeDynamicBindings.resizeWidget(nativeWidget.qWidgetPtr!!, size.width, size.height)

@@ -18,7 +18,7 @@ import com.nexustools.genericui.style.theme.SystemThemeDetector
  * Retained KDE paged book/document container (`QWidget_BookPrintPreview`) supporting paged CSS print
  * preview layout and KDE print job dispatch metadata.
  */
-open class KdeBookContainerNativeImpl(
+internal open class KdeBookContainerNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QWidget_BookPrintPreview")
 ) : DesktopBookContainerNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

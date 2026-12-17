@@ -15,7 +15,7 @@ import javax.swing.JTabbedPane
  * Java Swing [DockGroupNativeImpl] supporting tabbed panels ([JTabbedPane]) and proportional
  * horizontal/vertical flex splits without overlapping or clipping panel bodies.
  */
-class SwingDockGroupImpl : SwingBaseContainerNativeImpl(
+internal class SwingDockGroupImpl : SwingBaseContainerNativeImpl(
     JPanel(BorderLayout()).apply { isOpaque = false },
     "dock-group"
 ), DockGroupNativeImpl<JComponent> {

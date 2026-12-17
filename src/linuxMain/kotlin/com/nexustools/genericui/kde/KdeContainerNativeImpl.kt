@@ -37,7 +37,7 @@ import kotlin.math.roundToInt
  * (`KdeSemanticContainerWidget`) or zero-copy interactive surface drawing (`KdeInteractiveSurfaceWidget`)
  * when semantic surface styles or [DesktopInteractiveSurfaceSpec] apply.
  */
-open class KdeContainerNativeImpl(
+internal open class KdeContainerNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QWidget_Container"),
     classPrefix: String = "container",
     tagName: String = "div"
@@ -116,8 +116,7 @@ open class KdeContainerNativeImpl(
         val semanticSpec = resolveSemanticSurfaceSpec(dark)
         val isOverlayTitleBar = isOverlayWindowTitleBarRole()
         val hasSurface = isOverlayTitleBar || (semanticSpec != null) || (nativeWidget.interactiveSurfaceSpec != null)
-        val hasListeners = onClickListener != null || onPointerDownListener != null || onPointerMoveListener != null ||
-            onPointerUpListener != null || onWheelListener != null || onKeyDownListener != null
+        val hasListeners = hasAnyInputListener()
 
         val targetType = when {
             nativeWidget.interactiveSurfaceSpec != null -> "KdeInteractiveSurfaceWidget"
@@ -154,20 +153,22 @@ open class KdeContainerNativeImpl(
                             val winImpl = findAncestorWindowImpl()
                             when (info.button) {
                                 2 -> {
-                                    if (onContextMenuListener != null) {
-                                        dispatchContextMenu(pEv)
+                                    if (onContextMenuListener != null || onPointerDownListener != null) {
+                                        origPress?.invoke(wPtr, info) ?: false
                                     } else if (winImpl is KdeWindowNativeImpl) {
                                         KdeNativeWindowHost.showWindowMenu(winImpl, info.globalX.roundToInt(), info.globalY.roundToInt())
+                                        true
+                                    } else {
+                                        origPress?.invoke(wPtr, info) ?: false
                                     }
-                                    true
                                 }
                                 1 -> {
                                     if (onPointerDownListener != null) {
-                                        dispatchPointerDown(pEv)
+                                        origPress?.invoke(wPtr, info) ?: false
                                     } else {
                                         winImpl?.startSystemMove()
+                                        true
                                     }
-                                    true
                                 }
                                 else -> origPress?.invoke(wPtr, info) ?: false
                             }
@@ -182,11 +183,13 @@ open class KdeContainerNativeImpl(
                         ) {
                             val winImpl = findAncestorWindowImpl()
                             if (onDoubleClickListener != null) {
-                                dispatchDoubleClick()
+                                origDblClick?.invoke(wPtr, info) ?: false
                             } else if (winImpl != null) {
                                 toggleMaximizeFromTitleBar(winImpl)
+                                true
+                            } else {
+                                false
                             }
-                            true
                         } else {
                             origDblClick?.invoke(wPtr, info) ?: false
                         }

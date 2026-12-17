@@ -18,7 +18,7 @@ import com.nexustools.genericui.window.TitleBar
  * [TitleBar] components (`leadingComponents`, `centerComponents`, `trailingComponents`) via
  * [Win32NativeTitleBarRenderer.renderEmbeddedTitleBarComponents].
  */
-class WindowsDockWindowNativeImpl : DesktopDockWindowNativeImpl<Win32HwndHandle>(
+internal class WindowsDockWindowNativeImpl : DesktopDockWindowNativeImpl<Win32HwndHandle>(
     nativeWidget = Win32HwndHandle(
         win32ClassName = "GenericUIDockToolWindowW",
         dwStyle = Win32HwndHandle.WS_POPUP or Win32HwndHandle.WS_THICKFRAME or Win32HwndHandle.WS_VISIBLE,

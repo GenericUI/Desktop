@@ -5,16 +5,21 @@ package com.nexustools.genericui.gtk.widget
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
+import com.nexustools.genericui.desktop.widget.DesktopTabNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerDragManager
 import com.nexustools.genericui.event.PointerEvent
+import com.nexustools.genericui.event.WheelEvent
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.gtk.Gtk4DynamicBindings
 import com.nexustools.genericui.gtk.GtkButtonNativeImpl
 import com.nexustools.genericui.gtk.GtkContainerNativeImpl
+import com.nexustools.genericui.gtk.GtkKeyTranslator
 import com.nexustools.genericui.gtk.GtkNativeWindowHost
 import com.nexustools.genericui.gtk.GtkWidgetHandle
 import com.nexustools.genericui.gtk.impl.GtkTextNativeImpl
+import com.nexustools.genericui.linux.LinuxDynamicLibraryLoader
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.enums.css.CssCursor
@@ -22,11 +27,19 @@ import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssCustomCursor
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssTransform
+import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.DoubleVar
 import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.asStableRef
+import kotlinx.cinterop.invoke
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
+import kotlinx.cinterop.value
 import kotlin.math.PI
 import kotlin.math.max
 
@@ -39,10 +52,39 @@ object GtkWidgetLifecycleBridge {
     private class WidgetBinding(
         val impl: DesktopBaseNativeImpl<GtkWidgetHandle>,
         val rootPtr: COpaquePointer,
+        val focusTargetPtr: COpaquePointer,
         val isTextInput: Boolean,
         val dispatchClickOnPrimaryRelease: Boolean,
+        val attachClickGesture: Boolean,
+        var motionAttached: Boolean = false,
+        var focusAttached: Boolean = false,
+        var keyAttached: Boolean = false,
+        var scrollAttached: Boolean = false,
+        var clickAttached: Boolean = false,
         var pressButton: UInt = 0u,
         var suppressNextTitleBarDoubleClickRelease: Boolean = false
+    )
+
+    internal const val CTRL_MOTION = 1
+    internal const val CTRL_FOCUS = 2
+    internal const val CTRL_KEY = 4
+    internal const val CTRL_SCROLL = 8
+    internal const val CTRL_CLICK = 16
+
+    private enum class GtkEventChannel {
+        POINTER_DOWN,
+        POINTER_MOVE,
+        POINTER_UP,
+        CONTEXT_MENU,
+        WHEEL,
+        KEY_DOWN,
+        KEY_UP
+    }
+
+    private class StoppedGdkEventState(
+        val eventAddr: Long,
+        val eventTime: UInt,
+        val stoppedWidgetPtr: COpaquePointer
     )
 
     private class SavedFocusFlags(
@@ -57,6 +99,81 @@ object GtkWidgetLifecycleBridge {
 
     private val activeBackdropCaptureHandles = HashSet<Long>()
     private val savedFocusFlags = HashMap<Long, SavedFocusFlags>()
+    private val stoppedEventByChannel = HashMap<GtkEventChannel, StoppedGdkEventState>()
+    private var focusTransitionDepth: Int = 0
+    private var gdkExtrasLoaded: Boolean = false
+    private var fnGdkEventGetTime: CPointer<CFunction<(COpaquePointer?) -> UInt>>? = null
+    private var fnGdkEventGetModifierState: CPointer<CFunction<(COpaquePointer?) -> UInt>>? = null
+    private var fnGdkEventGetPosition: CPointer<CFunction<(COpaquePointer?, CPointer<DoubleVar>?, CPointer<DoubleVar>?) -> Int>>? = null
+
+    private fun ensureGdkEventExtrasLoaded() {
+        if (gdkExtrasLoaded) return
+        gdkExtrasLoaded = true
+        val gtk = LinuxDynamicLibraryLoader.openFirst("libgtk-4.so.1", "libgtk-4.so") ?: return
+        fnGdkEventGetTime = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_event_get_time")?.reinterpret()
+        fnGdkEventGetModifierState = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_event_get_modifier_state")?.reinterpret()
+        fnGdkEventGetPosition = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_event_get_position")?.reinterpret()
+    }
+
+    private fun isStrictGtkAncestor(candidateAncestor: COpaquePointer, descendant: COpaquePointer): Boolean {
+        if (candidateAncestor == descendant) return false
+        var cur = Gtk4DynamicBindings.gtkWidgetGetParent(descendant)
+        var hops = 0
+        while (cur != null && hops < 64) {
+            if (cur == candidateAncestor) return true
+            cur = Gtk4DynamicBindings.gtkWidgetGetParent(cur)
+            hops++
+        }
+        return false
+    }
+
+    private fun isEventSuppressedAt(
+        channel: GtkEventChannel,
+        gdkEvent: COpaquePointer?,
+        currentWidgetPtr: COpaquePointer
+    ): Boolean {
+        if (gdkEvent == null) return false
+        val stopped = stoppedEventByChannel[channel] ?: return false
+        if (stopped.eventAddr != gdkEvent.rawValue.toLong()) {
+            stoppedEventByChannel.remove(channel)
+            return false
+        }
+        ensureGdkEventExtrasLoaded()
+        val curTime = fnGdkEventGetTime?.invoke(gdkEvent) ?: 0u
+        if (curTime != 0u && stopped.eventTime != 0u && curTime != stopped.eventTime) {
+            stoppedEventByChannel.remove(channel)
+            return false
+        }
+        if (isStrictGtkAncestor(currentWidgetPtr, stopped.stoppedWidgetPtr)) {
+            return true
+        }
+        stoppedEventByChannel.remove(channel)
+        return false
+    }
+
+    private fun markEventStoppedAt(
+        channel: GtkEventChannel,
+        gdkEvent: COpaquePointer?,
+        widgetPtr: COpaquePointer
+    ) {
+        if (gdkEvent == null) return
+        ensureGdkEventExtrasLoaded()
+        val time = fnGdkEventGetTime?.invoke(gdkEvent) ?: 0u
+        stoppedEventByChannel[channel] = StoppedGdkEventState(
+            eventAddr = gdkEvent.rawValue.toLong(),
+            eventTime = time,
+            stoppedWidgetPtr = widgetPtr
+        )
+    }
+
+    fun <T> withFocusTransition(block: () -> T): T {
+        focusTransitionDepth++
+        return try {
+            block()
+        } finally {
+            focusTransitionDepth--
+        }
+    }
 
     private val destroyBindingCb = staticCFunction<COpaquePointer?, Unit> { ptr ->
         if (ptr != null) {
@@ -70,7 +187,9 @@ object GtkWidgetLifecycleBridge {
 
     private val motionEnterCb = staticCFunction<COpaquePointer?, Double, Double, COpaquePointer?, Unit> { _, x, y, userData ->
         val binding = resolveBinding(userData) ?: return@staticCFunction
-        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled) return@staticCFunction
+        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled || binding.impl.isPointerInteractionDisabled()) {
+            return@staticCFunction
+        }
         binding.impl.setHoveredState(true)
         binding.impl.dispatchPointerEnter(PointerEvent(x = x.toFloat(), y = y.toFloat()))
         Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
@@ -85,9 +204,15 @@ object GtkWidgetLifecycleBridge {
         binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
     }
 
-    private val motionMoveCb = staticCFunction<COpaquePointer?, Double, Double, COpaquePointer?, Unit> { _, x, y, userData ->
+    private val motionMoveCb = staticCFunction<COpaquePointer?, Double, Double, COpaquePointer?, Unit> { ctrl, x, y, userData ->
         val binding = resolveBinding(userData) ?: return@staticCFunction
-        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled) return@staticCFunction
+        val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(ctrl)
+        if (isEventSuppressedAt(GtkEventChannel.POINTER_MOVE, gdkEvent, binding.rootPtr)) {
+            return@staticCFunction
+        }
+        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled || binding.impl.isPointerInteractionDisabled()) {
+            return@staticCFunction
+        }
         val bounds = binding.impl.getBounds()
         val ev = PointerEvent(
             x = x.toFloat(),
@@ -97,9 +222,13 @@ object GtkWidgetLifecycleBridge {
         )
         if (PointerDragManager.isDragging) {
             PointerDragManager.notifyGlobalPointerMove(ev, coordinatesAreTargetLocal = false)
+            markEventStoppedAt(GtkEventChannel.POINTER_MOVE, gdkEvent, binding.rootPtr)
             return@staticCFunction
         }
-        binding.impl.dispatchPointerMove(ev)
+        binding.impl.invokeDirectPointerMove(ev)
+        if (ev.isPropagationStopped) {
+            markEventStoppedAt(GtkEventChannel.POINTER_MOVE, gdkEvent, binding.rootPtr)
+        }
     }
 
     private val focusEnterCb = staticCFunction<COpaquePointer?, COpaquePointer?, Unit> { _, userData ->
@@ -109,36 +238,118 @@ object GtkWidgetLifecycleBridge {
             binding.impl.nativeWidget.focusTargetPtr?.takeIf { it != binding.rootPtr }?.let {
                 applyFocusableToPtr(it, false)
             }
-            binding.impl.setFocusedState(false)
+            if (binding.isTextInput) {
+                InputFocusManager.setEditableInputFocused(false, binding.impl)
+            }
+            withFocusTransition {
+                binding.impl.setFocusedState(false)
+            }
             return@staticCFunction
         }
-        binding.impl.setFocusedState(true)
+        if (binding.isTextInput) {
+            InputFocusManager.setEditableInputFocused(true, binding.impl)
+        }
+        withFocusTransition {
+            binding.impl.setFocusedState(true)
+        }
         Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
         binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
     }
 
     private val focusLeaveCb = staticCFunction<COpaquePointer?, COpaquePointer?, Unit> { _, userData ->
         val binding = resolveBinding(userData) ?: return@staticCFunction
-        binding.impl.setFocusedState(false)
+        if (binding.isTextInput) {
+            InputFocusManager.setEditableInputFocused(false, binding.impl)
+        }
+        withFocusTransition {
+            binding.impl.setFocusedState(false)
+        }
         Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
         binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
     }
 
-    private val keyPressedCb = staticCFunction<COpaquePointer?, UInt, UInt, UInt, COpaquePointer?, Int> { _, keyval, keycode, state, userData ->
+    private val keyPressedCb = staticCFunction<COpaquePointer?, UInt, UInt, UInt, COpaquePointer?, Int> { ctrl, keyval, keycode, state, userData ->
         val binding = resolveBinding(userData) ?: return@staticCFunction 0
+        val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(ctrl)
+        if (isEventSuppressedAt(GtkEventChannel.KEY_DOWN, gdkEvent, binding.focusTargetPtr)) {
+            return@staticCFunction 1
+        }
         if (!binding.impl.nativeWidget.enabled) return@staticCFunction 0
-        binding.impl.dispatchKeyDown(buildKeyEvent(keyval, keycode, state, binding.isTextInput))
-        0
+        val keyEv = GtkKeyTranslator.translate(keyval, keycode, state, isTargetTextInput = binding.isTextInput)
+        binding.impl.invokeDirectKeyDown(keyEv)
+        if (keyEv.isPropagationStopped || keyEv.isDefaultPrevented) {
+            markEventStoppedAt(GtkEventChannel.KEY_DOWN, gdkEvent, binding.focusTargetPtr)
+            1
+        } else {
+            0
+        }
     }
 
-    private val keyReleasedCb = staticCFunction<COpaquePointer?, UInt, UInt, UInt, COpaquePointer?, Unit> { _, keyval, keycode, state, userData ->
+    private val keyReleasedCb = staticCFunction<COpaquePointer?, UInt, UInt, UInt, COpaquePointer?, Unit> { ctrl, keyval, keycode, state, userData ->
         val binding = resolveBinding(userData) ?: return@staticCFunction
-        binding.impl.dispatchKeyUp(buildKeyEvent(keyval, keycode, state, binding.isTextInput))
+        val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(ctrl)
+        if (isEventSuppressedAt(GtkEventChannel.KEY_UP, gdkEvent, binding.focusTargetPtr)) {
+            return@staticCFunction
+        }
+        if (!binding.impl.nativeWidget.enabled) return@staticCFunction
+        val keyEv = GtkKeyTranslator.translate(keyval, keycode, state, isTargetTextInput = binding.isTextInput)
+        binding.impl.invokeDirectKeyUp(keyEv)
+        if (keyEv.isPropagationStopped || keyEv.isDefaultPrevented) {
+            markEventStoppedAt(GtkEventChannel.KEY_UP, gdkEvent, binding.focusTargetPtr)
+        }
+    }
+
+    private val scrollCb = staticCFunction<COpaquePointer?, Double, Double, COpaquePointer?, Int> { ctrl, dx, dy, userData ->
+        val binding = resolveBinding(userData) ?: return@staticCFunction 0
+        val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(ctrl)
+        if (isEventSuppressedAt(GtkEventChannel.WHEEL, gdkEvent, binding.rootPtr)) {
+            return@staticCFunction 1
+        }
+        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled || binding.impl.isPointerInteractionDisabled()) {
+            return@staticCFunction 0
+        }
+        ensureGdkEventExtrasLoaded()
+        val state = if (gdkEvent != null) (fnGdkEventGetModifierState?.invoke(gdkEvent) ?: 0u) else 0u
+        val (posX, posY) = if (gdkEvent != null && fnGdkEventGetPosition != null) {
+            memScoped {
+                val xv = alloc<DoubleVar>()
+                val yv = alloc<DoubleVar>()
+                if (fnGdkEventGetPosition?.invoke(gdkEvent, xv.ptr, yv.ptr) != 0) {
+                    xv.value.toFloat() to yv.value.toFloat()
+                } else {
+                    0f to 0f
+                }
+            }
+        } else {
+            0f to 0f
+        }
+        val wheelEv = WheelEvent(
+            x = posX,
+            y = posY,
+            deltaX = (dx * 48.0).toFloat(),
+            deltaY = (dy * 48.0).toFloat(),
+            shiftKey = (state and Gtk4DynamicBindings.GDK_SHIFT_MASK) != 0u,
+            ctrlKey = (state and Gtk4DynamicBindings.GDK_CONTROL_MASK) != 0u,
+            altKey = (state and Gtk4DynamicBindings.GDK_ALT_MASK) != 0u,
+            metaKey = (state and Gtk4DynamicBindings.GDK_SUPER_MASK) != 0u
+        )
+        binding.impl.invokeDirectWheel(wheelEv)
+        if (wheelEv.isPropagationStopped) {
+            markEventStoppedAt(GtkEventChannel.WHEEL, gdkEvent, binding.rootPtr)
+            1
+        } else {
+            0
+        }
     }
 
     private val gesturePressedCb = staticCFunction<COpaquePointer?, Int, Double, Double, COpaquePointer?, Unit> { gesture, nPress, x, y, userData ->
         val binding = resolveBinding(userData) ?: return@staticCFunction
-        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled) return@staticCFunction
+        val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(gesture)
+        val downSuppressed = isEventSuppressedAt(GtkEventChannel.POINTER_DOWN, gdkEvent, binding.rootPtr)
+        val ctxSuppressed = isEventSuppressedAt(GtkEventChannel.CONTEXT_MENU, gdkEvent, binding.rootPtr)
+        if (binding.impl.nativeWidget.pointerEventsNone || !binding.impl.nativeWidget.enabled || binding.impl.isPointerInteractionDisabled()) {
+            return@staticCFunction
+        }
         val buttonNum = gesture?.let { Gtk4DynamicBindings.gtkGestureSingleGetCurrentButton(it) } ?: Gtk4DynamicBindings.GDK_BUTTON_PRIMARY
         binding.pressButton = buttonNum
         val mappedButton = mapGdkButton(buttonNum)
@@ -151,7 +362,7 @@ object GtkWidgetLifecycleBridge {
             button = mappedButton,
             clickCount = nPress.coerceAtLeast(1)
         )
-        if (buttonNum == Gtk4DynamicBindings.GDK_BUTTON_PRIMARY) {
+        if (!downSuppressed && buttonNum == Gtk4DynamicBindings.GDK_BUTTON_PRIMARY) {
             binding.impl.setActivePressedState(true)
             if (binding.isTextInput && binding.impl.nativeWidget.isEffectivelyFocusable()) {
                 val focusPtr = binding.impl.nativeWidget.focusTargetPtr ?: binding.rootPtr
@@ -161,8 +372,7 @@ object GtkWidgetLifecycleBridge {
             }
         }
         val titleBarImpl = binding.impl as? GtkContainerNativeImpl
-        if (titleBarImpl != null) {
-            val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(gesture)
+        if (!downSuppressed && titleBarImpl != null) {
             if (titleBarImpl.handleOverlayTitleBarPressed(nPress, buttonNum, ev, gdkEvent)) {
                 if (buttonNum == Gtk4DynamicBindings.GDK_BUTTON_PRIMARY && nPress >= 2) {
                     binding.suppressNextTitleBarDoubleClickRelease = true
@@ -172,9 +382,26 @@ object GtkWidgetLifecycleBridge {
                 return@staticCFunction
             }
         }
-        binding.impl.dispatchPointerDown(ev)
-        if (buttonNum == Gtk4DynamicBindings.GDK_BUTTON_SECONDARY) {
-            binding.impl.dispatchContextMenu(ev)
+        if (!downSuppressed) {
+            if (DesktopNativeWidget.interceptPopupPointerDown(ev.x, ev.y, binding.impl.nativeWidget)) {
+                binding.impl.setActivePressedState(false)
+                markEventStoppedAt(GtkEventChannel.POINTER_DOWN, gdkEvent, binding.rootPtr)
+                markEventStoppedAt(GtkEventChannel.CONTEXT_MENU, gdkEvent, binding.rootPtr)
+                Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
+                binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+                return@staticCFunction
+            }
+            binding.impl.invokeDirectPointerDown(ev)
+            if (ev.isPropagationStopped) {
+                markEventStoppedAt(GtkEventChannel.POINTER_DOWN, gdkEvent, binding.rootPtr)
+            }
+        }
+        if (buttonNum == Gtk4DynamicBindings.GDK_BUTTON_SECONDARY && !ctxSuppressed) {
+            val ctxEv = ev.copy()
+            binding.impl.invokeDirectContextMenu(ctxEv)
+            if (ctxEv.isPropagationStopped) {
+                markEventStoppedAt(GtkEventChannel.CONTEXT_MENU, gdkEvent, binding.rootPtr)
+            }
         }
         Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
         binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
@@ -186,6 +413,13 @@ object GtkWidgetLifecycleBridge {
         val mappedButton = mapGdkButton(buttonNum)
         val wasPressed = binding.impl.isActivePressedState()
         binding.impl.setActivePressedState(false)
+        val gdkEvent = Gtk4DynamicBindings.gtkEventControllerGetCurrentEvent(gesture)
+        if (isEventSuppressedAt(GtkEventChannel.POINTER_UP, gdkEvent, binding.rootPtr)) {
+            binding.suppressNextTitleBarDoubleClickRelease = false
+            Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
+            binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+            return@staticCFunction
+        }
         val bounds = binding.impl.getBounds()
         val ev = PointerEvent(
             x = x.toFloat(),
@@ -199,14 +433,31 @@ object GtkWidgetLifecycleBridge {
         if (wasDragging) {
             PointerDragManager.notifyGlobalPointerUp(ev, coordinatesAreTargetLocal = false)
         }
-        if (!binding.impl.nativeWidget.pointerEventsNone && binding.impl.nativeWidget.enabled) {
-            binding.impl.dispatchPointerUp(ev)
-            val suppressDbl = binding.suppressNextTitleBarDoubleClickRelease
-            binding.suppressNextTitleBarDoubleClickRelease = false
-            if (!wasDragging && buttonNum == Gtk4DynamicBindings.GDK_BUTTON_PRIMARY && wasPressed && binding.dispatchClickOnPrimaryRelease) {
-                binding.impl.dispatchClick()
-                if (nPress >= 2 && !suppressDbl) {
-                    binding.impl.dispatchDoubleClick()
+        if (!binding.impl.nativeWidget.pointerEventsNone &&
+            binding.impl.nativeWidget.enabled &&
+            !binding.impl.isPointerInteractionDisabled()
+        ) {
+            if (DesktopNativeWidget.interceptPopupPointerUp(ev.x, ev.y, binding.impl.nativeWidget)) {
+                markEventStoppedAt(GtkEventChannel.POINTER_UP, gdkEvent, binding.rootPtr)
+                binding.suppressNextTitleBarDoubleClickRelease = false
+            } else {
+                binding.impl.invokeDirectPointerUp(ev)
+                if (ev.isPropagationStopped) {
+                    markEventStoppedAt(GtkEventChannel.POINTER_UP, gdkEvent, binding.rootPtr)
+                }
+                val suppressDbl = binding.suppressNextTitleBarDoubleClickRelease
+                binding.suppressNextTitleBarDoubleClickRelease = false
+                if (!wasDragging && buttonNum == Gtk4DynamicBindings.GDK_BUTTON_PRIMARY && wasPressed && binding.dispatchClickOnPrimaryRelease) {
+                    if (!DesktopNativeWidget.interceptPopupClick(ev.x, ev.y, binding.impl.nativeWidget)) {
+                        if (binding.impl is DesktopTabNativeImpl<*>) {
+                            binding.impl.dispatchClick()
+                        } else {
+                            binding.impl.invokeDirectClick()
+                        }
+                        if (nPress >= 2 && !suppressDbl) {
+                            binding.impl.invokeDirectDoubleClick()
+                        }
+                    }
                 }
             }
         } else {
@@ -214,6 +465,35 @@ object GtkWidgetLifecycleBridge {
         }
         Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
         binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+    }
+
+    private val gestureCancelledCb = staticCFunction<COpaquePointer?, COpaquePointer?, COpaquePointer?, Unit> { _, _, userData ->
+        val binding = resolveBinding(userData) ?: return@staticCFunction
+        binding.impl.setActivePressedState(false)
+        binding.suppressNextTitleBarDoubleClickRelease = false
+        Gtk4DynamicBindings.gtkWidgetQueueDraw(binding.rootPtr)
+        binding.impl.nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
+    }
+
+    private val gtkButtonBubbleClickedCb = staticCFunction<COpaquePointer?, COpaquePointer?, Unit> { _, userData ->
+        val binding = resolveBinding(userData) ?: return@staticCFunction
+        val startImpl = binding.impl
+        if (startImpl.nativeWidget.pointerEventsNone || !startImpl.nativeWidget.enabled || startImpl.isPointerInteractionDisabled()) {
+            return@staticCFunction
+        }
+        if (DesktopNativeWidget.interceptPopupClick(Float.NaN, Float.NaN, startImpl.nativeWidget)) {
+            return@staticCFunction
+        }
+        var cur: DesktopNativeWidget? = startImpl.nativeWidget.parentWidget
+        while (cur != null) {
+            val curImpl = (cur.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: ((cur as? GtkWidgetHandle)?.ownerImpl as? DesktopBaseNativeImpl<*>)
+            if (curImpl != null) {
+                curImpl.setActivePressedState(false)
+                curImpl.invokeDirectClick()
+            }
+            cur = cur.parentWidget
+        }
     }
 
     fun attachControllersAndState(
@@ -227,8 +507,10 @@ object GtkWidgetLifecycleBridge {
         val binding = WidgetBinding(
             impl = impl,
             rootPtr = rootPtr,
+            focusTargetPtr = focusTargetPtr,
             isTextInput = isTextInput,
-            dispatchClickOnPrimaryRelease = dispatchClickOnPrimaryRelease
+            dispatchClickOnPrimaryRelease = dispatchClickOnPrimaryRelease,
+            attachClickGesture = attachClickGesture
         )
         val stable = StableRef.create(binding)
         val userData = stable.asCPointer()
@@ -242,33 +524,108 @@ object GtkWidgetLifecycleBridge {
         val handle = impl.nativeWidget
         handle.realGtkWidgetPtr = rootPtr
         handle.focusTargetPtr = focusTargetPtr
+        handle.attachedControllerMask = 0
         syncAllStoredState(impl)
+        syncLazyControllers(impl, userData, binding)
 
-        Gtk4DynamicBindings.gtkEventControllerMotionNew()?.let { motion ->
-            LinuxGlibGioBindings.signalConnect(motion, "enter", motionEnterCb.reinterpret(), userData)
-            LinuxGlibGioBindings.signalConnect(motion, "leave", motionLeaveCb.reinterpret(), userData)
-            LinuxGlibGioBindings.signalConnect(motion, "motion", motionMoveCb.reinterpret(), userData)
-            Gtk4DynamicBindings.gtkWidgetAddController(rootPtr, motion)
+        if (impl is GtkButtonNativeImpl) {
+            LinuxGlibGioBindings.signalConnect(
+                instance = rootPtr,
+                signalName = "clicked",
+                handler = gtkButtonBubbleClickedCb.reinterpret(),
+                userData = userData
+            )
+        }
+    }
+
+    fun syncLazyControllers(impl: DesktopBaseNativeImpl<GtkWidgetHandle>) {
+        val rootPtr = impl.nativeWidget.realGtkWidgetPtr ?: return
+        val userData = Gtk4DynamicBindings.gObjectGetQdata(rootPtr, quarkWidgetImpl) ?: return
+        val binding = userData.asStableRef<WidgetBinding>().get()
+        syncLazyControllers(impl, userData, binding)
+    }
+
+    private fun syncLazyControllers(
+        impl: DesktopBaseNativeImpl<GtkWidgetHandle>,
+        userData: COpaquePointer,
+        binding: WidgetBinding
+    ) {
+        val handle = impl.nativeWidget
+        val rootPtr = binding.rootPtr
+        val focusTargetPtr = binding.focusTargetPtr
+        val computedStyle = impl.getComputedStyle()
+        val isTitleBarChrome = impl is GtkContainerNativeImpl &&
+            (handle.attributes["data-window-chrome-role"] != null || handle.attributes["data-window-drag-region"] != null)
+
+        val needMotion = impl.hasPointerListeners() ||
+            computedStyle?.hoverStyle != null ||
+            handle.attributes["hoverVisuals"] != null ||
+            handle.interactiveSurfaceSpec != null ||
+            isTitleBarChrome
+        if (needMotion && !binding.motionAttached) {
+            Gtk4DynamicBindings.gtkEventControllerMotionNew()?.let { motion ->
+                LinuxGlibGioBindings.signalConnect(motion, "enter", motionEnterCb.reinterpret(), userData)
+                LinuxGlibGioBindings.signalConnect(motion, "leave", motionLeaveCb.reinterpret(), userData)
+                LinuxGlibGioBindings.signalConnect(motion, "motion", motionMoveCb.reinterpret(), userData)
+                Gtk4DynamicBindings.gtkWidgetAddController(rootPtr, motion)
+                binding.motionAttached = true
+                handle.attachedControllerMask = handle.attachedControllerMask or CTRL_MOTION
+            }
         }
 
-        Gtk4DynamicBindings.gtkEventControllerFocusNew()?.let { focus ->
-            LinuxGlibGioBindings.signalConnect(focus, "enter", focusEnterCb.reinterpret(), userData)
-            LinuxGlibGioBindings.signalConnect(focus, "leave", focusLeaveCb.reinterpret(), userData)
-            Gtk4DynamicBindings.gtkWidgetAddController(focusTargetPtr, focus)
+        val needFocus = binding.isTextInput ||
+            computedStyle?.focusStyle != null ||
+            handle.attributes["focusVisuals"] != null ||
+            (handle.isEffectivelyFocusable() && handle.hasKeyListenersAttached)
+        if (needFocus && !binding.focusAttached) {
+            Gtk4DynamicBindings.gtkEventControllerFocusNew()?.let { focus ->
+                LinuxGlibGioBindings.signalConnect(focus, "enter", focusEnterCb.reinterpret(), userData)
+                LinuxGlibGioBindings.signalConnect(focus, "leave", focusLeaveCb.reinterpret(), userData)
+                Gtk4DynamicBindings.gtkWidgetAddController(focusTargetPtr, focus)
+                binding.focusAttached = true
+                handle.attachedControllerMask = handle.attachedControllerMask or CTRL_FOCUS
+            }
         }
 
-        Gtk4DynamicBindings.gtkEventControllerKeyNew()?.let { keyCtrl ->
-            LinuxGlibGioBindings.signalConnect(keyCtrl, "key-pressed", keyPressedCb.reinterpret(), userData)
-            LinuxGlibGioBindings.signalConnect(keyCtrl, "key-released", keyReleasedCb.reinterpret(), userData)
-            Gtk4DynamicBindings.gtkWidgetAddController(focusTargetPtr, keyCtrl)
+        val needKey = binding.isTextInput || handle.hasKeyListenersAttached
+        if (needKey && !binding.keyAttached) {
+            Gtk4DynamicBindings.gtkEventControllerKeyNew()?.let { keyCtrl ->
+                LinuxGlibGioBindings.signalConnect(keyCtrl, "key-pressed", keyPressedCb.reinterpret(), userData)
+                LinuxGlibGioBindings.signalConnect(keyCtrl, "key-released", keyReleasedCb.reinterpret(), userData)
+                Gtk4DynamicBindings.gtkWidgetAddController(focusTargetPtr, keyCtrl)
+                binding.keyAttached = true
+                handle.attachedControllerMask = handle.attachedControllerMask or CTRL_KEY
+            }
         }
 
-        if (attachClickGesture) {
+        val needScroll = impl.hasWheelListenerAttached()
+        if (needScroll && !binding.scrollAttached) {
+            Gtk4DynamicBindings.gtkEventControllerScrollNew(Gtk4DynamicBindings.GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES.toUInt())?.let { scrollCtrl ->
+                LinuxGlibGioBindings.signalConnect(scrollCtrl, "scroll", scrollCb.reinterpret(), userData)
+                Gtk4DynamicBindings.gtkWidgetAddController(rootPtr, scrollCtrl)
+                binding.scrollAttached = true
+                handle.attachedControllerMask = handle.attachedControllerMask or CTRL_SCROLL
+            }
+        }
+
+        val needClick = binding.attachClickGesture && (
+            binding.isTextInput ||
+                impl.hasPrimaryPointerPressOrClickListener() ||
+                impl.hasContextMenuListener() ||
+                computedStyle?.activeStyle != null ||
+                handle.attributes["activeVisuals"] != null ||
+                handle.interactiveSurfaceSpec != null ||
+                isTitleBarChrome
+            )
+        if (needClick && !binding.clickAttached) {
             Gtk4DynamicBindings.gtkGestureClickNew()?.let { click ->
                 Gtk4DynamicBindings.gtkGestureSingleSetButton(click, 0u)
                 LinuxGlibGioBindings.signalConnect(click, "pressed", gesturePressedCb.reinterpret(), userData)
                 LinuxGlibGioBindings.signalConnect(click, "released", gestureReleasedCb.reinterpret(), userData)
+                LinuxGlibGioBindings.signalConnect(click, "cancel", gestureCancelledCb.reinterpret(), userData)
                 Gtk4DynamicBindings.gtkWidgetAddController(rootPtr, click)
+                binding.clickAttached = true
+                handle.attachedControllerMask = handle.attachedControllerMask or CTRL_CLICK
             }
         }
     }
@@ -390,6 +747,17 @@ object GtkWidgetLifecycleBridge {
 
     fun onZIndexChanged(impl: DesktopBaseNativeImpl<GtkWidgetHandle>, zIndex: Int) {
         impl.nativeWidget.resolvedZIndex = zIndex
+        val parentContainer = impl.nativeWidget.parentWidget?.attributes?.get("nativeImpl") as? DesktopBaseContainerNativeImpl<*>
+        parentContainer?.onChildZIndexInvalidated()
+        val parentHandle = impl.nativeWidget.parentWidget as? GtkWidgetHandle
+        val parentPtr = parentHandle?.containerLayoutBoxPtr ?: parentHandle?.realGtkWidgetPtr
+        if (parentContainer != null && parentPtr != null) {
+            GtkCustomLayoutManager.syncChildrenZOrder(
+                parentPtr = parentPtr,
+                orderedChildren = parentContainer.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
+                fixedFirstChildPtr = parentHandle?.backgroundSurfacePtr
+            )
+        }
         requestParentRelayout(impl)
     }
 
@@ -399,15 +767,25 @@ object GtkWidgetLifecycleBridge {
     }
 
     fun syncNativeFocus(impl: DesktopBaseNativeImpl<GtkWidgetHandle>, focused: Boolean) {
+        if (focusTransitionDepth > 0) return
         val handle = impl.nativeWidget
         val focusPtr = handle.focusTargetPtr ?: handle.primaryLeafPtr ?: handle.realGtkWidgetPtr ?: return
         if (focused && handle.enabled && impl.isFocusable() && handle.isEffectivelyFocusable()) {
             if (Gtk4DynamicBindings.gtkWidgetGetRoot(focusPtr) != null && !Gtk4DynamicBindings.gtkWidgetHasFocus(focusPtr)) {
-                Gtk4DynamicBindings.gtkWidgetGrabFocus(focusPtr)
+                withFocusTransition {
+                    Gtk4DynamicBindings.gtkWidgetGrabFocus(focusPtr)
+                }
             }
         } else if (!focused && Gtk4DynamicBindings.gtkWidgetHasFocus(focusPtr)) {
-            Gtk4DynamicBindings.gtkWidgetClearWindowFocus(focusPtr)
+            withFocusTransition {
+                Gtk4DynamicBindings.gtkWidgetClearWindowFocus(focusPtr)
+            }
         }
+    }
+
+    internal fun onInputListenersChanged(impl: DesktopBaseNativeImpl<GtkWidgetHandle>, hasKeyListeners: Boolean) {
+        impl.nativeWidget.hasKeyListenersAttached = hasKeyListeners
+        syncLazyControllers(impl)
     }
 
     fun onStyleSynced(impl: DesktopBaseNativeImpl<GtkWidgetHandle>) {
@@ -417,6 +795,7 @@ object GtkWidgetLifecycleBridge {
             Gtk4DynamicBindings.gtkWidgetAddCssClass(ptr, cls)
         }
         applyCursorToWidget(ptr, impl)
+        syncLazyControllers(impl)
         handle.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
         Gtk4DynamicBindings.gtkWidgetQueueDraw(ptr)
     }
@@ -828,31 +1207,6 @@ object GtkWidgetLifecycleBridge {
             "none" -> "none"
             else -> "default"
         }
-    }
-
-    private fun buildKeyEvent(keyval: UInt, keycode: UInt, state: UInt, isTextInput: Boolean): KeyEvent {
-        val keyName = Gtk4DynamicBindings.gdkKeyvalName(keyval) ?: ""
-        val codePoint = Gtk4DynamicBindings.gdkKeyvalToUnicode(keyval)
-        val normalized = when {
-            keyName.equals("Return", ignoreCase = true) || keyName.equals("KP_Enter", ignoreCase = true) -> "Enter"
-            keyName.equals("Escape", ignoreCase = true) -> "Escape"
-            keyName.equals("BackSpace", ignoreCase = true) -> "Backspace"
-            keyName.equals("Tab", ignoreCase = true) || keyName.equals("ISO_Left_Tab", ignoreCase = true) -> "Tab"
-            keyName.equals("space", ignoreCase = true) -> " "
-            codePoint >= 32u -> codePoint.toInt().toChar().toString()
-            else -> keyName
-        }
-        return KeyEvent(
-            key = normalized,
-            code = keyName.ifEmpty { normalized },
-            keyCode = keycode.toInt(),
-            shiftKey = (state and Gtk4DynamicBindings.GDK_SHIFT_MASK) != 0u,
-            ctrlKey = (state and Gtk4DynamicBindings.GDK_CONTROL_MASK) != 0u,
-            altKey = (state and Gtk4DynamicBindings.GDK_ALT_MASK) != 0u,
-            metaKey = (state and Gtk4DynamicBindings.GDK_SUPER_MASK) != 0u,
-            isRepeat = false,
-            isTargetTextInput = isTextInput
-        )
     }
 
     private fun mapGdkButton(gdkButton: UInt): Int = when (gdkButton) {

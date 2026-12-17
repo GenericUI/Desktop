@@ -38,22 +38,31 @@ private object DefaultSwingPermissionHost : SwingPermissionHost
  * through [runtimePermissionHandler] or an interactive Swing confirmation dialog rather than blindly
  * approving all permissions.
  */
-class SwingPermissionManagerImpl internal constructor(
+internal class SwingPermissionManagerImpl internal constructor(
     private val host: SwingPermissionHost
 ) : PermissionManagerNativeImpl {
 
     constructor() : this(DefaultSwingPermissionHost)
 
+    @Volatile
     override var isDisposed: Boolean = false
         private set
 
-    private val decidedRuntimeStatuses = mutableMapOf<PermissionId, PermissionStatus>()
+    private val decisionsLock = Any()
+    private val decidedRuntimeStatuses = mutableMapOf<String, PermissionStatus>()
 
+    @Volatile
     var runtimePermissionHandler: ((PermissionId, (PermissionStatus) -> Unit) -> Unit)? = null
+
+    private fun permissionKey(permission: PermissionId): String =
+        permission.id.trim().lowercase()
 
     override fun checkPermission(permission: PermissionId): PermissionStatus {
         check(!isDisposed) { "SwingPermissionManagerImpl has been disposed." }
-        decidedRuntimeStatuses[permission]?.let { return it }
+        val key = permissionKey(permission)
+        synchronized(decisionsLock) {
+            decidedRuntimeStatuses[key]?.let { return it }
+        }
         return when (permission) {
             PermissionId.SYSTEM_TRAY ->
                 if (host.isSystemTraySupported()) {
@@ -76,7 +85,7 @@ class SwingPermissionManagerImpl internal constructor(
                     PermissionStatus.DENIED
                 }
 
-            else -> when (permission.id.lowercase()) {
+            else -> when (key) {
                 "notifications" ->
                     if (host.isSystemTraySupported()) {
                         PermissionStatus.GRANTED
@@ -102,15 +111,25 @@ class SwingPermissionManagerImpl internal constructor(
 
     override fun requestPermission(permission: PermissionId, onResult: (PermissionStatus) -> Unit) {
         check(!isDisposed) { "SwingPermissionManagerImpl has been disposed." }
-        decidedRuntimeStatuses[permission]?.let {
-            onResult(it)
-            return
+        val key = permissionKey(permission)
+        synchronized(decisionsLock) {
+            decidedRuntimeStatuses[key]?.let {
+                onResult(it)
+                return
+            }
         }
 
         val handler = runtimePermissionHandler
         if (handler != null) {
             handler(permission) { resolved ->
-                decidedRuntimeStatuses[permission] = resolved
+                if (isDisposed) return@handler
+                if (resolved != PermissionStatus.PROMPT_REQUIRED) {
+                    synchronized(decisionsLock) {
+                        if (!isDisposed) {
+                            decidedRuntimeStatuses[key] = resolved
+                        }
+                    }
+                }
                 onResult(resolved)
             }
             return
@@ -126,23 +145,32 @@ class SwingPermissionManagerImpl internal constructor(
         }
 
         if (host.isHeadless()) {
-            decidedRuntimeStatuses[permission] = PermissionStatus.DENIED
-            onResult(PermissionStatus.DENIED)
+            onResult(PermissionStatus.NOT_APPLICABLE)
             return
         }
 
         val prompt = {
-            val answer = host.showConfirmDialog(
-                "Allow desktop access for ${permission.id.replace('_', ' ')}?",
-                "Permission Request"
-            )
-            val resolved = if (answer == JOptionPane.YES_OPTION) {
-                PermissionStatus.GRANTED
-            } else {
-                PermissionStatus.DENIED
+            if (!isDisposed) {
+                val answer = host.showConfirmDialog(
+                    "Allow desktop access for ${permission.id.replace('_', ' ')}?",
+                    "Permission Request"
+                )
+                val resolved = when (answer) {
+                    JOptionPane.YES_OPTION -> PermissionStatus.GRANTED
+                    JOptionPane.NO_OPTION -> PermissionStatus.DENIED
+                    else -> PermissionStatus.PROMPT_REQUIRED
+                }
+                if (resolved != PermissionStatus.PROMPT_REQUIRED) {
+                    synchronized(decisionsLock) {
+                        if (!isDisposed) {
+                            decidedRuntimeStatuses[key] = resolved
+                        }
+                    }
+                }
+                if (!isDisposed) {
+                    onResult(resolved)
+                }
             }
-            decidedRuntimeStatuses[permission] = resolved
-            onResult(resolved)
         }
         if (host.isEventDispatchThread()) {
             prompt()
@@ -153,7 +181,9 @@ class SwingPermissionManagerImpl internal constructor(
 
     override fun dispose() {
         isDisposed = true
-        decidedRuntimeStatuses.clear()
+        synchronized(decisionsLock) {
+            decidedRuntimeStatuses.clear()
+        }
         runtimePermissionHandler = null
     }
 

@@ -234,8 +234,8 @@ val macosWindowHostBlurSelectTitlebarSuite: JestSuiteNode = jestSuite("MacosWind
 
                 val (px, py) = centerInRoot(rootView, splitView.primaryButton)
                 val (mx, my) = centerInRoot(rootView, splitView.menuButton)
-                assertEquals<platform.AppKit.NSView?>(splitView.primaryButton, rootView.hitTestClientPoint(px, py))
-                assertEquals<platform.AppKit.NSView?>(splitView.menuButton, rootView.hitTestClientPoint(mx, my))
+                expect(isSameObjcObject(rootView.hitTestClientPoint(px, py), splitView.primaryButton)).toBe(true)
+                expect(isSameObjcObject(rootView.hitTestClientPoint(mx, my), splitView.menuButton)).toBe(true)
 
                 MacosNativeWindowHost.simulateMouseClick(px.toFloat(), py.toFloat())
                 GenericUiThreading.flushAllQueues()
@@ -407,13 +407,13 @@ val macosWindowHostBlurSelectTitlebarSuite: JestSuiteNode = jestSuite("MacosWind
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
                     setAttribute("data-titlebar-theme", "dark")
                     setAttribute("windowTitle", "Player Stage")
-                    backgroundColor = RgbaColor(20, 22, 28, 255)
                     style.apply {
+                        backgroundColor = RgbaColor(20, 22, 28, 255)
                         display = CssDisplay.FLEX
                         flexDirection = FlexDirection.ROW
                         alignItems = AlignItems.CENTER
-                        setGap(CssLength.px(8))
-                        setPaddingLeft(CssLength.px(10))
+                        gap = CssLength.px(8)
+                        paddingLeft = CssLength.px(10)
                         width = CssLength.px(480)
                         height = CssLength.px(34)
                     }
@@ -422,24 +422,33 @@ val macosWindowHostBlurSelectTitlebarSuite: JestSuiteNode = jestSuite("MacosWind
                     setAttribute("data-window-control", "close")
                     setAttribute("data-window-chrome-role", WindowChromeRole.CLOSE_BUTTON.attributeValue)
                     id = "window-close-btn"
-                    backgroundColor = RgbaColor(220, 60, 60, 255)
-                    style.apply { width = CssLength.px(20); height = CssLength.px(20) }
+                    style.apply {
+                        backgroundColor = RgbaColor(220, 60, 60, 255)
+                        width = CssLength.px(20)
+                        height = CssLength.px(20)
+                    }
                     onClick = { closeClicked++ }
                 }
                 val minBtn = StyledButton("-").apply {
                     setAttribute("data-window-control", "minimize")
                     setAttribute("data-window-chrome-role", WindowChromeRole.MINIMIZE_BUTTON.attributeValue)
                     id = "window-minimize-btn"
-                    backgroundColor = RgbaColor(220, 170, 50, 255)
-                    style.apply { width = CssLength.px(20); height = CssLength.px(20) }
+                    style.apply {
+                        backgroundColor = RgbaColor(220, 170, 50, 255)
+                        width = CssLength.px(20)
+                        height = CssLength.px(20)
+                    }
                     onClick = { minimizeClicked++ }
                 }
                 val maxBtn = StyledButton("+").apply {
                     setAttribute("data-window-control", "maximize")
                     setAttribute("data-window-chrome-role", WindowChromeRole.MAXIMIZE_BUTTON.attributeValue)
                     id = "window-maximize-btn"
-                    backgroundColor = RgbaColor(60, 185, 85, 255)
-                    style.apply { width = CssLength.px(20); height = CssLength.px(20) }
+                    style.apply {
+                        backgroundColor = RgbaColor(60, 185, 85, 255)
+                        width = CssLength.px(20)
+                        height = CssLength.px(20)
+                    }
                     onClick = { maximizeClicked++ }
                 }
                 val titleText = Text("Player Stage").apply {
@@ -926,8 +935,8 @@ val macosWindowHostBlurSelectTitlebarSuite: JestSuiteNode = jestSuite("MacosWind
                         height = CssLength.px(60)
                     }
                     addChild(StyledContainer().apply {
-                        backgroundColor = RgbaColor(230, 30, 30, 255)
                         style.apply {
+                            backgroundColor = RgbaColor(230, 30, 30, 255)
                             width = CssLength.px(320)
                             height = CssLength.px(60)
                         }
@@ -1116,8 +1125,11 @@ val macosWindowHostBlurSelectTitlebarSuite: JestSuiteNode = jestSuite("MacosWind
                     val stageContainer = LayeredContainer()
                     val overlayRoot = LayeredContainer()
                     val controlsLayer = Container().apply {
-                        opacity = 0.45f
-                        style.apply { width = CssLength.px(320); height = CssLength.px(180) }
+                        style.apply {
+                            opacity = 0.45f
+                            width = CssLength.px(320)
+                            height = CssLength.px(180)
+                        }
                     }
                     val bottomBar = Container().apply {
                         style.apply { width = CssLength.px(320); height = CssLength.px(44) }
@@ -1151,7 +1163,7 @@ val macosWindowHostBlurSelectTitlebarSuite: JestSuiteNode = jestSuite("MacosWind
                         expect(playClicks).toEqual(1)
 
                         // Once fade completes to 0f, AppKit alphaValue <= 0.004 drops hit interception
-                        controlsLayer.opacity = 0f
+                        controlsLayer.style.opacity = 0f
                         GenericUiThreading.flushAllQueues()
                         expect(kotlin.math.abs((controlsView.alphaValue) - (0.0)) <= (0.01)).toBe(true)
                         val ptInOverlayRoot = rootView.convertPoint(NSMakePoint(px, py), toView = controlsView.superview!!)

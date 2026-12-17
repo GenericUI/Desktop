@@ -34,7 +34,7 @@ import kotlinx.coroutines.Job
  * while loading, [ImageTintMode] recoloring via [MonocolorImageRecolorProcessor] and
  * [JvmControlTintPixelUtil], and antialiased bicubic rendering.
  */
-class SwingImageImpl : SwingBaseNativeImpl(
+internal class SwingImageImpl : SwingBaseNativeImpl(
     object : JLabel() {
         override fun contains(x: Int, y: Int): Boolean {
             val impl = getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl ?: return super.contains(x, y)

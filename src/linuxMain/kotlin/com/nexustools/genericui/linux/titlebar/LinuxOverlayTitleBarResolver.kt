@@ -236,14 +236,23 @@ object LinuxOverlayTitleBarResolver {
         )
     }
 
+    fun resolveWindowChromeRole(widget: DesktopNativeWidget?): WindowChromeRole? {
+        if (widget == null) return null
+        val raw = (widget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
+            ?: return null
+        return WindowChromeRole.entries.firstOrNull { it.attributeValue == raw }
+    }
+
     fun isWindowControlWidget(widget: DesktopNativeWidget?): Boolean {
         if (widget == null) return false
         if (widget.attributes["data-window-control"] != null) return true
         if (widget.attributes["linuxTitleButtonKind"] != null) return true
-        val chromeRole = (widget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
-        return chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
-            chromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
-            chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+        return when (resolveWindowChromeRole(widget)) {
+            WindowChromeRole.CLOSE_BUTTON,
+            WindowChromeRole.MINIMIZE_BUTTON,
+            WindowChromeRole.MAXIMIZE_BUTTON -> true
+            else -> false
+        }
     }
 
     fun isInteractiveTitleBarControlOrAccessory(
@@ -292,14 +301,12 @@ object LinuxOverlayTitleBarResolver {
         if (attrWidth == "100%") return true
         val impl = widget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
         val computed = impl?.getComputedStyle() ?: comp?.computedStyle
-        if (computed?.width?.trim()?.lowercase() == "100%") return true
+        if (computed?.width?.let { it.unit == CssUnit.PERCENT && it.value >= 99.9f } == true) return true
         if ((computed?.flexGrow ?: 0f) > 0f) return true
         val style = comp?.style ?: impl?.getComponentStyle()
-        val wLen = style?.getWidth()
+        val wLen = style?.width
         if (wLen != null && wLen.unit == CssUnit.PERCENT && wLen.value >= 99.9f) return true
-        if ((style?.getFlexGrow() ?: 0f) > 0f) return true
-        val tokens = widget.cachedAllClassTokens
-        return "w-100" in tokens || "flex-grow-1" in tokens || "flex-fill" in tokens
+        return (style?.flexGrow ?: 0f) > 0f
     }
 
     fun resolveOverlayControlsPlacement(windowTitleBar: DesktopNativeWidget): TitleBarControlsPlacement {
@@ -318,68 +325,6 @@ object LinuxOverlayTitleBarResolver {
         totalH: Int
     ) {
         if (visibleChildren.isEmpty()) return
-        val leadingSlot = visibleChildren.firstOrNull {
-            (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
-                WindowChromeRole.LEADING_SLOT.attributeValue
-        }
-        val centerSlot = visibleChildren.firstOrNull {
-            (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
-                WindowChromeRole.CENTER_SLOT.attributeValue
-        }
-        val trailingSlot = visibleChildren.firstOrNull {
-            (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
-                WindowChromeRole.TRAILING_SLOT.attributeValue
-        }
-        if (leadingSlot != null || trailingSlot != null) {
-            val ch = totalH.coerceAtLeast(24)
-            val padX = 8
-            val trailW = if (trailingSlot != null) {
-                trailingSlot.measureIntrinsicSize(totalW.toFloat(), ch.toFloat()).width.coerceIn(0, (totalW - padX * 2).coerceAtLeast(0))
-            } else {
-                0
-            }
-            val trailX = (totalW - padX - trailW).coerceAtLeast(padX)
-            if (trailingSlot != null) {
-                trailingSlot.setBounds(Rect(trailX, 0, trailW, ch))
-                (trailingSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(trailW.toFloat(), ch.toFloat())
-            }
-
-            if (centerSlot != null) {
-                val maxRightBeforeTrail = (trailX - if (trailW > 0) 8 else 0).coerceAtLeast(padX)
-                val centerPrefW = centerSlot.measureIntrinsicSize(
-                    (maxRightBeforeTrail - padX).coerceAtLeast(0).toFloat(),
-                    ch.toFloat()
-                ).width.coerceIn(0, (maxRightBeforeTrail - padX).coerceAtLeast(0))
-                val leadMaxAvail = (maxRightBeforeTrail - centerPrefW - if (centerPrefW > 0) 8 else 0).coerceAtLeast(0)
-                val leadPrefW = if (leadingSlot != null) {
-                    if (isExpandingTitleBarComponent(leadingSlot.nativeWidget)) {
-                        leadMaxAvail
-                    } else {
-                        leadingSlot.measureIntrinsicSize(totalW.toFloat(), ch.toFloat()).width
-                            .coerceIn(0, (trailX - padX - 8).coerceAtLeast(0))
-                    }
-                } else {
-                    0
-                }
-                if (leadingSlot != null) {
-                    leadingSlot.setBounds(Rect(padX, 0, leadPrefW, ch))
-                    (leadingSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(leadPrefW.toFloat(), ch.toFloat())
-                }
-                val minCenterX = padX + leadPrefW + if (leadPrefW > 0) 8 else 0
-                val maxCenterRight = maxRightBeforeTrail.coerceAtLeast(minCenterX)
-                val availCenterW = (maxCenterRight - minCenterX).coerceAtLeast(0)
-                val clampedCenterW = centerPrefW.coerceIn(0, availCenterW)
-                val centeredX = ((totalW - clampedCenterW) / 2).coerceIn(minCenterX, (maxCenterRight - clampedCenterW).coerceAtLeast(minCenterX))
-                centerSlot.setBounds(Rect(centeredX, 0, clampedCenterW, ch))
-                (centerSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(clampedCenterW.toFloat(), ch.toFloat())
-            } else if (leadingSlot != null) {
-                val leadW = (trailX - padX - if (trailW > 0) 8 else 0).coerceAtLeast(0)
-                leadingSlot.setBounds(Rect(padX, 0, leadW, ch))
-                (leadingSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(leadW.toFloat(), ch.toFloat())
-            }
-            return
-        }
-
         val controlsGroup = visibleChildren.firstOrNull { child ->
             val w = child.nativeWidget
             val chromeRole = (w.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
@@ -388,46 +333,101 @@ object LinuxOverlayTitleBarResolver {
                     isWindowControlWidget(sub.nativeWidget as? DesktopNativeWidget)
                 })
         }
-        val otherChildren = visibleChildren.filter { it !== controlsGroup }
+        val leadingSlot = visibleChildren.firstOrNull {
+            it !== controlsGroup &&
+                (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
+                WindowChromeRole.LEADING_SLOT.attributeValue
+        }
+        val centerSlot = visibleChildren.firstOrNull {
+            it !== controlsGroup &&
+                (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
+                WindowChromeRole.CENTER_SLOT.attributeValue
+        }
+        val trailingSlot = visibleChildren.firstOrNull {
+            it !== controlsGroup &&
+                (it.nativeWidget.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase() ==
+                WindowChromeRole.TRAILING_SLOT.attributeValue
+        }
         val placement = resolveOverlayControlsPlacement(windowTitleBar)
         val ch = totalH.coerceAtLeast(24)
-        if (placement == TitleBarControlsPlacement.LEADING) {
-            var leftCursor = 8
-            if (controlsGroup != null) {
-                val pref = controlsGroup.measureIntrinsicSize(totalW.toFloat(), totalH.toFloat())
+        var leftCursor = 8
+        var rightCursor = totalW - 8
+        if (controlsGroup != null) {
+            val pref = controlsGroup.measureIntrinsicSize(totalW.toFloat(), totalH.toFloat())
+            if (placement == TitleBarControlsPlacement.LEADING) {
                 val cw = pref.width.coerceIn(48, (totalW / 2).coerceAtLeast(48))
                 controlsGroup.setBounds(Rect(leftCursor, 0, cw, ch))
                 (controlsGroup as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(cw.toFloat(), ch.toFloat())
                 leftCursor += cw + 8
-            }
-            var rightCursor = totalW - 8
-            for (child in otherChildren.asReversed()) {
-                val avail = (rightCursor - leftCursor).coerceAtLeast(24)
-                val pref = child.measureIntrinsicSize(avail.toFloat(), totalH.toFloat())
-                val cw = pref.width.coerceIn(24, avail)
-                val cx = (rightCursor - cw).coerceAtLeast(leftCursor)
-                child.setBounds(Rect(cx, 0, cw, ch))
-                (child as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(cw.toFloat(), ch.toFloat())
-                rightCursor = (cx - 8).coerceAtLeast(leftCursor)
-            }
-        } else {
-            var rightCursor = totalW - 8
-            if (controlsGroup != null) {
-                val pref = controlsGroup.measureIntrinsicSize(totalW.toFloat(), totalH.toFloat())
+            } else {
                 val cw = pref.width.coerceIn(72, (totalW / 2).coerceAtLeast(72))
                 val cx = (rightCursor - cw).coerceAtLeast(0)
                 controlsGroup.setBounds(Rect(cx, 0, cw, ch))
                 (controlsGroup as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(cw.toFloat(), ch.toFloat())
                 rightCursor = (cx - 8).coerceAtLeast(0)
             }
-            for (child in otherChildren.asReversed()) {
-                val pref = child.measureIntrinsicSize(rightCursor.toFloat(), totalH.toFloat())
-                val cw = pref.width.coerceIn(24, rightCursor.coerceAtLeast(24))
-                val cx = (rightCursor - cw).coerceAtLeast(0)
-                child.setBounds(Rect(cx, 0, cw, ch))
-                (child as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(cw.toFloat(), ch.toFloat())
-                rightCursor = (cx - 8).coerceAtLeast(0)
+        }
+
+        if (leadingSlot != null || trailingSlot != null || centerSlot != null) {
+            val availSlotSpan = (rightCursor - leftCursor).coerceAtLeast(0)
+            val trailW = if (trailingSlot != null) {
+                trailingSlot.measureIntrinsicSize(availSlotSpan.toFloat(), ch.toFloat()).width.coerceIn(0, availSlotSpan)
+            } else {
+                0
             }
+            val trailX = (rightCursor - trailW).coerceAtLeast(leftCursor)
+            if (trailingSlot != null) {
+                trailingSlot.setBounds(Rect(trailX, 0, trailW, ch))
+                (trailingSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(trailW.toFloat(), ch.toFloat())
+            }
+
+            if (centerSlot != null) {
+                val maxRightBeforeTrail = (trailX - if (trailW > 0) 8 else 0).coerceAtLeast(leftCursor)
+                val availBeforeTrail = (maxRightBeforeTrail - leftCursor).coerceAtLeast(0)
+                val centerPrefW = centerSlot.measureIntrinsicSize(
+                    availBeforeTrail.toFloat(),
+                    ch.toFloat()
+                ).width.coerceIn(0, availBeforeTrail)
+                val leadMaxAvail = (availBeforeTrail - centerPrefW - if (centerPrefW > 0) 8 else 0).coerceAtLeast(0)
+                val leadPrefW = if (leadingSlot != null) {
+                    if (isExpandingTitleBarComponent(leadingSlot.nativeWidget)) {
+                        leadMaxAvail
+                    } else {
+                        leadingSlot.measureIntrinsicSize(availBeforeTrail.toFloat(), ch.toFloat()).width
+                            .coerceIn(0, (trailX - leftCursor - 8).coerceAtLeast(0))
+                    }
+                } else {
+                    0
+                }
+                if (leadingSlot != null) {
+                    leadingSlot.setBounds(Rect(leftCursor, 0, leadPrefW, ch))
+                    (leadingSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(leadPrefW.toFloat(), ch.toFloat())
+                }
+                val minCenterX = leftCursor + leadPrefW + if (leadPrefW > 0) 8 else 0
+                val maxCenterRight = maxRightBeforeTrail.coerceAtLeast(minCenterX)
+                val availCenterW = (maxCenterRight - minCenterX).coerceAtLeast(0)
+                val clampedCenterW = centerPrefW.coerceIn(0, availCenterW)
+                val centeredX = ((totalW - clampedCenterW) / 2).coerceIn(minCenterX, (maxCenterRight - clampedCenterW).coerceAtLeast(minCenterX))
+                centerSlot.setBounds(Rect(centeredX, 0, clampedCenterW, ch))
+                (centerSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(clampedCenterW.toFloat(), ch.toFloat())
+            } else if (leadingSlot != null) {
+                val leadW = (trailX - leftCursor - if (trailW > 0) 8 else 0).coerceAtLeast(0)
+                leadingSlot.setBounds(Rect(leftCursor, 0, leadW, ch))
+                (leadingSlot as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(leadW.toFloat(), ch.toFloat())
+            }
+            return
+        }
+
+        val otherChildren = visibleChildren.filter { it !== controlsGroup }
+        val minLeft = if (placement == TitleBarControlsPlacement.LEADING) leftCursor else 0
+        for (child in otherChildren.asReversed()) {
+            val avail = (rightCursor - minLeft).coerceAtLeast(24)
+            val pref = child.measureIntrinsicSize(avail.toFloat(), totalH.toFloat())
+            val cw = pref.width.coerceIn(24, avail)
+            val cx = (rightCursor - cw).coerceAtLeast(minLeft)
+            child.setBounds(Rect(cx, 0, cw, ch))
+            (child as? DesktopBaseContainerNativeImpl<*>)?.layoutChildrenInBounds(cw.toFloat(), ch.toFloat())
+            rightCursor = (cx - 8).coerceAtLeast(minLeft)
         }
     }
 
@@ -437,8 +437,7 @@ object LinuxOverlayTitleBarResolver {
             node.attributes["isLayeredHost"] == "true" ||
             node.attributes["data-stacking-mode"] == "layered"
         val isFillLayer = node.attributes["layerSizingMode"]?.toString()?.equals(LayerSizingMode.FILL.name, ignoreCase = true) == true ||
-            node.attributes["layerRole"]?.toString()?.equals(LayerSizingMode.FILL.name, ignoreCase = true) == true ||
-            "gui-layer-fill" in node.cachedAllClassTokens
+            node.attributes["layerRole"]?.toString()?.equals(LayerSizingMode.FILL.name, ignoreCase = true) == true
         val zIndex = (node.attributes["layerZIndex"]?.toString()?.toIntOrNull())
             ?: (node.attributes["zIndex"]?.toString()?.toIntOrNull())
             ?: 0
@@ -485,24 +484,16 @@ object LinuxOverlayTitleBarResolver {
     fun findWindowControlChild(root: DesktopNativeWidget, kind: String): DesktopNativeWidget? {
         val target = kind.lowercase()
         val expectedChromeRole = when (target) {
-            "close" -> WindowChromeRole.CLOSE_BUTTON.attributeValue
-            "minimize" -> WindowChromeRole.MINIMIZE_BUTTON.attributeValue
-            "maximize" -> WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+            "close" -> WindowChromeRole.CLOSE_BUTTON
+            "minimize" -> WindowChromeRole.MINIMIZE_BUTTON
+            "maximize" -> WindowChromeRole.MAXIMIZE_BUTTON
             else -> null
         }
         for (child in root.children) {
             if (child.disposed) continue
             val ctrlAttr = (child.attributes["data-window-control"] as? String)?.trim()?.lowercase()
-            val chromeRole = (child.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
-            val idStr = (child.attributes["id"] as? String)?.trim()?.lowercase().orEmpty()
-            val tokens = child.cachedAllClassTokens
-            if (ctrlAttr == target ||
-                (expectedChromeRole != null && chromeRole == expectedChromeRole) ||
-                "mdi-btn-$target" in tokens ||
-                idStr.contains("window-$target") ||
-                idStr.contains("mdi-win-$target") ||
-                idStr == target
-            ) {
+            val chromeRole = resolveWindowChromeRole(child)
+            if (ctrlAttr == target || (expectedChromeRole != null && chromeRole == expectedChromeRole)) {
                 return child
             }
             findWindowControlChild(child, target)?.let { return it }
@@ -513,8 +504,7 @@ object LinuxOverlayTitleBarResolver {
     fun findTitleLabelWidget(windowTitleBar: DesktopNativeWidget): DesktopNativeWidget? {
         for (child in windowTitleBar.children) {
             if (child.disposed) continue
-            val chromeRole = (child.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
-            if (chromeRole == WindowChromeRole.TITLE_TEXT.attributeValue) {
+            if (resolveWindowChromeRole(child) == WindowChromeRole.TITLE_TEXT) {
                 return child
             }
             findTitleLabelWidget(child)?.let { return it }

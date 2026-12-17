@@ -20,7 +20,7 @@ import kotlinx.cinterop.staticCFunction
 /**
  * Retained GTK4 progress indicator mounting a live `GtkProgressBar` with indeterminate pulse tick support.
  */
-class GtkProgressBarNativeImpl(
+internal class GtkProgressBarNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkProgressBar"),
     classPrefix: String = "progress"
 ) : DesktopProgressBarNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -119,6 +119,8 @@ class GtkProgressBarNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun dispose() {

@@ -19,7 +19,7 @@ import kotlin.math.ceil
 /**
  * macOS AppKit retained [NSProgressIndicator] bar implementation of [DesktopProgressBarNativeImpl].
  */
-class MacosProgressBarNativeImpl(
+internal class MacosProgressBarNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopProgressBarNativeImpl<MacosViewHandle>(nativeWidget) {
 

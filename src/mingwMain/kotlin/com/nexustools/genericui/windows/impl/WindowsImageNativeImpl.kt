@@ -72,7 +72,7 @@ import kotlin.math.roundToInt
  * tinting (`SRC_IN`, `MULTIPLY`, `MONOCOLOR_AUTO_THEME`), WIC/DataURL/Resource decoding, and all
  * 10 CSS `filter` ops cleanly onto double-buffered 32-bpp DIBs.
  */
-class WindowsImageNativeImpl(
+internal class WindowsImageNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIImageW")
 ) : DesktopImageNativeImpl<Win32HwndHandle>(widget) {
 

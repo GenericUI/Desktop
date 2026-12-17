@@ -15,7 +15,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE dock area (`QWidget_DockArea`) arranging attached `DockGroup`s horizontally
  * (top/bottom edges) or vertically (left/right edges) with collapsible visibility.
  */
-open class KdeDockAreaNativeImpl(
+internal open class KdeDockAreaNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QWidget_DockArea")
 ) : DesktopDockAreaNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

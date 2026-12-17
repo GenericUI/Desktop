@@ -42,5 +42,7 @@ internal class GtkWindowSession(
     var suppressMoveUntilMark: TimeMark? = null
     var lastMouseX: Float = -1f
     var lastMouseY: Float = -1f
+    var toplevelSurfacePtr: COpaquePointer? = null
+    var toplevelStateHandlerId: ULong = 0uL
     var closed: Boolean = false
 }

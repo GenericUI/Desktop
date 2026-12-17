@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  * Retained KDE virtualized grid container backed by Qt 6 **`QScrollArea`** + inner canvas
  * `QWidget`, attaching and recycling ONLY visible-row grid item `QWidget`s on scroll.
  */
-open class KdeLazyGridNativeImpl(
+internal open class KdeLazyGridNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QScrollArea_LazyGrid")
 ) : DesktopLazyGridNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

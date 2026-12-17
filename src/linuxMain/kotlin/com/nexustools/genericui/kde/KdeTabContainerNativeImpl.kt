@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  * [TabPosition.TOP], [TabPosition.BOTTOM], [TabPosition.LEFT], and [TabPosition.RIGHT],
  * closable tabs, badges, dirty indicators, and immediate non-fading page switching.
  */
-open class KdeTabContainerNativeImpl(
+internal open class KdeTabContainerNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QTabWidget_StackedContainer")
 ) : DesktopTabContainerNativeImpl<KdeWidgetHandle>(nativeWidget) {
 
@@ -43,8 +43,28 @@ open class KdeTabContainerNativeImpl(
         KdeDynamicBindings.setWidgetVisible(stackPtr, true)
 
         nativeWidget.attachToQWidget(rootPtr, "QTabWidget_StackedContainer", customPainted = false)
-        tabBarHandle = KdeWidgetHandle("QTabBar", barPtr).apply { desiredParentPtr = rootPtr }
-        stackedHandle = KdeWidgetHandle("QStackedWidget", stackPtr).apply { desiredParentPtr = rootPtr }
+        val barHandle = KdeWidgetHandle("QTabBar", barPtr).apply { desiredParentPtr = rootPtr }
+        KdeVTableBridge.attachWidgetHooks(barPtr, KdeVTableBridge.HOOK_LIFECYCLE) {
+            addOnNativeDestroyed {
+                if (barHandle.qWidgetPtr === barPtr) {
+                    barHandle.qWidgetPtr = null
+                    barHandle.desiredParentPtr = null
+                    barHandle.kdeDestroyed = true
+                }
+            }
+        }
+        tabBarHandle = barHandle
+        val stackHandle = KdeWidgetHandle("QStackedWidget", stackPtr).apply { desiredParentPtr = rootPtr }
+        KdeVTableBridge.attachWidgetHooks(stackPtr, KdeVTableBridge.HOOK_LIFECYCLE) {
+            addOnNativeDestroyed {
+                if (stackHandle.qWidgetPtr === stackPtr) {
+                    stackHandle.qWidgetPtr = null
+                    stackHandle.desiredParentPtr = null
+                    stackHandle.kdeDestroyed = true
+                }
+            }
+        }
+        stackedHandle = stackHandle
 
         KdeVTableBridge.connectSignal(barPtr, "currentChanged(int)") { args ->
             if (!suppressTabSignal) {

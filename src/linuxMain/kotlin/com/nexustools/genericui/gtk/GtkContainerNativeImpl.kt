@@ -31,7 +31,7 @@ import kotlinx.cinterop.COpaquePointer
  * using `GtkOverlay + GtkCustomLayout` for `LayeredContainer`, and painting [GtkSemanticContainerWidget]
  * surfaces or [GtkInteractiveSurfaceWidget] frames when semantic classes or interactive surface specs apply.
  */
-open class GtkContainerNativeImpl(
+internal open class GtkContainerNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkBox"),
     classPrefix: String = "container",
     tagName: String = "div"
@@ -309,6 +309,8 @@ open class GtkContainerNativeImpl(
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
 
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         GtkRetainedContainerSupport.syncOverflowPolicy(this, overflowXState, overflowYState)
         upgradeSurfaceOverlayIfNeeded()

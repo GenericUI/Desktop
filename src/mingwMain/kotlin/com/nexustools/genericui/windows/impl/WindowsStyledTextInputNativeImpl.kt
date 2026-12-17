@@ -6,6 +6,7 @@ import com.nexustools.genericui.desktop.widget.DesktopStyledTextInputNativeImpl
 import com.nexustools.genericui.enums.bootstrap.TextAlignment
 import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.enums.css.CssFontStyle
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -87,7 +88,7 @@ import kotlin.math.sqrt
  * - Borderless inner ComCtl32 `"Edit"` child `HWND` inset cleanly within pill curvature, padding,
  *   and borders, matched via `WM_CTLCOLOREDIT` brush/text colors plus custom `placeholderColor`.
  */
-class WindowsStyledTextInputNativeImpl(
+internal class WindowsStyledTextInputNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIStyledTextInputW"),
     multiline: Boolean = false,
     classPrefix: String = if (multiline) "styled-textarea" else "styled-textfield"
@@ -509,6 +510,7 @@ class WindowsStyledTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused, this)
         Win32RetainedControlSupport.syncOsFocusIfNeeded(this, editHandle.hwnd, focused)
         nativeWidget.hwnd?.let { h -> if (IsWindow(h) != 0) InvalidateRect(h, null, 0) }
         editHandle.hwnd?.let { eh -> if (IsWindow(eh) != 0) InvalidateRect(eh, null, 0) }
@@ -592,6 +594,7 @@ class WindowsStyledTextInputNativeImpl(
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         Win32ControlMessageRouter.destroyHandle(editHandle)
         Win32RetainedControlSupport.onDispose(nativeWidget)
         super.dispose()

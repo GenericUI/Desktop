@@ -10,9 +10,14 @@ import com.nexustools.genericui.enums.window.TitleBarControlsPlacement
 import com.nexustools.genericui.geometry.Rect
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
+import platform.AppKit.NSAppearance
+import platform.AppKit.NSAppearanceNameAqua
+import platform.AppKit.NSAppearanceNameDarkAqua
 import platform.AppKit.NSButton
 import platform.AppKit.NSControl
 import platform.AppKit.NSEvent
+import platform.AppKit.NSGlassEffectView
+import platform.AppKit.NSGlassEffectViewStyle
 import platform.AppKit.NSTextField
 import platform.AppKit.NSTextView
 import platform.AppKit.NSView
@@ -24,9 +29,26 @@ import platform.AppKit.NSWindowZoomButton
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSPoint
 import platform.Foundation.NSRect
+import platform.Foundation.NSSize
+import platform.QuartzCore.CATransaction
 import kotlin.math.roundToInt
 
 private const val SLOT_GAP_PX: Int = 6
+
+private class NonInteractiveTitleBarGlassView(
+    frameRect: CValue<NSRect> = NSMakeRect(0.0, 0.0, 0.0, 0.0)
+) : NSGlassEffectView(frameRect) {
+
+    init {
+        setWantsLayer(true)
+        style = NSGlassEffectViewStyle.NSGlassEffectViewStyleRegular
+        cornerRadius = 0.0
+    }
+
+    override fun isFlipped(): Boolean = true
+
+    override fun hitTest(point: CValue<NSPoint>): NSView? = null
+}
 
 internal class MacosTitleBarView(
     private val owner: DesktopBaseContainerNativeImpl<*>?,
@@ -34,14 +56,39 @@ internal class MacosTitleBarView(
 ) : NSView(frameRect) {
 
     private var mountedSlotViews: Set<NSView> = emptySet()
+    private val glassView: NonInteractiveTitleBarGlassView? =
+        if (MacosCardNativeImpl.isMacos26GlassSupported()) {
+            NonInteractiveTitleBarGlassView(NSMakeRect(0.0, 0.0, 0.0, 0.0))
+        } else {
+            null
+        }
+
+    internal val glassBackdropView: NSGlassEffectView?
+        get() = glassView
 
     init {
         setWantsLayer(true)
+        glassView?.let { gv ->
+            addSubview(gv)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            try {
+                gv.layer?.zPosition = -1000.0
+            } finally {
+                CATransaction.commit()
+            }
+        }
     }
 
     override fun isFlipped(): Boolean = true
 
     override fun acceptsFirstMouse(event: NSEvent?): Boolean = true
+
+    override fun setFrameSize(newSize: CValue<NSSize>) {
+        super.setFrameSize(newSize)
+        val (w, h) = newSize.useContents { width to height }
+        glassView?.setFrame(NSMakeRect(0.0, 0.0, w.coerceAtLeast(0.0), h.coerceAtLeast(0.0)))
+    }
 
     override fun hitTest(point: CValue<NSPoint>): NSView? {
         if (isHidden() || alphaValue <= 0.004) return null
@@ -68,8 +115,22 @@ internal class MacosTitleBarView(
                 it.enabled = showWindowIcon
             }
         if (tb == null || barWidthPx <= 0 || barHeightPx <= 0) {
+            glassView?.setHidden(true)
             clearMountedSlots()
             return
+        }
+        val useGlass = glassView != null && owner?.isHostedInCustomStyleEngine() != true
+        glassView?.let { gv ->
+            gv.setHidden(!useGlass)
+            if (useGlass) {
+                val darkTheme = MacosAppKitAppearance.isDarkTheme(windowImpl.nativeWidget)
+                val appearanceName = if (darkTheme) NSAppearanceNameDarkAqua else NSAppearanceNameAqua
+                gv.setAppearance(NSAppearance.appearanceNamed(appearanceName))
+                gv.setFrame(NSMakeRect(0.0, 0.0, barWidthPx.toDouble(), barHeightPx.toDouble()))
+                if (!isSameObjcObject(gv.superview, this)) {
+                    addSubview(gv)
+                }
+            }
         }
         val caps = windowImpl.getTitleCapabilities()
         val leadingImpls = resolveVisibleImpls(tb.leadingComponents)
@@ -113,16 +174,24 @@ internal class MacosTitleBarView(
         layoutLeadingSlot(leadingImpls, leftStart, centerLeft, barHeightPx, nextViews)
 
         for (prev in mountedSlotViews) {
-            if (prev !in nextViews && prev.superview === this) {
+            if (prev !in nextViews && isSameObjcObject(prev.superview, this)) {
                 prev.removeFromSuperview()
             }
         }
         mountedSlotViews = nextViews
+        val gv = glassView
+        if (gv != null && !gv.isHidden()) {
+            MacosAppKitDispatch.syncChildViewHierarchy(
+                parentView = this,
+                orderedChildViews = nextViews.toList(),
+                pinnedBackViews = listOf(gv)
+            )
+        }
     }
 
     private fun clearMountedSlots() {
         for (prev in mountedSlotViews) {
-            if (prev.superview === this) {
+            if (isSameObjcObject(prev.superview, this)) {
                 prev.removeFromSuperview()
             }
         }
@@ -276,12 +345,13 @@ internal class MacosTitleBarView(
     private fun isExpandingSlotComponent(comp: AbstractComponent, impl: DesktopBaseNativeImpl<*>): Boolean {
         val computed = comp.computedStyle
         val style = comp.style
-        val widthStr = computed?.width?.trim()?.lowercase()
-            ?: (impl.nativeWidget.attributes["styleWidth"] as? String)?.trim()?.lowercase()
-        if (widthStr == "100%") return true
-        val compWidth = style?.getWidth()
+        val computedWidth = computed?.width
+        if (computedWidth != null && computedWidth.unit == CssUnit.PERCENT && computedWidth.value >= 99.9f) return true
+        val widthAttr = (impl.nativeWidget.attributes["styleWidth"] as? String)?.trim()?.lowercase()
+        if (widthAttr == "100%") return true
+        val compWidth = style?.width
         if (compWidth != null && compWidth.unit == CssUnit.PERCENT && compWidth.value >= 99.9f) return true
-        if ((computed?.flexGrow ?: 0f) > 0f || (style?.getFlexGrow() ?: 0f) > 0f) return true
+        if ((computed?.flexGrow ?: 0f) > 0f || (style?.flexGrow ?: 0f) > 0f) return true
         val tokens = impl.nativeWidget.cachedAllClassTokens
         return "w-100" in tokens || "flex-grow-1" in tokens || "flex-fill" in tokens
     }
@@ -300,7 +370,7 @@ internal class MacosTitleBarView(
             impl.layoutChildrenInBounds(w.toFloat(), h.toFloat())
         }
         val childView = MacosAppKitDispatch.resolveOrCreateChildNsView(impl) ?: return
-        if (childView.superview !== this) {
+        if (!isSameObjcObject(childView.superview, this)) {
             addSubview(childView)
         }
         MacosAppKitDispatch.applyFrameAndTransform(

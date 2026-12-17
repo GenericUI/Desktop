@@ -63,7 +63,7 @@ internal class MacosPopoverDelegateBridge(
 /**
  * macOS AppKit retained [NSPopover] implementation of [DesktopPopoverNativeImpl].
  */
-class MacosPopoverNativeImpl(
+internal class MacosPopoverNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopPopoverNativeImpl<MacosViewHandle>(nativeWidget) {
 

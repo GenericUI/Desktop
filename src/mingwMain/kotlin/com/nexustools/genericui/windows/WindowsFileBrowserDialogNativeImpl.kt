@@ -19,7 +19,7 @@ import platform.windows.*
  * for interactive folder selection and `GetOpenFileNameW` / `GetSaveFileNameW` for file selection when
  * [WindowsApplicationNativeImpl.interactiveWin32GuiEnabled] is active, with automatic fallback for headless unit tests.
  */
-class WindowsFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
+internal class WindowsFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
     nativeDialogType = "Win32_IFileDialog_COM"
 ) {
     var lastWin32FilterSpecs: List<Pair<String, String>> = emptyList()

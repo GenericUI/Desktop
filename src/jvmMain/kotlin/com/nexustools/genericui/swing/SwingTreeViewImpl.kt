@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  * Uses a real [JTree] backed by [DefaultTreeModel], lazy [TreeWillExpandListener] child loading,
  * and a [MouseAdapter] for click, double-click, and popup context menu callbacks.
  */
-class SwingTreeViewImpl private constructor(
+internal class SwingTreeViewImpl private constructor(
     val tree: JTree,
     private val hiddenRoot: DefaultMutableTreeNode,
     private val treeModel: DefaultTreeModel

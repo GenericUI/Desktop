@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  * Retained KDE scroll viewport backed by Qt 6 **`QScrollArea`**, hosting child `QWidget`s inside
  * its internal viewport content widget and syncing scroll offsets and scrollbar ranges cleanly.
  */
-open class KdeScrollViewNativeImpl(
+internal open class KdeScrollViewNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QScrollArea")
 ) : DesktopScrollViewNativeImpl<KdeWidgetHandle>(nativeWidget) {
 
@@ -28,7 +28,17 @@ open class KdeScrollViewNativeImpl(
         KdeDynamicBindings.ensureQApplication()
         val saPtr = KdeDynamicBindings.createQScrollArea(null)
         val contentPtr = KdeDynamicBindings.createQWidget(null, 0)
-        viewportContentHandle = KdeWidgetHandle("QWidget_ScrollViewportContent", contentPtr)
+        val vpHandle = KdeWidgetHandle("QWidget_ScrollViewportContent", contentPtr)
+        KdeVTableBridge.attachWidgetHooks(contentPtr, KdeVTableBridge.HOOK_LIFECYCLE) {
+            addOnNativeDestroyed {
+                if (vpHandle.qWidgetPtr === contentPtr) {
+                    vpHandle.qWidgetPtr = null
+                    vpHandle.desiredParentPtr = null
+                    vpHandle.kdeDestroyed = true
+                }
+            }
+        }
+        viewportContentHandle = vpHandle
         KdeDynamicBindings.configureScrollArea(saPtr, contentPtr)
         KdeDynamicBindings.setWidgetVisible(contentPtr, true)
 

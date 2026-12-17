@@ -20,7 +20,7 @@ import kotlinx.cinterop.staticCFunction
  * `gtk_file_dialog_select_folder`, `gtk_file_dialog_save` + `GtkFileFilter`) implementation of
  * [com.nexustools.genericui.nativeimpl.dialog.FileBrowserDialogNativeImpl].
  */
-class GtkFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
+internal class GtkFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
     nativeDialogType = "GTK4_GtkFileDialog"
 ) {
     var gtkEntryPoint: String = "gtk_file_dialog_open"

@@ -2,6 +2,9 @@
 
 package com.nexustools.genericui.kde
 
+import com.nexustools.genericui.component.shell.Application
+import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
+import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.widget.DesktopButtonNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
@@ -27,7 +30,7 @@ import kotlinx.coroutines.Job
  * - Semantic modes apply native `QPushButton::setFlat` (for outline/link buttons) and native
  *   `QPalette` (`Button`, `ButtonText`) resolved via [BootstrapColorPalette].
  */
-open class KdeButtonNativeImpl(
+internal open class KdeButtonNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QPushButton"),
     classPrefix: String = "btn"
 ) : DesktopButtonNativeImpl<KdeWidgetHandle>(nativeWidget, classPrefix) {
@@ -47,7 +50,14 @@ open class KdeButtonNativeImpl(
         nativeWidget.attachToQWidget(ptr, "QPushButton", customPainted = false)
         KdeVTableBridge.connectSignal(ptr, "clicked(bool)") {
             GenericUiThreading.runOnLogic {
-                if (isEnabled()) dispatchClick()
+                if (!isEnabled() || isPointerInteractionDisabled()) return@runOnLogic
+                dispatchClick()
+                var cur: DesktopNativeWidget? = nativeWidget.parentWidget
+                while (cur != null) {
+                    val curImpl = cur.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
+                    curImpl?.invokeDirectClick()
+                    cur = cur.parentWidget
+                }
             }
         }
         KdePainterSupport.attachStandardInputHooks(
@@ -82,12 +92,15 @@ open class KdeButtonNativeImpl(
         }
     }
 
+    private fun isDarkTheme(): Boolean =
+        (Application.current?.getResolvedTheme() ?: SystemThemeDetector.resolveTheme(ThemeMode.AUTO)) == ThemeMode.DARK
+
     private fun applyIconBufferToButton(ptr: COpaquePointer, rawBuf: ImageBuffer) {
         val sz = resolveIconSizePx()
-        val isDark = SystemThemeDetector.resolveTheme(ThemeMode.AUTO) == ThemeMode.DARK
-        val bType = getType()?.takeIf { it != BootstrapType.NONE }
-            ?: getBackgroundType()?.takeIf { it != BootstrapType.NONE }
-        val customTint = if (bType != null && !isOutline() && bType != BootstrapType.LINK) {
+        val isDark = isDarkTheme()
+        val bType = styleSnapshot.type?.takeIf { it != BootstrapType.NONE }
+            ?: styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+        val customTint = if (bType != null && !isOutline && bType != BootstrapType.LINK) {
             BootstrapColorPalette.resolveForegroundOn(bType, isDark)
         } else if (bType != null) {
             BootstrapColorPalette.resolveColor(bType, isDark)
@@ -156,14 +169,14 @@ open class KdeButtonNativeImpl(
         val ptr = nativeWidget.qWidgetPtr?.takeIf { KdeVTableBridge.isPeerAlive(it) } ?: return
         KdeDynamicBindings.setAbstractButtonText(ptr, buildDisplayLabel())
 
-        val bType = getType()?.takeIf { it != BootstrapType.NONE }
-            ?: getBackgroundType()?.takeIf { it != BootstrapType.NONE }
-        val outline = isOutline()
+        val bType = styleSnapshot.type?.takeIf { it != BootstrapType.NONE }
+            ?: styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+        val outline = isOutline
         if (nativeDefault || (bType == null && !outline)) {
             KdeDynamicBindings.setPushButtonFlat(ptr, false)
             KdeDynamicBindings.applyWidgetButtonPalette(ptr, buttonBg = null, buttonFg = null)
         } else {
-            val isDark = SystemThemeDetector.resolveTheme(ThemeMode.AUTO) == ThemeMode.DARK
+            val isDark = isDarkTheme()
             val effective = bType ?: BootstrapType.SECONDARY
             val accent = BootstrapColorPalette.resolveColor(effective, isDark)
             val onAccent = BootstrapColorPalette.resolveForegroundOn(effective, isDark)
@@ -209,14 +222,11 @@ open class KdeButtonNativeImpl(
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
-        val base = super.measureIntrinsicSize(maxWidth, maxHeight)
+        nativeWidget.preferredSize?.let { pref ->
+            if (pref.width > 0 || pref.height > 0) return pref
+        }
         val label = buildDisplayLabel()
         val hasIcon = hasVisualIconSpec()
-        if (label.isEmpty() && !hasIcon) return base
-        val fontSize = lastComputedStyle?.fontSize?.resolvePx() ?: 14f
-        val measured = if (label.isNotEmpty()) KdeDynamicBindings.measureTextSize(label, fontSize) else (0.0 to 0.0)
-        val iconPx = if (hasIcon) resolveIconSizePx() else 0
-        val iconGap = if (hasIcon && label.isNotEmpty()) 6.0 else 0.0
         val padX = when (styleSnapshot.size) {
             BootstrapSize.SMALL -> 18.0
             BootstrapSize.LARGE -> 30.0
@@ -227,9 +237,16 @@ open class KdeButtonNativeImpl(
             BootstrapSize.LARGE -> 18.0
             else -> 14.0
         }
+        if (label.isEmpty() && !hasIcon) {
+            return Size((padX + 12.0).toFloat().coerceAtLeast(36f), (padY + 14.0).toFloat().coerceAtLeast(24f))
+        }
+        val fontSize = if (acceptsTypographyStyles()) (lastComputedStyle?.fontSize?.resolvePx() ?: 14f) else 14f
+        val measured = if (label.isNotEmpty()) KdeDynamicBindings.measureTextSize(label, fontSize) else (0.0 to 0.0)
+        val iconPx = if (hasIcon) resolveIconSizePx() else 0
+        val iconGap = if (hasIcon && label.isNotEmpty()) 6.0 else 0.0
         return Size(
-            maxOf(base.width.toFloat(), (measured.first + iconPx + iconGap + padX).toFloat()),
-            maxOf(base.height.toFloat(), (maxOf(measured.second, iconPx.toDouble()) + padY).toFloat())
+            (measured.first + iconPx + iconGap + padX).toFloat().coerceAtLeast(36f),
+            (maxOf(measured.second, iconPx.toDouble()) + padY).toFloat().coerceAtLeast(24f)
         )
     }
 

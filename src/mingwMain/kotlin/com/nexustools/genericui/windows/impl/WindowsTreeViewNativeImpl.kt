@@ -55,7 +55,7 @@ import platform.windows.WS_VISIBLE
  * Retained Win32 ComCtl32 `"SysTreeView32"` (`WC_TREEVIEWW`) implementation for `TreeView`,
  * supporting hierarchical expansion, lazy child loading, selection, double-click, and context menus.
  */
-class WindowsTreeViewNativeImpl(
+internal class WindowsTreeViewNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("SysTreeView32")
 ) : DesktopTreeViewNativeImpl<Win32HwndHandle>(widget) {
 

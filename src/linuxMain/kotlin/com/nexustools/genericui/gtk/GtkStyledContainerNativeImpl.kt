@@ -20,7 +20,7 @@ import kotlinx.cinterop.COpaquePointer
  * box shadows, all 10 `backdrop-filter` ops via [LinuxBackdropFilterController], and GSK/Cairo
  * foreground filters behind a `GtkCustomLayout` child container (`GtkOverlay`).
  */
-open class GtkStyledContainerNativeImpl(
+internal open class GtkStyledContainerNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkOverlay_StyledContainer"),
     classPrefix: String = "styled-container",
     tagName: String = "div"
@@ -154,6 +154,8 @@ open class GtkStyledContainerNativeImpl(
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
 
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         GtkRetainedContainerSupport.syncOverflowPolicy(this)
         GtkWidgetLifecycleBridge.onStyleSynced(this)

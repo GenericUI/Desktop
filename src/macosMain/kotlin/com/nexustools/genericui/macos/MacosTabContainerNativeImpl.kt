@@ -37,6 +37,8 @@ import platform.AppKit.NSEvent
 import platform.AppKit.NSFont
 import platform.AppKit.NSFontWeightMedium
 import platform.AppKit.NSFontWeightRegular
+import platform.AppKit.NSGlassEffectView
+import platform.AppKit.NSGlassEffectViewStyle
 import platform.AppKit.NSImage
 import platform.AppKit.NSTextAlignmentCenter
 import platform.AppKit.NSView
@@ -170,7 +172,7 @@ internal class MacosTabHeaderCellView(
         if (tabImpl?.customHeaderImpl != null) return
         val (w, h) = bounds.useContents { size.width to size.height }
         val fg = when {
-            isSelected && style == TabBarStyle.PILLS -> RgbaColor.WHITE
+            isSelected && style == TabBarStyle.PILLS -> BootstrapColorPalette.resolveForegroundOn(BootstrapType.PRIMARY, darkTheme)
             isSelected && darkTheme -> RgbaColor.WHITE
             isSelected -> RgbaColor(20, 20, 24, 255)
             darkTheme -> RgbaColor(180, 184, 194, 255)
@@ -288,9 +290,16 @@ internal class MacosTabContainerView(
     frameRect: CValue<NSRect> = NSMakeRect(0.0, 0.0, 400.0, 300.0)
 ) : NSView(frameRect) {
 
+    private class FlippedChildHostView(frameRect: CValue<NSRect>) : NSView(frameRect) {
+        override fun isFlipped(): Boolean = true
+    }
+
     private val surfaceSupport = MacosSurfaceLayerSupport(this)
-    val stripView = NSView(NSMakeRect(0.0, 0.0, 400.0, 36.0))
-    val contentHostView = NSView(NSMakeRect(0.0, 36.0, 400.0, 264.0))
+    val stripView: NSView = FlippedChildHostView(NSMakeRect(0.0, 0.0, 400.0, 36.0))
+    val contentHostView: NSView = FlippedChildHostView(NSMakeRect(0.0, 36.0, 400.0, 264.0))
+    private var stripGlassView: NSGlassEffectView? = null
+    internal val glassStripView: NSGlassEffectView?
+        get() = stripGlassView
 
     init {
         setWantsLayer(true)
@@ -301,6 +310,32 @@ internal class MacosTabContainerView(
         contentHostView.setAutoresizesSubviews(false)
         addSubview(stripView)
         addSubview(contentHostView)
+    }
+
+    fun syncGlassStripHost(useGlass: Boolean) {
+        if (useGlass) {
+            val gv = stripGlassView ?: NSGlassEffectView(frame = NSMakeRect(0.0, 0.0, 400.0, 38.0)).apply {
+                style = NSGlassEffectViewStyle.NSGlassEffectViewStyleRegular
+                cornerRadius = 12.0
+            }.also { stripGlassView = it }
+            if (gv.contentView != null) {
+                gv.contentView = null
+            }
+            MacosAppKitDispatch.syncChildViewHierarchy(this, listOf(contentHostView, gv, stripView))
+        } else {
+            stripGlassView?.let { gv ->
+                gv.contentView = null
+                gv.removeFromSuperview()
+            }
+            stripGlassView = null
+            MacosAppKitDispatch.syncChildViewHierarchy(this, listOf(stripView, contentHostView))
+        }
+    }
+
+    fun disposeGlassHost() {
+        stripGlassView?.contentView = null
+        stripGlassView?.removeFromSuperview()
+        stripGlassView = null
     }
 
     override fun isFlipped(): Boolean = true
@@ -336,7 +371,7 @@ internal class MacosTabContainerView(
 /**
  * macOS AppKit retained tab container implementation of [DesktopTabContainerNativeImpl].
  */
-class MacosTabContainerNativeImpl(
+internal class MacosTabContainerNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopTabContainerNativeImpl<MacosViewHandle>(nativeWidget) {
 
@@ -345,6 +380,69 @@ class MacosTabContainerNativeImpl(
     private var lastLaidOutTabW: Int = -1
     private var lastLaidOutTabH: Int = -1
     private var lastLaidOutTabSelectedIdx: Int = -1
+    private var lastLaidOutActiveSubtreeVer: Long = -1L
+    private var lastLaidOutParentOverlayTop: Float = -1f
+    private var lastLaidOutParentOverlayBottom: Float = -1f
+    private var lastLaidOutParentOverlayLeft: Float = -1f
+    private var lastLaidOutParentOverlayRight: Float = -1f
+    private var lastTabLayoutPos: TabPosition? = null
+    private var lastTabLayoutStyle: TabBarStyle? = null
+    private var lastTabLayoutFullWidth: Boolean = false
+    private var lastTabLayoutGlassOverlay: Boolean? = null
+    private var lastTabLayoutCellCount: Int = -1
+    private var lastTabLayoutContentCount: Int = -1
+    private var lastAppliedTabOffsetX: Int = Int.MIN_VALUE
+    private var lastAppliedTabOffsetY: Int = Int.MIN_VALUE
+    private var currentOverlayTop: Float = 0f
+    private var currentOverlayBottom: Float = 0f
+    private var currentOverlayLeft: Float = 0f
+    private var currentOverlayRight: Float = 0f
+
+    internal fun activeTabContentImpl(): DesktopBaseNativeImpl<*>? =
+        contentImpls.getOrNull(selectedIndexVal) as? DesktopBaseNativeImpl<*>
+
+    private fun shouldUseGlassTabStrip(): Boolean =
+        !isHostedInCustomStyleEngine() && MacosCardNativeImpl.isMacos26GlassSupported()
+
+    private fun writeGlassOverlayAttributes(contentImpl: DesktopBaseNativeImpl<*>?) {
+        if (contentImpl == null) return
+        val cw = contentImpl.nativeWidget
+        if (MacosGlassUnderlapHelper.isScrollableChild(contentImpl)) {
+            if (cw.cachedGlassOverlayTop != 0f ||
+                cw.cachedGlassOverlayBottom != 0f ||
+                cw.cachedGlassOverlayLeft != 0f ||
+                cw.cachedGlassOverlayRight != 0f
+            ) {
+                MacosGlassUnderlapHelper.writeGlassOverlayAttributes(contentImpl, 0f, 0f, 0f, 0f)
+            }
+            MacosGlassUnderlapHelper.setChildScrollAutoInsets(
+                scrollImpl = contentImpl,
+                autoTop = currentOverlayTop,
+                autoBottom = currentOverlayBottom,
+                autoLeft = currentOverlayLeft,
+                autoRight = currentOverlayRight
+            )
+        } else {
+            MacosGlassUnderlapHelper.writeGlassOverlayAttributes(
+                target = contentImpl,
+                top = currentOverlayTop,
+                bottom = currentOverlayBottom,
+                left = currentOverlayLeft,
+                right = currentOverlayRight
+            )
+        }
+    }
+
+    private fun updateTabContentOffsetsIfChanged(x: Int, y: Int) {
+        if (lastAppliedTabOffsetX != x) {
+            nativeWidget.attributes["tabContentOffsetX"] = x
+            lastAppliedTabOffsetX = x
+        }
+        if (lastAppliedTabOffsetY != y) {
+            nativeWidget.attributes["tabContentOffsetY"] = y
+            lastAppliedTabOffsetY = y
+        }
+    }
 
     init {
         nativeWidget.viewMaterializer = {
@@ -439,6 +537,7 @@ class MacosTabContainerNativeImpl(
             ?: (getSelectedContentWidget() as? MacosViewHandle)?.ensureNsViewOnMain()
         val hostViews: List<NSView> = if (activeContent != null) listOf(activeContent) else emptyList()
         MacosAppKitDispatch.syncChildViewHierarchy(root.contentHostView, hostViews)
+        writeGlassOverlayAttributes(activeContentImpl)
         layoutActiveContentInCurrentBounds()
     }
 
@@ -457,7 +556,8 @@ class MacosTabContainerNativeImpl(
                     view = cv,
                     bounds = Rect(0, 0, cw.toInt(), ch.toInt()),
                     transform = (activeContentImpl.nativeWidget as? MacosViewHandle)?.cssTransform,
-                    useAlignmentRectExpansion = false
+                    useAlignmentRectExpansion = false,
+                    knownHandle = activeContentImpl.nativeWidget as? MacosViewHandle
                 )
             }
         }
@@ -467,43 +567,143 @@ class MacosTabContainerNativeImpl(
         val root = containerView ?: return
         val (w, h) = root.bounds.useContents { size.width to size.height }
         if (w <= 0.0 || h <= 0.0) return
+        val hw = nativeWidget
+        val parentOverlayTop = hw.cachedGlassOverlayTop
+        val parentOverlayBottom = hw.cachedGlassOverlayBottom
+        val parentOverlayLeft = hw.cachedGlassOverlayLeft
+        val parentOverlayRight = hw.cachedGlassOverlayRight
         val intW = w.toInt()
         val intH = h.toInt()
-        if (intW == lastLaidOutTabW && intH == lastLaidOutTabH && selectedIndexVal == lastLaidOutTabSelectedIdx) {
+        val useGlassStrip = shouldUseGlassTabStrip()
+        val activeContentImpl = activeTabContentImpl()
+        val activeSubtreeVer = activeContentImpl?.nativeWidget?.subtreeMutationVersion ?: -1L
+        if (intW == lastLaidOutTabW &&
+            intH == lastLaidOutTabH &&
+            selectedIndexVal == lastLaidOutTabSelectedIdx &&
+            tabPositionVal == lastTabLayoutPos &&
+            tabBarStyleVal == lastTabLayoutStyle &&
+            fullWidthTabsVal == lastTabLayoutFullWidth &&
+            useGlassStrip == lastTabLayoutGlassOverlay &&
+            cellViews.size == lastTabLayoutCellCount &&
+            contentImpls.size == lastTabLayoutContentCount &&
+            parentOverlayTop == lastLaidOutParentOverlayTop &&
+            parentOverlayBottom == lastLaidOutParentOverlayBottom &&
+            parentOverlayLeft == lastLaidOutParentOverlayLeft &&
+            parentOverlayRight == lastLaidOutParentOverlayRight
+        ) {
+            if (activeSubtreeVer != lastLaidOutActiveSubtreeVer) {
+                lastLaidOutActiveSubtreeVer = activeSubtreeVer
+                writeGlassOverlayAttributes(activeContentImpl)
+                layoutActiveContentInCurrentBounds()
+            }
             return
         }
+        val stripHostNeedsSync = lastTabLayoutGlassOverlay != useGlassStrip
         lastLaidOutTabW = intW
         lastLaidOutTabH = intH
         lastLaidOutTabSelectedIdx = selectedIndexVal
+        lastTabLayoutPos = tabPositionVal
+        lastTabLayoutStyle = tabBarStyleVal
+        lastTabLayoutFullWidth = fullWidthTabsVal
+        lastTabLayoutGlassOverlay = useGlassStrip
+        lastTabLayoutCellCount = cellViews.size
+        lastTabLayoutContentCount = contentImpls.size
+        lastLaidOutActiveSubtreeVer = activeSubtreeVer
+        lastLaidOutParentOverlayTop = parentOverlayTop
+        lastLaidOutParentOverlayBottom = parentOverlayBottom
+        lastLaidOutParentOverlayLeft = parentOverlayLeft
+        lastLaidOutParentOverlayRight = parentOverlayRight
 
+        if (stripHostNeedsSync) {
+            root.syncGlassStripHost(useGlassStrip)
+        }
         val stripThickness = if (tabPositionVal == TabPosition.LEFT || tabPositionVal == TabPosition.RIGHT) 140.0 else 38.0
         val stripInt = stripThickness.toInt()
-        when (tabPositionVal) {
-            TabPosition.TOP -> {
-                root.stripView.setFrame(CGRectMake(0.0, 0.0, w, stripThickness.coerceAtMost(h)))
-                root.contentHostView.setFrame(CGRectMake(0.0, stripThickness, w, (h - stripThickness).coerceAtLeast(0.0)))
-                nativeWidget.attributes["tabContentOffsetX"] = 0
-                nativeWidget.attributes["tabContentOffsetY"] = stripInt
+        if (useGlassStrip) {
+            root.contentHostView.setFrame(CGRectMake(0.0, 0.0, w, h))
+            updateTabContentOffsetsIfChanged(0, 0)
+            val sx: Double
+            val sy: Double
+            val sw: Double
+            val sh: Double
+            when (tabPositionVal) {
+                TabPosition.TOP -> {
+                    sx = parentOverlayLeft.toDouble()
+                    sy = parentOverlayTop.toDouble()
+                    sw = (w - parentOverlayLeft - parentOverlayRight).coerceAtLeast(0.0)
+                    sh = stripThickness.coerceAtMost((h - sy).coerceAtLeast(0.0))
+                    currentOverlayTop = parentOverlayTop + sh.toFloat()
+                    currentOverlayBottom = parentOverlayBottom
+                    currentOverlayLeft = parentOverlayLeft
+                    currentOverlayRight = parentOverlayRight
+                }
+                TabPosition.BOTTOM -> {
+                    sh = stripThickness.coerceAtMost((h - parentOverlayBottom).coerceAtLeast(0.0))
+                    sx = parentOverlayLeft.toDouble()
+                    sy = (h - parentOverlayBottom - sh).coerceAtLeast(0.0)
+                    sw = (w - parentOverlayLeft - parentOverlayRight).coerceAtLeast(0.0)
+                    currentOverlayTop = parentOverlayTop
+                    currentOverlayBottom = parentOverlayBottom + sh.toFloat()
+                    currentOverlayLeft = parentOverlayLeft
+                    currentOverlayRight = parentOverlayRight
+                }
+                TabPosition.LEFT -> {
+                    sw = stripThickness.coerceAtMost((w - parentOverlayLeft).coerceAtLeast(0.0))
+                    sx = parentOverlayLeft.toDouble()
+                    sy = parentOverlayTop.toDouble()
+                    sh = (h - parentOverlayTop - parentOverlayBottom).coerceAtLeast(0.0)
+                    currentOverlayTop = parentOverlayTop
+                    currentOverlayBottom = parentOverlayBottom
+                    currentOverlayLeft = parentOverlayLeft + sw.toFloat()
+                    currentOverlayRight = parentOverlayRight
+                }
+                TabPosition.RIGHT -> {
+                    sw = stripThickness.coerceAtMost((w - parentOverlayRight).coerceAtLeast(0.0))
+                    sx = (w - parentOverlayRight - sw).coerceAtLeast(0.0)
+                    sy = parentOverlayTop.toDouble()
+                    sh = (h - parentOverlayTop - parentOverlayBottom).coerceAtLeast(0.0)
+                    currentOverlayTop = parentOverlayTop
+                    currentOverlayBottom = parentOverlayBottom
+                    currentOverlayLeft = parentOverlayLeft
+                    currentOverlayRight = parentOverlayRight + sw.toFloat()
+                }
             }
-            TabPosition.BOTTOM -> {
-                val cH = (h - stripThickness).coerceAtLeast(0.0)
-                root.contentHostView.setFrame(CGRectMake(0.0, 0.0, w, cH))
-                root.stripView.setFrame(CGRectMake(0.0, cH, w, stripThickness.coerceAtMost(h)))
-                nativeWidget.attributes["tabContentOffsetX"] = 0
-                nativeWidget.attributes["tabContentOffsetY"] = 0
+            root.glassStripView?.setFrame(CGRectMake(sx, sy, sw, sh))
+            root.stripView.setFrame(CGRectMake(sx, sy, sw, sh))
+            for (c in contentImpls) {
+                writeGlassOverlayAttributes(c as? DesktopBaseNativeImpl<*>)
             }
-            TabPosition.LEFT -> {
-                root.stripView.setFrame(CGRectMake(0.0, 0.0, stripThickness.coerceAtMost(w), h))
-                root.contentHostView.setFrame(CGRectMake(stripThickness, 0.0, (w - stripThickness).coerceAtLeast(0.0), h))
-                nativeWidget.attributes["tabContentOffsetX"] = stripInt
-                nativeWidget.attributes["tabContentOffsetY"] = 0
+        } else {
+            currentOverlayTop = 0f
+            currentOverlayBottom = 0f
+            currentOverlayLeft = 0f
+            currentOverlayRight = 0f
+            for (c in contentImpls) {
+                writeGlassOverlayAttributes(c as? DesktopBaseNativeImpl<*>)
             }
-            TabPosition.RIGHT -> {
-                val cW = (w - stripThickness).coerceAtLeast(0.0)
-                root.contentHostView.setFrame(CGRectMake(0.0, 0.0, cW, h))
-                root.stripView.setFrame(CGRectMake(cW, 0.0, stripThickness.coerceAtMost(w), h))
-                nativeWidget.attributes["tabContentOffsetX"] = 0
-                nativeWidget.attributes["tabContentOffsetY"] = 0
+            when (tabPositionVal) {
+                TabPosition.TOP -> {
+                    root.stripView.setFrame(CGRectMake(0.0, 0.0, w, stripThickness.coerceAtMost(h)))
+                    root.contentHostView.setFrame(CGRectMake(0.0, stripThickness, w, (h - stripThickness).coerceAtLeast(0.0)))
+                    updateTabContentOffsetsIfChanged(0, stripInt)
+                }
+                TabPosition.BOTTOM -> {
+                    val cH = (h - stripThickness).coerceAtLeast(0.0)
+                    root.contentHostView.setFrame(CGRectMake(0.0, 0.0, w, cH))
+                    root.stripView.setFrame(CGRectMake(0.0, cH, w, stripThickness.coerceAtMost(h)))
+                    updateTabContentOffsetsIfChanged(0, 0)
+                }
+                TabPosition.LEFT -> {
+                    root.stripView.setFrame(CGRectMake(0.0, 0.0, stripThickness.coerceAtMost(w), h))
+                    root.contentHostView.setFrame(CGRectMake(stripThickness, 0.0, (w - stripThickness).coerceAtLeast(0.0), h))
+                    updateTabContentOffsetsIfChanged(stripInt, 0)
+                }
+                TabPosition.RIGHT -> {
+                    val cW = (w - stripThickness).coerceAtLeast(0.0)
+                    root.contentHostView.setFrame(CGRectMake(0.0, 0.0, cW, h))
+                    root.stripView.setFrame(CGRectMake(cW, 0.0, stripThickness.coerceAtMost(w), h))
+                    updateTabContentOffsetsIfChanged(0, 0)
+                }
             }
         }
 
@@ -534,11 +734,13 @@ class MacosTabContainerNativeImpl(
     override fun layoutChildrenInBounds(width: Float, height: Float) {
         if (MacosAppKitDispatch.isMainThread()) {
             val root = ensureContainerView()
+            val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
             MacosAppKitDispatch.applyFrameAndTransform(
                 view = root,
-                bounds = Rect(nativeWidget.bounds.x, nativeWidget.bounds.y, width.toInt(), height.toInt()),
+                bounds = Rect(nativeWidget.bounds.x, nativeWidget.bounds.y + parentOffY, width.toInt(), height.toInt()),
                 transform = nativeWidget.cssTransform,
-                useAlignmentRectExpansion = false
+                useAlignmentRectExpansion = false,
+                knownHandle = nativeWidget
             )
             layoutTabsInCurrentBounds()
         }
@@ -603,7 +805,9 @@ class MacosTabContainerNativeImpl(
 
     override fun onNativeBoundsChanged(rect: Rect) {
         val v = containerView ?: return
-        MacosAppKitDispatch.applyFrameAndTransform(v, rect, nativeWidget.cssTransform, useAlignmentRectExpansion = false)
+        val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
+        val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+        MacosAppKitDispatch.applyFrameAndTransform(v, framed, nativeWidget.cssTransform, useAlignmentRectExpansion = false, knownHandle = nativeWidget)
         layoutTabsInCurrentBounds()
     }
 
@@ -626,7 +830,10 @@ class MacosTabContainerNativeImpl(
     override fun onNativeTransformChanged(transform: CssTransform?) {
         nativeWidget.cssTransform = transform
         val v = containerView ?: return
-        MacosAppKitDispatch.applyFrameAndTransform(v, nativeWidget.bounds, transform, useAlignmentRectExpansion = false)
+        val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
+        val rect = nativeWidget.bounds
+        val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+        MacosAppKitDispatch.applyFrameAndTransform(v, framed, transform, useAlignmentRectExpansion = false, knownHandle = nativeWidget)
     }
 
     override fun onNativeStyleSynced() {
@@ -648,9 +855,20 @@ class MacosTabContainerNativeImpl(
         rebuildTabsView()
     }
 
+    override fun setAttribute(name: String, value: String?) {
+        super.setAttribute(name, value)
+        if (name == "data-style-engine") {
+            lastLaidOutTabW = -1
+            rebuildTabsView()
+        }
+    }
+
     override fun dispose() {
         val view = containerView
         containerView = null
+        lastLaidOutTabW = -1
+        lastTabLayoutGlassOverlay = null
+        view?.disposeGlassHost()
         MacosAppKitDispatch.detachViewOnMain(view)
         super.dispose()
     }

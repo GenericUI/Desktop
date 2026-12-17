@@ -7,7 +7,7 @@ import javax.swing.JProgressBar
 /**
  * Java Swing indeterminate `JProgressBar` implementation of [SpinnerNativeImpl].
  */
-class SwingSpinnerImpl : SwingBaseNativeImpl(JProgressBar().apply { isIndeterminate = true }, "spinner-border"), SpinnerNativeImpl<JComponent> {
+internal class SwingSpinnerImpl : SwingBaseNativeImpl(JProgressBar().apply { isIndeterminate = true }, "spinner-border"), SpinnerNativeImpl<JComponent> {
     override val nativeWidget: JProgressBar get() = super.nativeWidget as JProgressBar
 
     override fun setGrowStyle(grow: Boolean) {

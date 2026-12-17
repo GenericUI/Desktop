@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE rich Markdown document view backed by Qt 6 **`QTextBrowser`** (`setMarkdown` + clickable
  * external links).
  */
-class KdeMarkdownViewNativeImpl(
+internal class KdeMarkdownViewNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QTextBrowser")
 ) : DesktopMarkdownViewNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

@@ -12,6 +12,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.ResultSet
+import java.sql.SQLException
 import java.sql.Types
 import javax.swing.SwingUtilities
 
@@ -34,20 +35,12 @@ class SwingDatabaseNativeImpl(
 
     private var connection: Connection? = null
 
-    init {
-        try {
-            Class.forName("org.sqlite.JDBC")
-        } catch (_: Throwable) {
-        }
-    }
-
     override suspend fun defineTable(schema: DatabaseTableSchema): Boolean {
         if (isDisposed) return false
-        super.defineTable(schema)
         val norm = normalizeTableName(schema.tableName)
-        return runOnDatabaseIo {
+        val created = runOnDatabaseIo {
             synchronized(this) {
-                val conn = getOrOpenConnection() ?: return@runOnDatabaseIo true
+                val conn = getOrOpenConnection()
                 val statements = DatabaseQuerySqlTranslator.buildCreateTableSql(schema)
                 for (stmt in statements) {
                     executePreparedUpdate(conn, stmt)
@@ -57,15 +50,18 @@ class SwingDatabaseNativeImpl(
                 true
             }
         }
+        if (created) {
+            super.defineTable(schema)
+        }
+        return created
     }
 
     override suspend fun putRecord(table: String, record: DatabaseRecord): Boolean {
         if (isDisposed) return false
-        super.putRecord(table, record)
         val norm = normalizeTableName(table)
-        return runOnDatabaseIo {
+        val stored = runOnDatabaseIo {
             synchronized(this) {
-                val conn = getOrOpenConnection() ?: return@runOnDatabaseIo true
+                val conn = getOrOpenConnection()
                 val (pkCol, enrichedRecord) = enrichRecordForUpsert(norm, record)
                 ensureTableAndColumnsForRecord(conn, norm, pkCol, enrichedRecord)
 
@@ -78,6 +74,10 @@ class SwingDatabaseNativeImpl(
                 true
             }
         }
+        if (stored) {
+            super.putRecord(table, record)
+        }
+        return stored
     }
 
     override suspend fun query(query: DatabaseQuery): List<DatabaseRecord> {
@@ -85,7 +85,7 @@ class SwingDatabaseNativeImpl(
         val norm = normalizeTableName(query.table)
         return runOnDatabaseIo {
             synchronized(this) {
-                val conn = getOrOpenConnection() ?: return@runOnDatabaseIo queryInMemoryFallback(query)
+                val conn = getOrOpenConnection()
                 if (!tableExistsInSqlite(conn, norm)) {
                     return@runOnDatabaseIo emptyList()
                 }
@@ -106,7 +106,7 @@ class SwingDatabaseNativeImpl(
         val norm = normalizeTableName(query.table)
         return runOnDatabaseIo {
             synchronized(this) {
-                val conn = getOrOpenConnection() ?: return@runOnDatabaseIo countInMemoryFallback(query)
+                val conn = getOrOpenConnection()
                 if (!tableExistsInSqlite(conn, norm)) {
                     return@runOnDatabaseIo 0L
                 }
@@ -124,11 +124,10 @@ class SwingDatabaseNativeImpl(
 
     override suspend fun deleteWhere(query: DatabaseQuery): Int {
         if (isDisposed) return 0
-        super.deleteWhere(query)
         val norm = normalizeTableName(query.table)
-        return runOnDatabaseIo {
+        val deleted = runOnDatabaseIo {
             synchronized(this) {
-                val conn = getOrOpenConnection() ?: return@runOnDatabaseIo 0
+                val conn = getOrOpenConnection()
                 if (!tableExistsInSqlite(conn, norm)) {
                     return@runOnDatabaseIo 0
                 }
@@ -137,22 +136,25 @@ class SwingDatabaseNativeImpl(
                 executePreparedUpdate(conn, prepared)
             }
         }
+        super.deleteWhere(query)
+        return deleted
     }
 
     override suspend fun dropTable(table: String): Boolean {
         if (isDisposed) return false
-        super.dropTable(table)
         val norm = normalizeTableName(table)
-        return runOnDatabaseIo {
+        val existed = runOnDatabaseIo {
             synchronized(this) {
-                val conn = getOrOpenConnection() ?: return@runOnDatabaseIo false
-                val existed = tableExistsInSqlite(conn, norm)
+                val conn = getOrOpenConnection()
+                val tablePresent = tableExistsInSqlite(conn, norm)
                 val tableIdent = DatabaseQuerySqlTranslator.quoteIdentifier(norm)
                 conn.prepareStatement("DROP TABLE IF EXISTS $tableIdent").use { it.executeUpdate() }
                 knownTableColumns.remove(norm)
-                existed
+                tablePresent
             }
         }
+        super.dropTable(table)
+        return existed
     }
 
     override suspend fun tables(): List<String> {
@@ -163,16 +165,14 @@ class SwingDatabaseNativeImpl(
                 all.addAll(schemas.keys)
                 all.addAll(knownTableColumns.keys)
                 val conn = getOrOpenConnection()
-                if (conn != null) {
-                    conn.prepareStatement(
-                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-                    ).use { stmt ->
-                        stmt.executeQuery().use { rs ->
-                            while (rs.next()) {
-                                val name = rs.getString(1)
-                                if (!name.isNullOrEmpty()) {
-                                    all.add(name)
-                                }
+                conn.prepareStatement(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                ).use { stmt ->
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val name = rs.getString(1)
+                            if (!name.isNullOrEmpty()) {
+                                all.add(name)
                             }
                         }
                     }
@@ -190,36 +190,47 @@ class SwingDatabaseNativeImpl(
             if (conn != null) {
                 try {
                     conn.close()
-                } catch (_: Throwable) {
+                } catch (ex: SQLException) {
+                    System.err.println("SwingDatabaseNativeImpl: failed to close SQLite connection: ${ex.message}")
                 }
             }
         }
     }
 
-    private fun getOrOpenConnection(): Connection? {
+    private fun getOrOpenConnection(): Connection {
         val existing = connection
-        val existingOpen = if (existing != null) {
-            try {
+        if (existing != null) {
+            val isOpen = try {
                 !existing.isClosed
-            } catch (_: Throwable) {
+            } catch (ex: SQLException) {
+                System.err.println("SwingDatabaseNativeImpl: failed checking connection state: ${ex.message}")
                 false
             }
-        } else {
-            false
+            if (isOpen) {
+                return existing
+            }
+            connection = null
         }
-        if (existingOpen) {
-            return existing
+        try {
+            Class.forName("org.sqlite.JDBC")
+        } catch (ex: ClassNotFoundException) {
+            throw IllegalStateException("SQLite JDBC driver 'org.sqlite.JDBC' is not available on the classpath.", ex)
         }
-        return try {
-            val opened = DriverManager.getConnection("jdbc:sqlite:$resolvedJdbcPath")
+        val opened = DriverManager.getConnection("jdbc:sqlite:$resolvedJdbcPath")
+        try {
             opened.createStatement().use { stmt ->
                 stmt.execute("PRAGMA user_version = ${version.coerceAtLeast(1)}")
             }
-            connection = opened
-            opened
-        } catch (_: Throwable) {
-            null
+        } catch (ex: SQLException) {
+            try {
+                opened.close()
+            } catch (closeEx: SQLException) {
+                ex.addSuppressed(closeEx)
+            }
+            throw ex
         }
+        connection = opened
+        return opened
     }
 
     private fun ensureTableAndColumnsForRecord(
@@ -260,7 +271,10 @@ class SwingDatabaseNativeImpl(
                 val alterSql = "ALTER TABLE $tableIdent ADD COLUMN $colIdent ${colType.sqlAffinity}"
                 try {
                     conn.prepareStatement(alterSql).use { it.executeUpdate() }
-                } catch (_: Throwable) {
+                } catch (ex: SQLException) {
+                    if (ex.message?.contains("duplicate column", ignoreCase = true) != true) {
+                        throw ex
+                    }
                 }
             }
         }
@@ -286,19 +300,19 @@ class SwingDatabaseNativeImpl(
         val schemaCols = schemas[normTable]?.columns?.associateBy {
             DatabaseQuerySqlTranslator.sanitizeIdentifier(it.name)
         } ?: emptyMap()
+        if (!tableExistsInSqlite(conn, normTable)) {
+            return result
+        }
         val tableIdent = DatabaseQuerySqlTranslator.quoteIdentifier(normTable)
-        try {
-            conn.prepareStatement("PRAGMA table_info($tableIdent)").use { stmt ->
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        val name = rs.getString("name") ?: continue
-                        val typeStr = rs.getString("type") ?: ""
-                        val schemaMatch = schemaCols[DatabaseQuerySqlTranslator.sanitizeIdentifier(name)]?.type
-                        result[name] = schemaMatch ?: mapSqliteAffinityToColumnType(typeStr)
-                    }
+        conn.prepareStatement("PRAGMA table_info($tableIdent)").use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val name = rs.getString("name") ?: continue
+                    val typeStr = rs.getString("type") ?: ""
+                    val schemaMatch = schemaCols[DatabaseQuerySqlTranslator.sanitizeIdentifier(name)]?.type
+                    result[name] = schemaMatch ?: mapSqliteAffinityToColumnType(typeStr)
                 }
             }
-        } catch (_: Throwable) {
         }
         return result
     }

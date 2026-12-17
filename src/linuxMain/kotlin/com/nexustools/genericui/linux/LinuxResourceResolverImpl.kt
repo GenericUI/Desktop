@@ -129,14 +129,18 @@ open class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
 
     protected fun findResourceDiskPath(resId: ResourceID): String? = findDiskPath(resId)
 
-    private fun resolveLookupSymbol(resId: ResourceID): CPointer<LinuxResLookupFn>? {
-        val symName = resId.nativeGroupLookupSymbol
+    private fun resolveLookupSymbol(resId: ResourceID): CPointer<LinuxResLookupFn>? =
+        resolveLookupSymbol(resId.nativeLibraryGroupId)
+
+    private fun resolveLookupSymbol(groupId: String): CPointer<LinuxResLookupFn>? {
+        val normalizedGroup = groupId.trim()
+        val symName = ResourceID.lookupSymbolForGroup(normalizedGroup)
         lock.withLock {
             if (lookupCache.containsKey(symName)) {
                 return lookupCache[symName]
             }
         }
-        val resolved = findLookupSymbolUncached(resId.nativeLibraryGroupId.trim(), symName)
+        val resolved = findLookupSymbolUncached(normalizedGroup, symName)
         lock.withLock {
             if (!disposedState) {
                 lookupCache[symName] = resolved
@@ -153,7 +157,7 @@ open class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
         if (mainHandle != null) {
             dlsym(mainHandle, symName)?.let { return it.reinterpret() }
         }
-        if (groupId.isNotEmpty()) {
+        if (groupId.isNotEmpty() && !groupId.equals("app", ignoreCase = true)) {
             val soName = "lib$groupId.so"
             val exeDir = executableDirectory()
             val candidates = buildList {
@@ -174,6 +178,39 @@ open class LinuxResourceResolverImpl : ResourceResolverNativeImpl {
             }
         }
         return null
+    }
+
+    internal fun parseEmbeddedResourceKey(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("res://", ignoreCase = true)) {
+            val key = trimmed.substring(6).trim().trimStart('/')
+            return if (key.isNotEmpty()) "app" to key else null
+        }
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return null
+        val group = trimmed.substring(0, colon)
+        val key = trimmed.substring(colon + 1).trim()
+        if (group.length < 2 || '/' in group || '\\' in group) return null
+        if (group.lowercase() in setOf("file", "http", "https", "data", "blob")) return null
+        if (key.isEmpty() || key.startsWith("//")) return null
+        return group to key
+    }
+
+    internal open fun lookupEmbeddedResourceBytes(group: String, key: String): ByteArray? =
+        lookupEmbeddedBytes(key, group)
+
+    internal open fun lookupEmbeddedBytes(key: String, group: String = "app"): ByteArray? {
+        val normalizedKey = key.trim()
+        if (normalizedKey.isEmpty()) return null
+        val lookupFn = resolveLookupSymbol(group) ?: return null
+        return memScoped {
+            val outSize = alloc<IntVar>()
+            outSize.value = 0
+            val dataPtr = lookupFn.invoke(normalizedKey.cstr.ptr, outSize.ptr) ?: return@memScoped null
+            val size = outSize.value
+            if (size <= 0) ByteArray(0) else dataPtr.readBytes(size)
+        }
     }
 
     private fun hasEmbeddedSymbolEntry(resId: ResourceID, key: String): Boolean {

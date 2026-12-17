@@ -38,7 +38,7 @@ import platform.windows.WS_VISIBLE
  * - Primary button click (`BN_CLICKED`) calls [dispatchPrimaryAction] in split mode, or opens the
  *   popup menu in plain dropdown mode.
  */
-class WindowsDropdownNativeImpl(
+internal class WindowsDropdownNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Button")
 ) : DesktopDropdownNativeImpl<Win32HwndHandle>(widget) {
 

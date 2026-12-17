@@ -5,6 +5,8 @@ import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import java.awt.Dialog
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
+import java.awt.IllegalComponentStateException
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.MouseAdapter
@@ -20,7 +22,7 @@ import javax.swing.SwingUtilities
  * Java Swing `JButton` + `JPopupMenu` implementation of [DropdownNativeImpl] with screen-bound and
  * dialog-safe popup anchoring.
  */
-class SwingDropdownImpl : SwingBaseContainerNativeImpl(
+internal class SwingDropdownImpl : SwingBaseContainerNativeImpl(
     SwingControlTintRenderUtil.createNativeOrTintedButton(),
     "dropdown"
 ), DropdownNativeImpl<JComponent> {
@@ -87,7 +89,10 @@ class SwingDropdownImpl : SwingBaseContainerNativeImpl(
                 if (loc.x + pref.width > screenBounds.x + screenBounds.width) {
                     showX = (nativeWidget.width - pref.width).coerceAtMost(0)
                 }
-            } catch (_: Throwable) {
+            } catch (ex: IllegalComponentStateException) {
+                System.err.println("SwingDropdownImpl: component not showing while anchoring popup: ${ex.message}")
+            } catch (ex: HeadlessException) {
+                System.err.println("SwingDropdownImpl: headless error anchoring popup: ${ex.message}")
             }
         }
         popupMenu.show(nativeWidget, showX, showY)

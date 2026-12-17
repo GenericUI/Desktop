@@ -191,88 +191,131 @@ internal class MacosFocusableTextView private constructor(
  * `NSSecureTextField`, `NSSearchField`, numeric `NSTextField + NSStepper`, multiline
  * `NSScrollView + NSTextView`, `NSDatePicker` (date/time), and `NSColorWell` variants.
  */
-class MacosTextInputNativeImpl(
+internal class MacosTextInputNativeImpl(
     nativeWidget: MacosViewHandle,
     multiline: Boolean = false
 ) : DesktopTextInputNativeImpl<MacosViewHandle>(nativeWidget, multiline) {
 
     private var suppressCallbacks: Boolean = false
 
-    private val fieldDelegate = MacosTextFieldBridgeDelegate(
-        onTextChanged = { text ->
-            if (!suppressCallbacks) {
-                super.setValue(text)
+    private val fieldDelegateLazy = lazy(LazyThreadSafetyMode.NONE) {
+        MacosTextFieldBridgeDelegate(
+            onTextChanged = { text ->
+                if (!suppressCallbacks) {
+                    super.setValue(text)
+                }
+            },
+            onBeginEditing = {
+                if (nativeWidget.isEffectivelyFocusable()) {
+                    InputFocusManager.setEditableInputFocused(true, this)
+                    MacosFocusSupport.withResponderTransition {
+                        setFocusedState(true)
+                    }
+                } else {
+                    MacosFocusSupport.resignIfInside(rootMountedView)
+                }
+            },
+            onEndEditing = { text ->
+                if (!suppressCallbacks) {
+                    super.setValue(text)
+                    submitValue()
+                }
+                InputFocusManager.setEditableInputFocused(false, this)
+                MacosFocusSupport.withResponderTransition {
+                    setFocusedState(false)
+                }
             }
-        },
-        onBeginEditing = {
-            if (nativeWidget.isEffectivelyFocusable()) {
-                InputFocusManager.isNativeTextInputFocused = true
-                setFocusedState(true)
-            } else {
-                MacosFocusSupport.resignIfInside(rootMountedView)
+        )
+    }
+    private val fieldDelegate: MacosTextFieldBridgeDelegate
+        get() = fieldDelegateLazy.value
+
+    private val textViewDelegateLazy = lazy(LazyThreadSafetyMode.NONE) {
+        MacosTextViewBridgeDelegate(
+            onTextChanged = { text ->
+                if (!suppressCallbacks) {
+                    super.setValue(text)
+                }
+            },
+            onBeginEditing = {
+                if (nativeWidget.isEffectivelyFocusable()) {
+                    InputFocusManager.setEditableInputFocused(true, this)
+                    MacosFocusSupport.withResponderTransition {
+                        setFocusedState(true)
+                    }
+                } else {
+                    MacosFocusSupport.resignIfInside(rootMountedView)
+                }
+            },
+            onEndEditing = { text ->
+                if (!suppressCallbacks) {
+                    super.setValue(text)
+                }
+                InputFocusManager.setEditableInputFocused(false, this)
+                MacosFocusSupport.withResponderTransition {
+                    setFocusedState(false)
+                }
             }
-        },
-        onEndEditing = { text ->
+        )
+    }
+    private val textViewDelegate: MacosTextViewBridgeDelegate
+        get() = textViewDelegateLazy.value
+
+    private val datePickerActionLazy = lazy(LazyThreadSafetyMode.NONE) {
+        MacosControlActionTarget { sender ->
+            if (suppressCallbacks) return@MacosControlActionTarget
+            val picker = sender as? NSDatePicker ?: return@MacosControlActionTarget
+            val formatted = formatPickerDate(picker.dateValue, isTime = resolveVariantKey() == "time")
+            super.setValue(formatted)
+        }
+    }
+    private val datePickerAction: MacosControlActionTarget
+        get() = datePickerActionLazy.value
+
+    private val colorWellActionLazy = lazy(LazyThreadSafetyMode.NONE) {
+        MacosControlActionTarget { sender ->
+            if (suppressCallbacks) return@MacosControlActionTarget
+            val well = sender as? NSColorWell ?: return@MacosControlActionTarget
+            val rgba = MacosAppKitAppearance.toRgbaColor(well.color)
+            super.setValue(formatHexColor(rgba))
+        }
+    }
+    private val colorWellAction: MacosControlActionTarget
+        get() = colorWellActionLazy.value
+
+    private val stepperActionLazy = lazy(LazyThreadSafetyMode.NONE) {
+        MacosControlActionTarget { sender ->
+            if (suppressCallbacks) return@MacosControlActionTarget
+            val step = sender as? NSStepper ?: return@MacosControlActionTarget
+            val v = step.doubleValue
+            val formatted = if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
+            numberView?.textField?.setStringValue(formatted)
+            super.setValue(formatted)
+        }
+    }
+    private val stepperAction: MacosControlActionTarget
+        get() = stepperActionLazy.value
+
+    private val fieldSubmitActionLazy = lazy(LazyThreadSafetyMode.NONE) {
+        MacosControlActionTarget {
             if (!suppressCallbacks) {
-                super.setValue(text)
                 submitValue()
             }
-            InputFocusManager.isNativeTextInputFocused = false
-            setFocusedState(false)
-        }
-    )
-
-    private val textViewDelegate = MacosTextViewBridgeDelegate(
-        onTextChanged = { text ->
-            if (!suppressCallbacks) {
-                super.setValue(text)
-            }
-        },
-        onBeginEditing = {
-            if (nativeWidget.isEffectivelyFocusable()) {
-                InputFocusManager.isNativeTextInputFocused = true
-                setFocusedState(true)
-            } else {
-                MacosFocusSupport.resignIfInside(rootMountedView)
-            }
-        },
-        onEndEditing = { text ->
-            if (!suppressCallbacks) {
-                super.setValue(text)
-            }
-            InputFocusManager.isNativeTextInputFocused = false
-            setFocusedState(false)
-        }
-    )
-
-    private val datePickerAction = MacosControlActionTarget { sender ->
-        if (suppressCallbacks) return@MacosControlActionTarget
-        val picker = sender as? NSDatePicker ?: return@MacosControlActionTarget
-        val formatted = formatPickerDate(picker.dateValue, isTime = resolveVariantKey() == "time")
-        super.setValue(formatted)
-    }
-
-    private val colorWellAction = MacosControlActionTarget { sender ->
-        if (suppressCallbacks) return@MacosControlActionTarget
-        val well = sender as? NSColorWell ?: return@MacosControlActionTarget
-        val rgba = MacosAppKitAppearance.toRgbaColor(well.color)
-        super.setValue(formatHexColor(rgba))
-    }
-
-    private val stepperAction = MacosControlActionTarget { sender ->
-        if (suppressCallbacks) return@MacosControlActionTarget
-        val step = sender as? NSStepper ?: return@MacosControlActionTarget
-        val v = step.doubleValue
-        val formatted = if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
-        numberView?.textField?.setStringValue(formatted)
-        super.setValue(formatted)
-    }
-
-    private val fieldSubmitAction = MacosControlActionTarget {
-        if (!suppressCallbacks) {
-            submitValue()
         }
     }
+    private val fieldSubmitAction: MacosControlActionTarget
+        get() = fieldSubmitActionLazy.value
+
+    internal fun initializedDelegateCountForTest(): Int =
+        (if (fieldDelegateLazy.isInitialized()) 1 else 0) +
+            (if (textViewDelegateLazy.isInitialized()) 1 else 0) +
+            (if (datePickerActionLazy.isInitialized()) 1 else 0) +
+            (if (colorWellActionLazy.isInitialized()) 1 else 0) +
+            (if (stepperActionLazy.isInitialized()) 1 else 0) +
+            (if (fieldSubmitActionLazy.isInitialized()) 1 else 0)
+
+    internal fun isFieldDelegateInitializedForTest(): Boolean = fieldDelegateLazy.isInitialized()
+    internal fun isTextViewDelegateInitializedForTest(): Boolean = textViewDelegateLazy.isInitialized()
 
     private var activeVariantKey: String = ""
     private var activeHasCaptionLabel: Boolean = false
@@ -312,10 +355,17 @@ class MacosTextInputNativeImpl(
 
     private fun clearSubReferences() {
         singleLineField?.setDelegate(null)
+        singleLineField?.setTarget(null)
         searchField?.setDelegate(null)
+        searchField?.setTarget(null)
         secureField?.setDelegate(null)
+        secureField?.setTarget(null)
         numberView?.textField?.setDelegate(null)
+        numberView?.textField?.setTarget(null)
+        numberView?.stepper?.setTarget(null)
         multilineTextView?.setDelegate(null)
+        datePicker?.setTarget(null)
+        colorWell?.setTarget(null)
         singleLineField = null
         searchField = null
         secureField = null
@@ -329,7 +379,11 @@ class MacosTextInputNativeImpl(
 
     private fun buildVariantInnerView(variantKey: String): NSView {
         clearSubReferences()
-        val font = MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 13.0, false)
+        val font = if (isHostedInCustomStyleEngine()) {
+            MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 13.0, false)
+        } else {
+            MacosAppKitAppearance.resolveFont(null, null, 13.0, false)
+        }
         return when (variantKey) {
             "date" -> NSDatePicker(frame = NSMakeRect(0.0, 0.0, 160.0, 28.0)).apply {
                 setDatePickerStyle(NSDatePickerStyleTextFieldAndStepper)
@@ -586,6 +640,12 @@ class MacosTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        val effective = isFocusedState() && nativeWidget.isEffectivelyFocusable() && nativeWidget.enabled
+        if (!effective) {
+            InputFocusManager.setEditableInputFocused(false, this)
+        } else if (!isReadOnly()) {
+            InputFocusManager.setEditableInputFocused(true, this)
+        }
         val focusTarget: NSView? = multilineTextView
             ?: searchField
             ?: secureField
@@ -645,6 +705,7 @@ class MacosTextInputNativeImpl(
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         clearSubReferences()
         val view = rootMountedView
         rootMountedView = null

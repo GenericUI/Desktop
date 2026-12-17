@@ -22,7 +22,7 @@ import platform.windows.WS_VSCROLL
 /**
  * Retained Win32 `"RICHEDIT50W"` (`Msftedit.dll`) read-only viewer for `MarkdownView`.
  */
-class WindowsMarkdownViewNativeImpl(
+internal class WindowsMarkdownViewNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("RICHEDIT50W")
 ) : DesktopMarkdownViewNativeImpl<Win32HwndHandle>(widget) {
 

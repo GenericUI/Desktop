@@ -7,7 +7,6 @@ import com.nexustools.genericui.enums.system.PermissionStatus
 import com.nexustools.genericui.exception.UnsupportedBackendCapabilityException
 import com.nexustools.genericui.permission.PermissionId
 import com.nexustools.knode.model.KNodeFsConstants
-import com.nexustools.knode.modules.fs.KNodeFs
 import com.nexustools.knode.modules.os.KNodeOs
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.CPointer
@@ -24,6 +23,7 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import platform.posix._waccess
 import platform.windows.ERROR_SUCCESS
 import platform.windows.GetModuleHandleW
 import platform.windows.GetProcAddress
@@ -31,21 +31,17 @@ import platform.windows.HKEY
 import platform.windows.HKEYVar
 import platform.windows.HKEY_CURRENT_USER
 import platform.windows.HKEY_LOCAL_MACHINE
-import platform.windows.IDYES
 import platform.windows.KEY_READ
 import platform.windows.LoadLibraryW
-import platform.windows.MB_ICONQUESTION
-import platform.windows.MB_YESNO
-import platform.windows.MessageBoxW
 import platform.windows.REG_SZ
 
 /**
  * Windows (`:desktop:windows`) implementation of [com.nexustools.genericui.nativeimpl.system.PermissionManagerNativeImpl]
  * querying Windows CapabilityAccessManager ConsentStore registry keys (`HKCU`/`HKLM`) via
- * `advapi32.dll` (`RegOpenKeyExW` / `RegQueryValueExW` / `RegCloseKey`) and host storage access via
- * [KNodeFs], while honoring explicit [setPermissionOverride] entries and optional [runtimePermissionHandler].
+ * `advapi32.dll` (`RegOpenKeyExW` / `RegQueryValueExW` / `RegCloseKey`) and Win32 `_waccess`
+ * storage access, while honoring explicit [setPermissionOverride] entries and optional [runtimePermissionHandler].
  */
-class WindowsPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
+internal class WindowsPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
     backendToolkit = "Windows CapabilityAccessManager"
 ) {
     var runtimePermissionHandler: ((PermissionId, (PermissionStatus) -> Unit) -> Unit)? = null
@@ -78,10 +74,7 @@ class WindowsPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
         }
 
         val current = checkPermission(permission)
-        if (current == PermissionStatus.GRANTED ||
-            current == PermissionStatus.PERMANENTLY_DENIED ||
-            current == PermissionStatus.NOT_APPLICABLE
-        ) {
+        if (current != PermissionStatus.PROMPT_REQUIRED) {
             onResult(current)
             return
         }
@@ -92,24 +85,6 @@ class WindowsPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
                 permissionStates[permission] = resolved
                 onResult(resolved)
             }
-            return
-        }
-
-        if (WindowsApplicationNativeImpl.interactiveWin32GuiEnabled) {
-            val label = permission.id.lowercase().replace('_', ' ')
-            val choice = MessageBoxW(
-                null,
-                "Allow this application to access $label?",
-                "Permission Request",
-                (MB_YESNO or MB_ICONQUESTION).convert()
-            )
-            val resolved = if (choice == IDYES) {
-                PermissionStatus.GRANTED
-            } else {
-                PermissionStatus.DENIED
-            }
-            permissionStates[permission] = resolved
-            onResult(resolved)
             return
         }
 
@@ -127,12 +102,8 @@ class WindowsPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
             return PermissionStatus.DENIED
         }
         val targetPath = KNodeOs.homedir().trim().ifEmpty { "." }
-        return try {
-            KNodeFs.accessSync(targetPath, mode)
-            PermissionStatus.GRANTED
-        } catch (_: Throwable) {
-            PermissionStatus.DENIED
-        }
+        val accessible = memScoped { _waccess(targetPath.wcstr.ptr, mode) == 0 }
+        return if (accessible) PermissionStatus.GRANTED else PermissionStatus.DENIED
     }
 
     private fun queryConsentStore(capability: String): PermissionStatus =

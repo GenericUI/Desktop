@@ -153,7 +153,7 @@ private fun buildOverlayTitleBarComponent(
         addClass("gui-window-title-text")
         setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_TEXT.attributeValue)
         if (titleColor != null) {
-            textColor = titleColor
+            style.color = titleColor
         }
     }
     val minBtn = Button("—", BootstrapType.SECONDARY).apply {
@@ -297,7 +297,7 @@ val linuxUndecoratedTitleBarBlurAndDialogSuite: JestSuiteNode = jestSuite("Linux
 
             // 2) Custom titleLabel.textColor is honored verbatim
             val customCyan = RgbaColor(0, 220, 255)
-            titleText.textColor = customCyan
+            titleText.style.color = customCyan
             val customAppearance = LinuxOverlayTitleBarResolver.resolveAppearance(
                 windowTitleBar = barWidget,
                 titleLabelWidget = titleWidget,
@@ -568,7 +568,7 @@ val linuxUndecoratedTitleBarBlurAndDialogSuite: JestSuiteNode = jestSuite("Linux
                 selectedValue = "opt1"
             )
             val dropdown = DropdownButton("Actions").apply {
-                type = BootstrapType.SECONDARY
+                bootstrap.type = BootstrapType.SECONDARY
                 setItems(listOf("act1" to "First Action", "act2" to "Second Action"))
             }
             val scrollView = ScrollView().apply {

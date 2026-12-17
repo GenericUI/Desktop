@@ -25,7 +25,7 @@ import kotlin.math.max
  * Retained GTK4 dropdown implementation mounting a genuine `GtkMenuButton + GtkPopoverMenu` for
  * `DropdownButton`, and a linked `[GtkButton + GtkMenuButton]` box for `SplitDropdownButton`.
  */
-class GtkDropdownNativeImpl(
+internal class GtkDropdownNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkMenuButton"),
     classPrefix: String = "dropdown"
 ) : DesktopDropdownNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -189,6 +189,8 @@ class GtkDropdownNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {

@@ -16,7 +16,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE studio dock workspace (`QWidget_DockWorkspace`) coordinating left/right/top/bottom
  * dock sidebars, central document viewport, and multi-window dock transitions.
  */
-open class KdeDockWorkspaceNativeImpl(
+internal open class KdeDockWorkspaceNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QWidget_DockWorkspace")
 ) : DesktopDockWorkspaceNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

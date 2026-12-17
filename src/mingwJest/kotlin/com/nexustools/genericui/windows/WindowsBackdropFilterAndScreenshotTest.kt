@@ -39,14 +39,13 @@ val windowsBackdropFilterAndScreenshotSuite: JestSuiteNode = jestSuite("WindowsB
         val h = 64
         val baseline = buildQuadrantTestPixels(w, h)
 
-        val filters = listOf(
+        val standaloneFilters = listOf(
             "blur" to CssFilter(blur = CssLength.px(6f)),
             "brightness" to CssFilter(brightness = 1.6f),
             "contrast" to CssFilter(contrast = 1.8f),
             "grayscale" to CssFilter(grayscale = 1f),
             "hueRotate" to CssFilter(hueRotate = CssLength.deg(90f)),
             "invert" to CssFilter(invert = 1f),
-            "opacity" to CssFilter(opacity = 0.5f),
             "saturate" to CssFilter(saturate = 2.2f),
             "sepia" to CssFilter(sepia = 1f),
             "dropShadow" to CssFilter(
@@ -59,7 +58,7 @@ val windowsBackdropFilterAndScreenshotSuite: JestSuiteNode = jestSuite("WindowsB
             )
         )
 
-        for ((name, filter) in filters) {
+        for ((name, filter) in standaloneFilters) {
             val copy = baseline.copyOf()
             Win32Direct2dBackdropBlurEngine.applyBackdropToArgbArray(
                 filter = filter,
@@ -73,12 +72,58 @@ val windowsBackdropFilterAndScreenshotSuite: JestSuiteNode = jestSuite("WindowsB
                 cornerRadiusPx = 6f,
                 opacity = 1f
             )
-            val centerBefore = baseline[32 * w + 32]
-            val sampleIdx = if (name == "blur" || name == "dropShadow") (8 * w + 32) else (16 * w + 16)
             val changed = (0 until w * h).any { copy[it] != baseline[it] }
             expect(changed).toBe(true)
             expect(copy[0]).toEqual(baseline[0])
         }
+
+        // Straight-ARGB backdrop opacity blends the filtered backdrop over the opaque backing buffer
+        // without punching transparent alpha holes into opaque surfaces.
+        val opacityOnlyCopy = baseline.copyOf()
+        Win32Direct2dBackdropBlurEngine.applyBackdropToArgbArray(
+            filter = CssFilter(opacity = 0.5f),
+            argbPixels = opacityOnlyCopy,
+            bufferWidth = w,
+            bufferHeight = h,
+            regionX = 8,
+            regionY = 8,
+            regionWidth = 48,
+            regionHeight = 48,
+            cornerRadiusPx = 6f,
+            opacity = 1f
+        )
+        expect((opacityOnlyCopy[16 * w + 16] ushr 24) and 0xFF).toEqual(0xFF)
+        expect(opacityOnlyCopy[0]).toEqual(baseline[0])
+
+        val fullBrightCopy = baseline.copyOf()
+        Win32Direct2dBackdropBlurEngine.applyBackdropToArgbArray(
+            filter = CssFilter(brightness = 1.6f),
+            argbPixels = fullBrightCopy,
+            bufferWidth = w,
+            bufferHeight = h,
+            regionX = 8,
+            regionY = 8,
+            regionWidth = 48,
+            regionHeight = 48,
+            cornerRadiusPx = 6f,
+            opacity = 1f
+        )
+        val halfOpacityBrightCopy = baseline.copyOf()
+        Win32Direct2dBackdropBlurEngine.applyBackdropToArgbArray(
+            filter = CssFilter(brightness = 1.6f, opacity = 0.5f),
+            argbPixels = halfOpacityBrightCopy,
+            bufferWidth = w,
+            bufferHeight = h,
+            regionX = 8,
+            regionY = 8,
+            regionWidth = 48,
+            regionHeight = 48,
+            cornerRadiusPx = 6f,
+            opacity = 1f
+        )
+        expect((0 until w * h).any { halfOpacityBrightCopy[it] != baseline[it] }).toBe(true)
+        expect((0 until w * h).any { halfOpacityBrightCopy[it] != fullBrightCopy[it] }).toBe(true)
+        expect(halfOpacityBrightCopy[0]).toEqual(baseline[0])
 
     }
 

@@ -6,6 +6,7 @@ import com.nexustools.genericui.component.tabs.Tab
 import com.nexustools.genericui.component.tabs.TabContainer
 import com.nexustools.genericui.component.typography.Text
 import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageColorSpace
 import com.nexustools.genericui.image.ImageDecodeOptions
@@ -14,6 +15,12 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.image.codec.LibPngCodec
+import com.nexustools.genericui.res.DrawableResource
+import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.DefaultResourceResolverNativeImpl
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolverNativeImpl
+import com.nexustools.genericui.resources.ResourceType
 import com.nexustools.genericui.style.color.RgbaColor
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -229,5 +236,60 @@ val swingTabIconAndWindowIconSuite: JestSuiteNode = jestSuite("SwingTabIconAndWi
             winImpl.dispose()
         }
 
+    }
+
+    it("swingSystemTrayDecodesEmbeddedSvgResAndGroupKeysAt144Px") {
+        expect(SwingSystemTrayImpl.parseEmbeddedResourceKey("C:\\foo\\icon.png")).toBeNull()
+        expect(SwingSystemTrayImpl.parseEmbeddedResourceKey("file:///tmp/a.svg")).toBeNull()
+        expect(SwingSystemTrayImpl.parseEmbeddedResourceKey("app:icon_svg")).toEqual("app" to "icon_svg")
+        expect(SwingSystemTrayImpl.parseEmbeddedResourceKey("res://icon_svg")).toEqual("app" to "icon_svg")
+
+        val prevFactory = GenericUI.activeFactory
+        val prevCodec = ImageLoader.activeNativeCodec
+        val iconId = ResourceID(0x7f010088, ResourceType.DRAWABLE, "icon_svg", "app/icon.svg")
+        val prevDrawable = Resources.activeTable.getDrawable(iconId)
+        val svgText = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="10" fill="#2563EB"/>
+            </svg>
+        """.trimIndent()
+        val svgBytes = svgText.encodeToByteArray()
+
+        try {
+            GenericUI.activeFactory = object : NativeFactory by SwingNativeFactory() {
+                override fun createResourceResolver(): ResourceResolverNativeImpl =
+                    object : DefaultResourceResolverNativeImpl() {
+                        override fun resolveBytes(resId: ResourceID): ByteArray? =
+                            if (resId.id == iconId.id) svgBytes else super.resolveBytes(resId)
+                    }
+            }
+            ImageLoader.activeNativeCodec = SwingImageIoCodecImpl()
+            Resources.activeTable.registerDrawable(
+                DrawableResource(resId = iconId, format = "svg", viewBoxWidth = 24f, viewBoxHeight = 24f)
+            )
+
+            val inlineImg = SwingSystemTrayImpl.loadTrayImage(svgText) as? BufferedImage
+            expect(inlineImg).toBeNotNull(); if (inlineImg == null) throw AssertionError("Expected inline SVG BufferedImage")
+            expect(inlineImg.width).toEqual(144)
+            expect(inlineImg.height).toEqual(144)
+            val centerInline = Color(inlineImg.getRGB(72, 72), true)
+            expect(centerInline.blue > 180 && centerInline.alpha > 200).toBe(true)
+
+            val appKeyImg = SwingSystemTrayImpl.loadTrayImage("app:icon_svg") as? BufferedImage
+            expect(appKeyImg).toBeNotNull(); if (appKeyImg == null) throw AssertionError("Expected app:icon_svg BufferedImage")
+            expect(appKeyImg.width).toEqual(144)
+            expect(appKeyImg.height).toEqual(144)
+
+            val resKeyImg = SwingSystemTrayImpl.loadTrayImage("res://icon_svg") as? BufferedImage
+            expect(resKeyImg).toBeNotNull(); if (resKeyImg == null) throw AssertionError("Expected res://icon_svg BufferedImage")
+            expect(resKeyImg.width).toEqual(144)
+            expect(resKeyImg.height).toEqual(144)
+        } finally {
+            if (prevDrawable != null) {
+                Resources.activeTable.registerDrawable(prevDrawable)
+            }
+            GenericUI.activeFactory = prevFactory
+            ImageLoader.activeNativeCodec = prevCodec
+        }
     }
 }

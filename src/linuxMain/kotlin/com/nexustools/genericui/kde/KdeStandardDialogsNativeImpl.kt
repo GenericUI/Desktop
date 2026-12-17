@@ -12,7 +12,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
  * KDE (`QMessageBox`, `QColorDialog`, and modal Qt 6 prompt/choice `QDialog`s) implementation
  * of [com.nexustools.genericui.nativeimpl.dialog.StandardDialogsNativeImpl].
  */
-class KdeStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
+internal class KdeStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
     backendToolkit = "KDE_Qt6 (QMessageBox / QColorDialog)"
 ) {
     override fun showAlert(

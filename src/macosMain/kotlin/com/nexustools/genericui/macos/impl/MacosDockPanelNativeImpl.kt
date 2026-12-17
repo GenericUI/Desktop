@@ -64,7 +64,7 @@ internal class MacosDockPanelView(
 /**
  * macOS AppKit retained panel view implementation of [DesktopDockPanelNativeImpl].
  */
-class MacosDockPanelNativeImpl(
+internal class MacosDockPanelNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopDockPanelNativeImpl<MacosViewHandle>(nativeWidget) {
 

@@ -5,9 +5,11 @@ package com.nexustools.genericui.macos.impl
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.lazy.DesktopLazyGridNativeImpl
+import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.macos.MacosAppKitDispatch
+import com.nexustools.genericui.macos.MacosNativeWindowHost
 import com.nexustools.genericui.macos.MacosViewHandle
 import com.nexustools.genericui.macos.usesNativeControlAlignmentExpansion
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -16,15 +18,17 @@ import kotlinx.cinterop.useContents
 import platform.AppKit.NSScrollView
 import platform.AppKit.NSView
 import platform.AppKit.NSViewBoundsDidChangeNotification
+import platform.Foundation.NSEdgeInsetsMake
 import platform.Foundation.NSMakePoint
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSNotificationCenter
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * macOS AppKit virtualized [NSScrollView] implementation of [DesktopLazyGridNativeImpl].
  */
-class MacosLazyGridNativeImpl(
+internal class MacosLazyGridNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopLazyGridNativeImpl<MacosViewHandle>(nativeWidget) {
 
@@ -33,15 +37,69 @@ class MacosLazyGridNativeImpl(
     private var scrollView: NSScrollView? = null
     private var documentView: MacosScrollDocumentView? = null
     private var boundsObserver: MacosClipBoundsObserver? = null
+    private var isLayingOutGridCells: Boolean = false
+    private var explicitScrollContentInsets: EdgeInsets = EdgeInsets.ZERO
+    private var autoGlassTopPx: Float = 0f
+    private var autoGlassBottomPx: Float = 0f
+    private var autoGlassLeftPx: Float = 0f
+    private var autoGlassRightPx: Float = 0f
+    private var lastAppliedInsetTop: Double = -1.0
+    private var lastAppliedInsetLeft: Double = -1.0
+    private var lastAppliedInsetBottom: Double = -1.0
+    private var lastAppliedInsetRight: Double = -1.0
 
     init {
+        nativeWidget.onViewportRedisplayRequested = {
+            MacosNativeWindowHost.requestViewportRedisplay(scrollView)
+        }
         nativeWidget.viewMaterializer = { ensureScrollView() }
         if (MacosAppKitDispatch.isMainThread()) {
             ensureScrollView()
         }
     }
 
-    private var isLayingOutGridCells: Boolean = false
+    override val participatesInGlassUnderscroll: Boolean
+        get() = true
+
+    override fun onAutoGlassContentInsetsChanged(
+        topPx: Float,
+        bottomPx: Float,
+        leftPx: Float,
+        rightPx: Float
+    ) {
+        autoGlassTopPx = topPx.coerceAtLeast(0f)
+        autoGlassBottomPx = bottomPx.coerceAtLeast(0f)
+        autoGlassLeftPx = leftPx.coerceAtLeast(0f)
+        autoGlassRightPx = rightPx.coerceAtLeast(0f)
+        if (MacosAppKitDispatch.isMainThread()) {
+            syncAutoGlassInsets()
+        } else {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) syncAutoGlassInsets()
+            }
+        }
+    }
+
+    override fun setScrollContentInsets(insets: EdgeInsets) {
+        val sanitized = EdgeInsets(
+            top = insets.top.coerceAtLeast(0),
+            right = insets.right.coerceAtLeast(0),
+            bottom = insets.bottom.coerceAtLeast(0),
+            left = insets.left.coerceAtLeast(0)
+        )
+        if (explicitScrollContentInsets == sanitized) return
+        explicitScrollContentInsets = sanitized
+        nativeWidget.attributes["scrollContentInsets"] = sanitized
+        if (MacosAppKitDispatch.isMainThread()) {
+            syncAutoGlassInsets()
+        } else {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) syncAutoGlassInsets()
+            }
+        }
+    }
+
+    override fun getScrollContentInsets(): EdgeInsets = explicitScrollContentInsets
 
     private fun ensureScrollView(): NSScrollView {
         scrollView?.let { return it }
@@ -58,9 +116,10 @@ class MacosLazyGridNativeImpl(
         clipView.setPostsBoundsChangedNotifications(true)
         val obs = MacosClipBoundsObserver {
             if (isLayingOutGridCells) return@MacosClipBoundsObserver
+            val eff = resolveEffectiveScrollInsets()
             val (oy, ch) = clipView.bounds.useContents { origin.y to size.height }
-            viewportEngine.scrollOffsetPx = oy.toFloat().coerceAtLeast(0f)
-            viewportEngine.viewportExtentPx = ch.toFloat().coerceAtLeast(1f)
+            viewportEngine.scrollOffsetPx = (oy + eff[0]).toFloat().coerceAtLeast(0f)
+            viewportEngine.viewportExtentPx = (ch - eff[0] - eff[2]).toFloat().coerceAtLeast(1f)
             rematerializeVisibleWindow()
         }
         NSNotificationCenter.defaultCenter.addObserver(
@@ -72,10 +131,12 @@ class MacosLazyGridNativeImpl(
         scrollView = sv
         documentView = doc
         boundsObserver = obs
+        lastAppliedInsetTop = -1.0
         nativeWidget.nsView = sv
         sv.setHidden(!nativeWidget.visible)
         sv.setAlphaValue(nativeWidget.opacity.coerceIn(0f, 1f).toDouble())
         sv.setToolTip(nativeWidget.tooltipText)
+        syncAutoGlassInsets()
         return sv
     }
 
@@ -162,9 +223,13 @@ class MacosLazyGridNativeImpl(
                     )
                 }
             }
-            val totalH = maxOf(viewH.toDouble(), (getTotalRowCount() * cellH).toDouble())
-            doc.setFrame(NSMakeRect(0.0, 0.0, viewW.toDouble(), totalH))
-            MacosAppKitDispatch.syncChildViewHierarchy(doc, mounted)
+            val eff = resolveEffectiveScrollInsets()
+            val minDocW = (viewW.toDouble() - eff[1] - eff[3]).coerceAtLeast(1.0)
+            val minDocH = (viewH.toDouble() - eff[0] - eff[2]).coerceAtLeast(1.0)
+            val totalH = maxOf(minDocH, (getTotalRowCount() * cellH).toDouble())
+            doc.setFrame(NSMakeRect(0.0, 0.0, minDocW, totalH))
+            syncAutoGlassInsets()
+            MacosAppKitDispatch.syncChildViewHierarchy(doc, mounted, assignSequentialZPositions = false)
             scrollView?.let { sv ->
                 sv.tile()
                 sv.reflectScrolledClipView(sv.contentView())
@@ -177,8 +242,11 @@ class MacosLazyGridNativeImpl(
     override fun scrollToIndex(index: Int) {
         super.scrollToIndex(index)
         val sv = scrollView ?: return
+        val eff = resolveEffectiveScrollInsets()
+        val minY = -eff[0]
+        val targetY = (viewportEngine.scrollOffsetPx.toDouble() - eff[0]).coerceAtLeast(minY)
         val clip = sv.contentView()
-        clip.scrollToPoint(NSMakePoint(0.0, viewportEngine.scrollOffsetPx.toDouble().coerceAtLeast(0.0)))
+        clip.scrollToPoint(NSMakePoint(0.0, targetY))
         sv.reflectScrolledClipView(clip)
     }
 
@@ -193,7 +261,9 @@ class MacosLazyGridNativeImpl(
             return
         }
         val sv = ensureScrollView()
-        MacosAppKitDispatch.applyFrameAndTransform(sv, rect, nativeWidget.cssTransform, useAlignmentRectExpansion = false)
+        val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
+        val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+        MacosAppKitDispatch.applyFrameAndTransform(sv, framed, nativeWidget.cssTransform, useAlignmentRectExpansion = false, knownHandle = nativeWidget)
         val newExtent = rect.height.coerceAtLeast(1).toFloat()
         if (kotlin.math.abs(newExtent - viewportEngine.viewportExtentPx) > 0.5f ||
             (viewportEngine.totalItemCount > 0 && materializedItems.isEmpty())
@@ -223,7 +293,68 @@ class MacosLazyGridNativeImpl(
     override fun onNativeTransformChanged(transform: CssTransform?) {
         nativeWidget.cssTransform = transform
         val sv = scrollView ?: return
-        MacosAppKitDispatch.applyFrameAndTransform(sv, nativeWidget.bounds, transform, useAlignmentRectExpansion = false)
+        val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
+        val rect = nativeWidget.bounds
+        val framed = if (parentOffY != 0) Rect(rect.x, rect.y + parentOffY, rect.width, rect.height) else rect
+        MacosAppKitDispatch.applyFrameAndTransform(sv, framed, transform, useAlignmentRectExpansion = false, knownHandle = nativeWidget)
+    }
+
+    private fun resolveEffectiveScrollInsets(): DoubleArray {
+        val w = nativeWidget
+        val autoTop = (w.cachedAutoGlassInsetTop.let { if (it.isNaN()) autoGlassTopPx.toDouble() else it.toDouble() }).coerceAtLeast(0.0)
+        val autoLeft = (w.cachedAutoGlassInsetLeft.let { if (it.isNaN()) autoGlassLeftPx.toDouble() else it.toDouble() }).coerceAtLeast(0.0)
+        val autoBottom = (w.cachedAutoGlassInsetBottom.let { if (it.isNaN()) autoGlassBottomPx.toDouble() else it.toDouble() }).coerceAtLeast(0.0)
+        val autoRight = (w.cachedAutoGlassInsetRight.let { if (it.isNaN()) autoGlassRightPx.toDouble() else it.toDouble() }).coerceAtLeast(0.0)
+        return doubleArrayOf(
+            explicitScrollContentInsets.top.toDouble() + autoTop,
+            explicitScrollContentInsets.left.toDouble() + autoLeft,
+            explicitScrollContentInsets.bottom.toDouble() + autoBottom,
+            explicitScrollContentInsets.right.toDouble() + autoRight
+        )
+    }
+
+    internal fun syncAutoGlassInsets() {
+        val sv = scrollView ?: return
+        val eff = resolveEffectiveScrollInsets()
+        val top = eff[0]
+        val left = eff[1]
+        val bottom = eff[2]
+        val right = eff[3]
+        val insetsChanged = top != lastAppliedInsetTop ||
+            left != lastAppliedInsetLeft ||
+            bottom != lastAppliedInsetBottom ||
+            right != lastAppliedInsetRight
+        if (!insetsChanged && top == 0.0 && left == 0.0 && bottom == 0.0 && right == 0.0) {
+            return
+        }
+        if (insetsChanged) {
+            lastAppliedInsetTop = top
+            lastAppliedInsetLeft = left
+            lastAppliedInsetBottom = bottom
+            lastAppliedInsetRight = right
+            sv.setAutomaticallyAdjustsContentInsets(false)
+            val insets = NSEdgeInsetsMake(top, left, bottom, right)
+            sv.setContentInsets(insets)
+            sv.setScrollerInsets(insets)
+        }
+        val clip = sv.contentView()
+        val (curX, curY) = clip.bounds.useContents { origin.x to origin.y }
+        val atLogicalTop = viewportEngine.scrollOffsetPx <= 0.5f
+        val targetY = when {
+            top > 0.0 && abs(curY) < 0.5 && atLogicalTop -> -top
+            curY < -top - 0.5 -> -top
+            else -> curY
+        }
+        if (abs(targetY - curY) > 0.25) {
+            val prevLayingOut = isLayingOutGridCells
+            isLayingOutGridCells = true
+            try {
+                clip.scrollToPoint(NSMakePoint(curX, targetY))
+                sv.reflectScrolledClipView(clip)
+            } finally {
+                isLayingOutGridCells = prevLayingOut
+            }
+        }
     }
 
     override fun dispose() {
@@ -232,6 +363,7 @@ class MacosLazyGridNativeImpl(
         boundsObserver = null
         scrollView = null
         documentView = null
+        lastAppliedInsetTop = -1.0
         MacosAppKitDispatch.onMainOrDefer {
             obs?.let { NSNotificationCenter.defaultCenter.removeObserver(it) }
             sv?.removeFromSuperview()

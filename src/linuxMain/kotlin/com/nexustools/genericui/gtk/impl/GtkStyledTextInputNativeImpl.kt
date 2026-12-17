@@ -3,6 +3,7 @@
 package com.nexustools.genericui.gtk.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopStyledTextInputNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -33,7 +34,7 @@ import kotlin.math.roundToInt
  * focus rings, and `backdrop-filter`) beneath a transparent, borderless `GtkEntry` or
  * `GtkScrolledWindow + GtkTextView` inside a `GtkOverlay`.
  */
-open class GtkStyledTextInputNativeImpl(
+internal open class GtkStyledTextInputNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkOverlay_StyledTextInput"),
     multiline: Boolean = false,
     classPrefix: String = if (multiline) "styled-textarea" else "styled-textfield"
@@ -372,6 +373,7 @@ open class GtkStyledTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused, this)
         GtkWidgetLifecycleBridge.syncNativeFocus(this, isFocusedState())
         bgDrawingAreaPtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
     }
@@ -395,12 +397,15 @@ open class GtkStyledTextInputNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         GtkWidgetLifecycleBridge.onStyleSynced(this)
         applyStyledVisuals(resolveCurrentVisuals())
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         val provider = cssProviderPtr
         val display = cssProviderDisplayPtr
         cssProviderPtr = null

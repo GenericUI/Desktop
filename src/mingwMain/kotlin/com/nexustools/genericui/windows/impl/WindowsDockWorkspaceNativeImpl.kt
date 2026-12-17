@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  * Retained Win32 multi-pane dock workspace (`"GenericUIDockWorkspaceW"`), arranging peripheral
  * `LEFT`/`RIGHT`/`TOP`/`BOTTOM` dock areas cleanly around the central document viewport.
  */
-class WindowsDockWorkspaceNativeImpl(
+internal class WindowsDockWorkspaceNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIDockWorkspaceW")
 ) : DesktopDockWorkspaceNativeImpl<Win32HwndHandle>(widget) {
 

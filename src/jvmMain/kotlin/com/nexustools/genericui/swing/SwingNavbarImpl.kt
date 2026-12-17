@@ -14,7 +14,7 @@ import kotlinx.coroutines.Job
  * Java Swing `JToolBar` implementation of [NavbarNativeImpl] rendering a real brand icon and
  * title [JLabel] header when [isBrandVisible] is enabled alongside toolbar navigation children.
  */
-class SwingNavbarImpl : SwingBaseContainerNativeImpl(
+internal class SwingNavbarImpl : SwingBaseContainerNativeImpl(
     JToolBar().apply { isFloatable = false },
     "navbar"
 ), NavbarNativeImpl<JComponent> {

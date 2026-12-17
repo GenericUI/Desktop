@@ -26,6 +26,8 @@ import com.nexustools.genericui.component.layout.Container
 import com.nexustools.genericui.component.layout.HStack
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
+import com.nexustools.genericui.component.layout.ScrollView
+import com.nexustools.genericui.component.layout.VStack
 import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.lazy.LazyList
 import com.nexustools.genericui.component.lazy.TreeNode
@@ -36,6 +38,7 @@ import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.component.surface.Card
 import com.nexustools.genericui.component.tabs.Tab
 import com.nexustools.genericui.component.tabs.TabContainer
+import com.nexustools.genericui.component.tabs.TabPosition
 import com.nexustools.genericui.component.typography.Badge
 import com.nexustools.genericui.component.typography.Text
 import com.nexustools.genericui.core.AbstractComponent
@@ -43,19 +46,30 @@ import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.macos.impl.MacosDockPanelView
+import com.nexustools.genericui.macos.impl.MacosScrollViewNativeImpl
 import com.nexustools.genericui.macos.impl.MacosSplitDropdownView
 import com.nexustools.genericui.macos.impl.MacosTextNativeImpl
+import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.cinterop.cValue
 import kotlinx.cinterop.useContents
+import platform.AppKit.NSAppearanceNameAqua
+import platform.AppKit.NSBezelStyleGlass
 import platform.AppKit.NSButton
+import platform.AppKit.alignmentRectForFrame
+import platform.AppKit.appearance
+import platform.AppKit.NSColor
 import platform.AppKit.NSColorWell
 import platform.AppKit.NSComboBox
 import platform.AppKit.NSDatePicker
+import platform.AppKit.NSForegroundColorAttributeName
+import platform.AppKit.NSGlassEffectView
+import platform.AppKit.NSGlassEffectViewStyle
 import platform.AppKit.NSOutlineView
 import platform.AppKit.NSPopUpButton
 import platform.AppKit.NSScrollView
@@ -63,7 +77,10 @@ import platform.AppKit.NSSearchField
 import platform.AppKit.NSSecureTextField
 import platform.AppKit.NSTableView
 import platform.AppKit.NSTextField
+import platform.Foundation.NSClassFromString
 import platform.Foundation.NSMakePoint
+import platform.Foundation.NSOperatingSystemVersion
+import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSThread
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_sync
@@ -150,14 +167,14 @@ val macosRetainedAppKitViewsSuite: JestSuiteNode = jestSuite("MacosRetainedAppKi
                     val rootView = (root.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView!!
                     expect(btnHandle.nsView!!.superview).toEqual(rootView)
 
-                    button.type = BootstrapType.PRIMARY
+                    button.bootstrap.type = BootstrapType.PRIMARY
                     expect(btnImpl.isNativeDefaultButtonMode()).toBe(false)
                     val primaryBtn = btnHandle.nsView as? NSButton
                     expect(primaryBtn).toBeNotNull(); if (primaryBtn == null) throw AssertionError("Expected primaryBtn to be non-null")
                     expect(primaryBtn.bezelColor).toBeNotNull()
                     expect(primaryBtn.superview).toEqual(rootView)
 
-                    button.type = BootstrapType.NONE
+                    button.bootstrap.type = BootstrapType.NONE
                     button.outline = false
                     expect(btnImpl.isNativeDefaultButtonMode()).toBe(true)
                     val resetBtn = btnHandle.nsView as? NSButton
@@ -255,18 +272,53 @@ val macosRetainedAppKitViewsSuite: JestSuiteNode = jestSuite("MacosRetainedAppKi
     it("semanticContainersResolveSurfacesWhilePlainContainersStayTransparent") {
         withMacosFactory { factory ->
                 val plain = HStack()
-                val card = Card().apply { type = BootstrapType.INFO }
+                val cardNone = Card().apply {
+                    style.backgroundColor = RgbaColor(230, 10, 20, 255)
+                    style.borderColor = RgbaColor(10, 230, 20, 255)
+                }
+                val card = Card().apply {
+                    bootstrap.type = BootstrapType.INFO
+                    style.backgroundColor = RgbaColor(230, 10, 20, 255)
+                }
                 val badgeText = Text("NEW", paragraph = false, classPrefix = "badge bg-primary rounded-pill")
                 val badgeComponent = Badge("BETA", type = BootstrapType.INFO, pill = true)
 
-                withAttachedWindow(factory, plain, card, badgeText, badgeComponent) {
+                withAttachedWindow(factory, plain, cardNone, card, badgeText, badgeComponent) {
                     val plainImpl = plain.ensureNativeImpl() as MacosContainerNativeImpl
                     expect(plainImpl.resolveSemanticSurfaceSpec(darkTheme = true)).toBeNull()
                     val plainView = (plainImpl.nativeWidget as MacosViewHandle).nsView as MacosContainerView
                     expect(plainView.surfaceSupport.activeSurfaceSpec.backgroundColor).toBeNull()
 
+                    val cardNoneImpl = cardNone.ensureNativeImpl() as MacosContainerNativeImpl
                     val cardImpl = card.ensureNativeImpl() as MacosContainerNativeImpl
                     expect(cardImpl.resolveSemanticSurfaceSpec(darkTheme = true)).toBeNotNull()
+                    val isMacos26Glass = NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+                        cValue<NSOperatingSystemVersion> {
+                            majorVersion = 26
+                            minorVersion = 0
+                            patchVersion = 0
+                        }
+                    ) && NSClassFromString("NSGlassEffectView") != null
+                    if (isMacos26Glass) {
+                        val noneGlass = (cardNoneImpl.nativeWidget as MacosViewHandle).nsView as? NSGlassEffectView
+                        expect(noneGlass).toBeNotNull()
+                        expect(noneGlass?.style).toEqual(NSGlassEffectViewStyle.NSGlassEffectViewStyleRegular)
+                        expect(noneGlass?.cornerRadius).toEqual(12.0)
+                        expect(noneGlass?.tintColor).toBeNull()
+
+                        val infoGlass = (cardImpl.nativeWidget as MacosViewHandle).nsView as? NSGlassEffectView
+                        expect(infoGlass).toBeNotNull()
+                        expect(infoGlass?.style).toEqual(NSGlassEffectViewStyle.NSGlassEffectViewStyleRegular)
+                        expect(infoGlass?.cornerRadius).toEqual(12.0)
+                        expect(infoGlass?.tintColor).toBeNotNull()
+
+                        // Inside custom style engine subtree (Alien), Card yields to full CSS skinning
+                        card.setAttribute("data-style-engine", "custom")
+                        val customView = (cardImpl.nativeWidget as MacosViewHandle).nsView as? MacosContainerView
+                        expect(customView).toBeNotNull()
+                        expect(customView?.surfaceSupport?.activeSurfaceSpec?.backgroundColor)
+                            .toEqual(RgbaColor(230, 10, 20, 255))
+                    }
 
                     val badgeTextImpl = badgeText.ensureNativeImpl() as MacosTextNativeImpl
                     expect(badgeTextImpl.isBadgeRole()).toBe(true)
@@ -639,7 +691,11 @@ val macosRetainedAppKitViewsSuite: JestSuiteNode = jestSuite("MacosRetainedAppKi
                 val knobRightEdgeX = sliderBounds.right + 4.0
                 val knobMidY = sliderBounds.y + sliderBounds.height / 2.0
                 val hitRight = rootView.hitTestClientPoint(knobRightEdgeX, knobMidY)
-                expect(hitRight === knobView || hitRight === knobView.foregroundView || hitRight?.superview === knobView).toBe(true)
+                expect(
+                    isSameObjcObject(hitRight, knobView) ||
+                        isSameObjcObject(hitRight, knobView.foregroundView) ||
+                        isSameObjcObject(hitRight?.superview, knobView)
+                ).toBe(true)
 
                 // Drag knob from 100% left by 100px -> ~50% via PointerDragManager
                 MacosNativeWindowHost.simulateMouseDrag(
@@ -660,7 +716,11 @@ val macosRetainedAppKitViewsSuite: JestSuiteNode = jestSuite("MacosRetainedAppKi
                 MacosNativeWindowHost.pumpVisualWindowEvents(32L)
                 val knobLeftEdgeX = sliderBounds.x - 4.0
                 val hitLeft = rootView.hitTestClientPoint(knobLeftEdgeX, knobMidY)
-                expect(hitLeft === knobView || hitLeft === knobView.foregroundView || hitLeft?.superview === knobView).toBe(true)
+                expect(
+                    isSameObjcObject(hitLeft, knobView) ||
+                        isSameObjcObject(hitLeft, knobView.foregroundView) ||
+                        isSameObjcObject(hitLeft?.superview, knobView)
+                ).toBe(true)
 
                 MacosNativeWindowHost.simulateMouseDrag(
                     fromX = (sliderBounds.x - 3).toFloat(),
@@ -675,5 +735,163 @@ val macosRetainedAppKitViewsSuite: JestSuiteNode = jestSuite("MacosRetainedAppKi
                 expect(PointerDragManager.isDragging).toBe(false)
                 win.dispose()
             }
+    }
+
+    it("macos26LiquidGlassScrollUnderlapLayersScrollViewUnderFloatingGlassButtonAndTabBar") {
+        val isMacos26OrLater = NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+            cValue<NSOperatingSystemVersion> {
+                majorVersion = 26
+                minorVersion = 0
+                patchVersion = 0
+            }
+        ) && NSClassFromString("NSGlassEffectView") != null
+        if (!isMacos26OrLater) return@it
+
+        withMacosFactory { factory ->
+            MacosApplicationNativeImpl.interactiveMacosGuiEnabled = true
+            val scrollContent = VStack(gapPx = 8).apply {
+                for (i in 1..20) {
+                    addChild(Text("Row $i").apply {
+                        style.height = CssLength.px(32f)
+                    })
+                }
+            }
+            val scrollView = ScrollView().apply {
+                style.flexGrow = 1f
+                addChild(scrollContent)
+            }
+            val logOutButton = Button("LOG OUT")
+            val pageVStack = VStack().apply {
+                style.height = CssLength.percent(100f)
+                addChild(scrollView)
+                addChild(logOutButton)
+            }
+            val tabs = TabContainer(tabPosition = TabPosition.BOTTOM).apply {
+                style.width = CssLength.percent(100f)
+                style.flexGrow = 1f
+                addTab(Tab(title = "Account"), pageVStack)
+            }
+            val rootHost = VStack().apply {
+                style.width = CssLength.percent(100f)
+                style.height = CssLength.percent(100f)
+                addChild(tabs, 1f)
+            }
+            val win = Window(title = "Liquid Glass Scroll Underlap", initialSize = Size(360, 480))
+            win.setContent(rootHost)
+            win.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(64L)
+            GenericUiThreading.flushAllQueues()
+
+            val tabImpl = tabs.ensureNativeImpl() as MacosTabContainerNativeImpl
+            val tabView = (tabImpl.nativeWidget as MacosViewHandle).nsView as MacosTabContainerView
+            val glassStrip = tabView.glassStripView
+            expect(glassStrip).toBeNotNull()
+            expect(glassStrip!!.style).toBe(NSGlassEffectViewStyle.NSGlassEffectViewStyleRegular)
+
+            val tabBounds = tabView.bounds.useContents { size.width to size.height }
+            val hostHeight = tabView.contentHostView.frame.useContents { size.height }
+            expect(hostHeight).toBe(tabBounds.second)
+
+            val tabSubviews = tabView.subviews
+            val idxHost = tabSubviews.indexOf(tabView.contentHostView)
+            val idxStrip = tabSubviews.indexOf(glassStrip)
+            expect(idxHost >= 0 && idxStrip > idxHost).toBe(true)
+
+            val vstackImpl = pageVStack.ensureNativeImpl() as MacosContainerNativeImpl
+            val vstackView = vstackImpl.containerView!!
+            val vstackH = vstackView.bounds.useContents { size.height }
+
+            val scrollImpl = scrollView.ensureNativeImpl() as MacosScrollViewNativeImpl
+            val sv = scrollImpl.nativeWidget.nsView as NSScrollView
+            val btnImpl = logOutButton.ensureNativeImpl() as MacosButtonNativeImpl
+            val btnView = btnImpl.nativeWidget.nsView as NSButton
+
+            expect(btnView.bezelStyle).toBe(NSBezelStyleGlass)
+            val svFrameBottom = sv.frame.useContents { origin.y + size.height }
+            val btnHeight = btnView.alignmentRectForFrame(btnView.frame).useContents { size.height }
+            val btnTop = btnView.alignmentRectForFrame(btnView.frame).useContents { origin.y }
+            val stripHeight = glassStrip.frame.useContents { size.height }
+
+            expect(svFrameBottom >= vstackH - 1.0).toBe(true)
+            expect(svFrameBottom > btnTop).toBe(true)
+
+            val vstackSubviews = vstackView.subviews
+            val idxSv = vstackSubviews.indexOf(sv)
+            val idxBtn = vstackSubviews.indexOf(btnView)
+            expect(idxSv >= 0 && idxBtn > idxSv).toBe(true)
+
+            expect(sv.automaticallyAdjustsContentInsets()).toBe(false)
+            val insetBottom = sv.contentInsets.useContents { bottom }
+            val scrollerBottom = sv.scrollerInsets.useContents { bottom }
+            expect(insetBottom >= btnHeight + stripHeight - 1.0).toBe(true)
+            expect(scrollerBottom >= btnHeight + stripHeight - 1.0).toBe(true)
+            expect(sv.hasVerticalScroller()).toBe(true)
+
+            val hit = btnView.alignmentRectForFrame(btnView.frame).useContents {
+                vstackView.hitTest(NSMakePoint(origin.x + size.width * 0.5, origin.y + size.height * 0.5))
+            }
+            expect(hit != null && (hit === btnView || hit.isDescendantOf(btnView))).toBe(true)
+            win.dispose()
+        }
+    }
+
+    it("darkModeFilledSemanticButtonResolvesDarkForegroundAndSetsAquaAppearanceWhenLightFilled") {
+        withMacosFactory { factory ->
+            val root = Container()
+            val darkFillBtn = Button("Dark Fill").apply {
+                bootstrap.type = BootstrapType.DARK
+            }
+            val primaryFillBtn = Button("Primary Fill").apply {
+                bootstrap.type = BootstrapType.PRIMARY
+            }
+            val outlineBtn = Button("Outline").apply {
+                bootstrap.type = BootstrapType.DARK
+                outline = true
+            }
+            root.addChild(darkFillBtn)
+            root.addChild(primaryFillBtn)
+            root.addChild(outlineBtn)
+
+            val win = Window(title = "Dark Mode Filled Button", initialSize = Size(360, 160))
+            win.setContent(root)
+            win.show(factory)
+            val rootHandle = root.ensureNativeImpl()!!.nativeWidget as MacosViewHandle
+            rootHandle.attributes["darkTheme"] = true
+            root.onThemeChanged()
+            try {
+                val darkBtnImpl = darkFillBtn.ensureNativeImpl() as MacosButtonNativeImpl
+                val darkNsBtn = darkBtnImpl.nativeWidget.nsView as NSButton
+                val expectedDarkFg = BootstrapColorPalette.resolveForegroundOn(BootstrapType.DARK, darkMode = true)
+                expect(expectedDarkFg.r < 80 && expectedDarkFg.g < 80 && expectedDarkFg.b < 80).toBe(true)
+
+                val tintColor = darkNsBtn.contentTintColor
+                expect(tintColor).toBeNotNull()
+                expect(MacosAppKitAppearance.toRgbaColor(tintColor!!)).toEqual(expectedDarkFg)
+
+                val attrFg = darkNsBtn.attributedTitle
+                    .attributesAtIndex(0uL, effectiveRange = null)[NSForegroundColorAttributeName] as? NSColor
+                expect(attrFg).toBeNotNull()
+                expect(MacosAppKitAppearance.toRgbaColor(attrFg!!)).toEqual(expectedDarkFg)
+
+                if (darkNsBtn.bezelStyle == NSBezelStyleGlass) {
+                    expect(darkNsBtn.appearance()?.name).toEqual(NSAppearanceNameAqua)
+                }
+
+                val primaryNsBtn = (primaryFillBtn.ensureNativeImpl() as MacosButtonNativeImpl).nativeWidget.nsView as NSButton
+                val expectedPrimaryFg = BootstrapColorPalette.resolveForegroundOn(BootstrapType.PRIMARY, darkMode = true)
+                expect(MacosAppKitAppearance.toRgbaColor(primaryNsBtn.contentTintColor!!)).toEqual(expectedPrimaryFg)
+                expect(primaryNsBtn.appearance()).toBeNull()
+
+                val outlineNsBtn = (outlineBtn.ensureNativeImpl() as MacosButtonNativeImpl).nativeWidget.nsView as NSButton
+                expect(outlineNsBtn.appearance()).toBeNull()
+
+                darkFillBtn.bootstrap.type = BootstrapType.NONE
+                expect(darkNsBtn.appearance()).toBeNull()
+                expect(darkNsBtn.contentTintColor).toBeNull()
+            } finally {
+                win.close()
+                win.dispose()
+            }
+        }
     }
 }

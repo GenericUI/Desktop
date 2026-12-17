@@ -3,6 +3,7 @@
 package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
+import com.nexustools.genericui.desktop.core.DesktopEventBubbler
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.enums.css.CssCursor
 import com.nexustools.genericui.event.PointerDragManager
@@ -27,14 +28,31 @@ import platform.AppKit.NSEventTypeRightMouseDown
 import platform.AppKit.NSEventTypeRightMouseDragged
 import platform.AppKit.NSTrackingActiveAlways
 import platform.AppKit.NSTrackingArea
+import platform.AppKit.NSTrackingAssumeInside
 import platform.AppKit.NSTrackingCursorUpdate
 import platform.AppKit.NSTrackingInVisibleRect
 import platform.AppKit.NSTrackingMouseEnteredAndExited
 import platform.AppKit.NSTrackingMouseMoved
 import platform.AppKit.NSView
 import platform.AppKit.NSWindow
+import platform.AppKit.NSWindowStyleMaskFullScreen
+import platform.Foundation.NSMakePoint
 import platform.Foundation.NSMakeRect
+import platform.darwin.NSObject
 import kotlin.math.hypot
+
+internal fun resolveHoverInteractionController(view: NSView): MacosViewInteractionController? = when (view) {
+    is MacosStyledButtonControl -> view.hoverInteractionController
+    is MacosStyledContainerView -> view.hoverInteractionController
+    is MacosContainerView -> view.hoverInteractionController
+    is MacosStyledComponentView -> view.hoverInteractionController
+    is MacosInteractiveSurfaceView -> view.hoverInteractionController
+    is com.nexustools.genericui.macos.impl.MacosBadgeView -> view.hoverInteractionController
+    is com.nexustools.genericui.macos.impl.MacosInteractiveLabelField -> view.hoverInteractionController
+    is com.nexustools.genericui.macos.impl.MacosImageView -> view.hoverInteractionController
+    is com.nexustools.genericui.macos.impl.MacosStyledTextInputHostView -> view.hoverInteractionController
+    else -> null
+}
 
 internal class MacosViewInteractionController(
     private val owner: DesktopBaseNativeImpl<*>,
@@ -42,7 +60,11 @@ internal class MacosViewInteractionController(
     private val hasWheelListener: () -> Boolean = { false }
 ) {
     private var trackingArea: NSTrackingArea? = null
-    private var isPressed: Boolean = false
+    private var lastTrackingWindow: NSWindow? = null
+    private var lastTrackingInFullscreen: Boolean? = null
+    private var lastTrackingWindowVisible: Boolean? = null
+    var isPressed: Boolean = false
+        private set
     private var pressWindowX: Double = 0.0
     private var pressWindowY: Double = 0.0
     private var draggedBeyondSlop: Boolean = false
@@ -51,14 +73,28 @@ internal class MacosViewInteractionController(
 
     var onVisualStateChanged: (() -> Unit)? = null
 
-    fun refreshTrackingAreas() {
-        if (trackingArea != null) return
-        trackingArea?.let { view.removeTrackingArea(it) }
-        val options = NSTrackingMouseEnteredAndExited or
+    fun refreshTrackingAreas(force: Boolean = false) {
+        val win = view.window
+        val winVisible = win?.isVisible() == true
+        val inFullscreen = ((win?.styleMask ?: 0uL) and NSWindowStyleMaskFullScreen) != 0uL
+        val existing = trackingArea
+        if (!force &&
+            existing != null &&
+            isSameNsWindow(win, lastTrackingWindow) &&
+            inFullscreen == lastTrackingInFullscreen &&
+            winVisible == lastTrackingWindowVisible
+        ) {
+            return
+        }
+        existing?.let { view.removeTrackingArea(it) }
+        var options = NSTrackingMouseEnteredAndExited or
             NSTrackingMouseMoved or
             NSTrackingCursorUpdate or
             NSTrackingActiveAlways or
             NSTrackingInVisibleRect
+        if (win != null && isCurrentPointerInsideVisibleRect(view, win)) {
+            options = options or NSTrackingAssumeInside
+        }
         val area = NSTrackingArea(
             rect = view.bounds,
             options = options,
@@ -67,6 +103,17 @@ internal class MacosViewInteractionController(
         )
         view.addTrackingArea(area)
         trackingArea = area
+        lastTrackingWindow = win
+        lastTrackingInFullscreen = inFullscreen
+        lastTrackingWindowVisible = winVisible
+    }
+
+    fun clearTrackingArea() {
+        trackingArea?.let { view.removeTrackingArea(it) }
+        trackingArea = null
+        lastTrackingWindow = null
+        lastTrackingInFullscreen = null
+        lastTrackingWindowVisible = null
     }
 
     private fun enclosingRootView(): MacosWindowRootView? =
@@ -118,6 +165,7 @@ internal class MacosViewInteractionController(
     }
 
     fun handleCursorUpdate(event: NSEvent) {
+        if (MacosNativeWindowHost.shouldIgnoreOsHoverEventInVisualTest(event)) return
         if (isCursorLocked(enclosingRootView())) return
         syncCursorForEvent(event, owner.nativeWidget, forceCheckCurrent = true)
     }
@@ -145,7 +193,7 @@ internal class MacosViewInteractionController(
             val sv = winContent.superview
             val ptInSuper = if (sv != null) winContent.convertPoint(ptInContent, toView = sv) else ptInContent
             val topmost = winContent.hitTest(ptInSuper)
-            if (topmost != null && topmost !== view) {
+            if (topmost != null && !isSameObjcObject(topmost, view)) {
                 return
             }
         }
@@ -201,7 +249,7 @@ internal class MacosViewInteractionController(
         draggedBeyondSlop = false
         pressWindowX = pe.screenX.toDouble()
         pressWindowY = pe.screenY.toDouble()
-        owner.dispatchPointerDown(pe)
+        DesktopEventBubbler.dispatchPointerDown(owner, pe)
         onVisualStateChanged?.invoke()
     }
 
@@ -218,7 +266,7 @@ internal class MacosViewInteractionController(
             if (PointerDragManager.isDragging) {
                 PointerDragManager.notifyGlobalPointerMove(pe, coordinatesAreTargetLocal = false)
             } else if (wasPressed) {
-                owner.dispatchPointerMove(pe)
+                DesktopEventBubbler.dispatchPointerMove(owner, pe)
             }
         }
     }
@@ -247,13 +295,13 @@ internal class MacosViewInteractionController(
         }
 
         if (wasPressed) {
-            owner.dispatchPointerUp(pe)
+            DesktopEventBubbler.dispatchPointerUp(owner, pe)
             val inside = isPointInsideView(pe.x.toDouble(), pe.y.toDouble())
             if (inside && !hadDrag && !wasDragging && buttonIndex == 0 && !owner.isPointerInteractionDisabled() && owner.nativeWidget.enabled) {
                 if (event.clickCount >= 2L) {
-                    owner.dispatchDoubleClick()
+                    DesktopEventBubbler.dispatchDoubleClick(owner)
                 } else {
-                    owner.dispatchClick()
+                    DesktopEventBubbler.dispatchClick(owner)
                 }
             }
             onVisualStateChanged?.invoke()
@@ -263,13 +311,21 @@ internal class MacosViewInteractionController(
     fun handleRightMouseDown(event: NSEvent) {
         if (!owner.nativeWidget.enabled || owner.isPointerInteractionDisabled()) return
         val pe = toPointerEvent(event, button = 2, clickCount = event.clickCount.toInt())
-        owner.dispatchContextMenu(pe)
+        DesktopEventBubbler.dispatchContextMenu(owner, pe)
     }
 
     private fun shouldIgnoreStaleHoverEvent(event: NSEvent): Boolean {
+        val win = view.window ?: return false
+        val hostWin = win as? MacosHostWindow
+        if (win.inLiveResize ||
+            hostWin?.isPerformingNativeZoom == true ||
+            hostWin?.isTransitioningFullscreen == true ||
+            hostWin?.isAnimatingMaximize == true
+        ) {
+            return true
+        }
         if (MacosNativeWindowHost.visualTestMode) return false
         if (NSEvent.pressedMouseButtons != 0uL) return false
-        val win = view.window ?: return false
         if (!isSameNsWindow(event.window, win) || !win.isVisible()) return false
         val mousePt = NSEvent.mouseLocation
         val (mx, my) = mousePt.useContents { x to y }
@@ -279,38 +335,106 @@ internal class MacosViewInteractionController(
         }
         if (!insideWin) return true
         val topWinNumber = NSWindow.windowNumberAtPoint(mousePt, belowWindowWithWindowNumber = 0L)
-        if (topWinNumber > 0L && topWinNumber != win.windowNumber) {
-            val isOwnedChild = win.childWindows?.any { cw ->
-                (cw as? NSWindow)?.windowNumber == topWinNumber
-            } == true
-            if (!isOwnedChild) return true
+        if (MacosNativeWindowHost.isWindowOccludedAtScreenPoint(win, topWinNumber, mousePt)) {
+            return true
         }
         return false
     }
 
     fun handleMouseEntered(event: NSEvent) {
+        if (MacosNativeWindowHost.shouldIgnoreOsHoverEventInVisualTest(event)) return
         if (shouldIgnoreStaleHoverEvent(event)) return
-        isHovered = true
-        syncCursorForEvent(event, owner.nativeWidget)
-        val pe = toPointerEvent(event, button = 0)
-        owner.dispatchPointerEnter(pe)
-        onVisualStateChanged?.invoke()
+        enclosingRootView()?.reconcileExitedHoverViewsBeforeEnter(view, event = event)
+        applyReconciledHover(hovered = true, event = event)
     }
 
     fun handleMouseExited(event: NSEvent) {
-        isHovered = false
-        val rootView = enclosingRootView()
-        if (!isCursorLocked(rootView) && !PointerDragManager.isDragging && rootView == null) {
-            syncCursorForEvent(event, owner.nativeWidget.parentWidget)
+        if (MacosNativeWindowHost.shouldIgnoreOsHoverEventInVisualTest(event)) return
+        enclosingRootView()?.removeHoveredViewFromChain(view)
+        applyReconciledHover(hovered = false, event = event)
+    }
+
+    internal fun applyReconciledHover(hovered: Boolean, event: NSEvent? = null) {
+        val effectiveHovered = hovered && !owner.isDisposed && !owner.isPointerInteractionDisabled()
+        val expectedOwnerHovered = effectiveHovered && owner.nativeWidget.enabled
+        if (isHovered == effectiveHovered && owner.isHoveredState() == expectedOwnerHovered) {
+            return
         }
-        val pe = toPointerEvent(event, button = 0)
-        owner.dispatchPointerLeave(pe)
-        onVisualStateChanged?.invoke()
+        val hoverChanged = isHovered != effectiveHovered
+        isHovered = effectiveHovered
+        val pe = if (event != null) {
+            toPointerEvent(event, button = 0)
+        } else {
+            val rootView = enclosingRootView()
+            val hasKnown = rootView != null &&
+                rootView.lastKnownClientX.isFinite() &&
+                rootView.lastKnownClientY.isFinite()
+            val (lx, ly) = if (hasKnown) {
+                view.convertPoint(
+                    NSMakePoint(rootView!!.lastKnownClientX, rootView.lastKnownClientY),
+                    fromView = rootView
+                ).useContents { x.toFloat() to y.toFloat() }
+            } else {
+                0f to 0f
+            }
+            val sx = if (hasKnown) rootView!!.lastKnownClientX.toFloat() else lx
+            val sy = if (hasKnown) rootView!!.lastKnownClientY.toFloat() else ly
+            PointerEvent(
+                x = lx,
+                y = ly,
+                screenX = sx,
+                screenY = sy,
+                button = 0,
+                isLayoutReconciled = true
+            )
+        }
+        if (hoverChanged) {
+            if (effectiveHovered) {
+                if (event != null) {
+                    syncCursorForEvent(event, owner.nativeWidget)
+                }
+                owner.dispatchPointerEnter(pe)
+            } else {
+                val rootView = enclosingRootView()
+                if (event != null && !isCursorLocked(rootView) && !PointerDragManager.isDragging && rootView == null) {
+                    syncCursorForEvent(event, owner.nativeWidget.parentWidget)
+                }
+                owner.dispatchPointerLeave(pe)
+            }
+        }
+        if (onVisualStateChanged != null) {
+            onVisualStateChanged?.invoke()
+        } else {
+            owner.setHoveredState(effectiveHovered)
+        }
     }
 
     fun handleMouseMoved(event: NSEvent) {
-        if (!PointerDragManager.isDragging && shouldIgnoreStaleHoverEvent(event)) return
+        if (MacosNativeWindowHost.shouldIgnoreOsHoverEventInVisualTest(event)) return
         val rootView = enclosingRootView()
+        if (!MacosNativeWindowHost.visualTestMode &&
+            PointerDragManager.isDragging &&
+            NSEvent.pressedMouseButtons == 0uL
+        ) {
+            if (!shouldIgnoreStaleHoverEvent(event)) {
+                rootView?.reconcileHoverForWindowLocation(event.locationInWindow, event = event)
+                val pe = toPointerEvent(event, button = 0)
+                GenericUiThreading.runOnLogic {
+                    if (PointerDragManager.isDragging) {
+                        PointerDragManager.notifyGlobalPointerUp(pe, coordinatesAreTargetLocal = false)
+                    }
+                    owner.dispatchPointerMove(pe)
+                }
+                if (rootView != null && !rootView.suppressCursorSync && !isCursorLocked(rootView)) {
+                    rootView.updateEffectiveCursorForWindowLocation(event.locationInWindow, event = event)
+                }
+            }
+            return
+        }
+        if (!PointerDragManager.isDragging && shouldIgnoreStaleHoverEvent(event)) return
+        if (rootView != null && !PointerDragManager.isDragging) {
+            rootView.reconcileHoverForWindowLocation(event.locationInWindow, event = event)
+        }
         if (rootView != null && !rootView.suppressCursorSync && !isCursorLocked(rootView)) {
             rootView.updateEffectiveCursorForWindowLocation(event.locationInWindow, event = event)
         }
@@ -328,8 +452,28 @@ internal class MacosViewInteractionController(
         owner.dispatchPointerMove(pe)
     }
 
+    private fun implHasWheelListener(impl: DesktopBaseNativeImpl<*>): Boolean =
+        impl.hasWheelListenerAttached()
+
+    private fun hasAnyWheelListenerInChain(): Boolean {
+        if (hasWheelListener()) return true
+        var cur: DesktopNativeWidget? = owner.nativeWidget.parentWidget
+        while (cur != null) {
+            val impl = cur.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
+            if (impl != null &&
+                impl.nativeWidget.enabled &&
+                !impl.isPointerInteractionDisabled() &&
+                implHasWheelListener(impl)
+            ) {
+                return true
+            }
+            cur = cur.parentWidget
+        }
+        return false
+    }
+
     fun handleScrollWheel(event: NSEvent): Boolean {
-        if (!hasWheelListener() || !owner.nativeWidget.enabled || owner.isPointerInteractionDisabled()) {
+        if (!owner.nativeWidget.enabled || owner.isPointerInteractionDisabled() || !hasAnyWheelListenerInChain()) {
             return false
         }
         val (lx, ly) = view.convertPoint(event.locationInWindow, fromView = null).useContents { x.toFloat() to y.toFloat() }
@@ -344,7 +488,7 @@ internal class MacosViewInteractionController(
             altKey = (mod and NSEventModifierFlagOption) != 0uL,
             metaKey = (mod and NSEventModifierFlagCommand) != 0uL
         )
-        owner.dispatchWheel(wheel)
+        DesktopEventBubbler.dispatchWheel(owner, wheel)
         return true
     }
 
@@ -390,6 +534,21 @@ internal class MacosViewInteractionController(
         }
 
     companion object {
+        internal fun isCurrentPointerInsideVisibleRect(view: NSView, win: NSWindow?): Boolean {
+            if (MacosNativeWindowHost.visualTestMode) return false
+            if (win == null || !win.isVisible()) return false
+            val visible = view.visibleRect
+            val (vx, vy, vw, vh) = visible.useContents {
+                listOf(origin.x, origin.y, size.width, size.height)
+            }
+            if (vw <= 0.0 || vh <= 0.0) return false
+            val winPt = win.convertPointFromScreen(NSEvent.mouseLocation)
+            val viewPt = view.convertPoint(winPt, fromView = null)
+            return viewPt.useContents {
+                x >= vx && y >= vy && x <= vx + vw && y <= vy + vh
+            }
+        }
+
         internal fun toRootWindowPointerEvent(rootView: NSView, event: NSEvent, button: Int = 0): PointerEvent {
             val (wx, wy) = rootView.convertPoint(event.locationInWindow, fromView = null).useContents { x.toFloat() to y.toFloat() }
             val mod = event.modifierFlags

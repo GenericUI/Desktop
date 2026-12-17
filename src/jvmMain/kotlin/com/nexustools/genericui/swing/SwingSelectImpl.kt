@@ -22,7 +22,7 @@ import javax.swing.event.PopupMenuListener
  * Java Swing `JComboBox<String>` implementation of [SelectNativeImpl] with theme-contrast cell
  * rendering, scrollable popup bounds, and clean popup anchoring inside [Dialog] windows.
  */
-class SwingSelectImpl : SwingBaseNativeImpl(JComboBox<String>(), "form-select"), SelectNativeImpl<JComponent> {
+internal class SwingSelectImpl : SwingBaseNativeImpl(JComboBox<String>(), "form-select"), SelectNativeImpl<JComponent> {
     @Suppress("UNCHECKED_CAST")
     override val nativeWidget: JComboBox<String> get() = super.nativeWidget as JComboBox<String>
 

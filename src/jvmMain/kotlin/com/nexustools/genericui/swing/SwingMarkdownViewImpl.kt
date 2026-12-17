@@ -18,7 +18,7 @@ import kotlin.math.max
  * Markdown-to-HTML rendering, light/dark theme integration, transparent surface background,
  * and width-aware wrapped height measurement so content does not clip.
  */
-class SwingMarkdownViewImpl : SwingBaseNativeImpl(
+internal class SwingMarkdownViewImpl : SwingBaseNativeImpl(
     ResponsiveMarkdownEditorPane(),
     "markdown-body"
 ), MarkdownViewNativeImpl<JComponent> {

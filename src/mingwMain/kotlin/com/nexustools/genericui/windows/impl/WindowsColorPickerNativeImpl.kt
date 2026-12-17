@@ -38,7 +38,7 @@ import platform.windows.WS_VISIBLE
  * Retained Win32 `"GenericUIColorPickerW"` control displaying a color swatch + hex readout and
  * launching the native Win32 `ChooseColorW` dialog when clicked.
  */
-class WindowsColorPickerNativeImpl(
+internal class WindowsColorPickerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIColorPickerW")
 ) : DesktopTextInputNativeImpl<Win32HwndHandle>(widget, multiline = false) {
 

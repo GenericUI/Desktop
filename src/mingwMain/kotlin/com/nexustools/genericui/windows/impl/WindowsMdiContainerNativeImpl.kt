@@ -19,7 +19,7 @@ import platform.windows.InvalidateRect
  * Retained Win32 MDI workspace host (`"GenericUIMdiContainerW"`), mounting MDI child frames
  * cleanly via [DesktopContainerLayoutController] and semantic workspace backdrop painting.
  */
-class WindowsMdiContainerNativeImpl(
+internal class WindowsMdiContainerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIMdiContainerW"),
     classPrefix: String = "mdi-container"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix) {

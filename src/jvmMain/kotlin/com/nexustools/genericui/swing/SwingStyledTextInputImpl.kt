@@ -36,7 +36,7 @@ import kotlin.math.roundToInt
  * backdrop blur, custom padding, placeholder colors, and `:hover`/`:focus`/`:active`/`:disabled`
  * state visuals over a transparent borderless inner [JTextComponent].
  */
-class SwingStyledTextInputImpl(
+internal class SwingStyledTextInputImpl(
     initialMultiline: Boolean = false,
     classPrefix: String = if (initialMultiline) "styled-textarea" else "styled-textfield",
     private val inputShellPanel: JPanel = createStyledInputShellPanel()
@@ -159,7 +159,7 @@ class SwingStyledTextInputImpl(
         syncCurrentVisuals()
     }
 
-    private fun syncCurrentVisuals() {
+    private fun syncCurrentVisuals(forceApplyOpacity: Boolean = false) {
         val current = resolveCurrentVisuals()
         lastAppliedVisuals = current
         val focusedNow = isFocusedState()
@@ -194,13 +194,7 @@ class SwingStyledTextInputImpl(
 
         applyVisualTypographyToEditor(current)
 
-        val computedOpacity = lastAppliedComputedOpacity
-        val preserveTransitionOpacity = computedOpacity != null &&
-            current.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
-        if (!preserveTransitionOpacity) {
-            current.opacity?.let { setOpacityInternal(it) }
-        }
+        syncStyledVisualOpacity(current.opacity, forceApplyOpacity)
 
         val pad = current.padding ?: lastComputedStyle?.padding?.toEdgeInsets() ?: DEFAULT_INPUT_PADDING
         inputShellPanel.border = BorderFactory.createEmptyBorder(
@@ -246,8 +240,10 @@ class SwingStyledTextInputImpl(
     fun getStyledVisuals(): StyledVisualSpec = lastAppliedVisuals
 
     override fun setBaseVisuals(visuals: StyledVisualSpec) {
-        baseVisuals = sanitizeIncomingStyledVisuals(visuals)
-        syncCurrentVisuals()
+        val prevOpacity = baseVisuals.opacity
+        val nextVisuals = sanitizeIncomingStyledVisuals(visuals)
+        baseVisuals = nextVisuals
+        syncCurrentVisuals(forceApplyOpacity = nextVisuals.opacity != prevOpacity)
     }
 
     override fun getBaseVisuals(): StyledVisualSpec = baseVisuals
@@ -311,7 +307,10 @@ class SwingStyledTextInputImpl(
 
     override fun applyComputedStyle(style: ComputedStyle) {
         super<SwingTextInputImpl>.applyComputedStyle(style)
-        syncCurrentVisuals()
+        if (lastComponentStyle?.opacity == null && baseVisuals.opacity != null) {
+            baseVisuals = baseVisuals.copy(opacity = lastAppliedComputedOpacity)
+        }
+        syncCurrentVisuals(forceApplyOpacity = true)
     }
 
     override fun applyComponentStyle(style: ComponentStyle) {

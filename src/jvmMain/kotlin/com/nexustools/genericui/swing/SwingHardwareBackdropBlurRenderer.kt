@@ -4,6 +4,7 @@ import com.nexustools.genericui.style.css.CssCornerRadii
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.FastBackdropBlurKernel
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import java.awt.AWTError
 import java.awt.AlphaComposite
 import java.awt.Color
 import java.awt.Container
@@ -11,6 +12,7 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GraphicsConfiguration
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 import java.awt.RenderingHints
 import java.awt.Transparency
 import java.awt.Window
@@ -31,11 +33,12 @@ import kotlin.math.min
  *   paints strictly pre-order preceding branches in Swing's reverse child paint order
  *   (`componentCount - 1 downTo 0`), capturing sibling containers, custom panels, and video surfaces.
  * - Uses Java2D GPU-accelerated `VolatileImage` multi-pass bilinear downsample/upscale ping-pong
- *   (`1/2 -> 1/4 -> 1/8`) when running on a non-headless hardware-accelerated `GraphicsConfiguration`.
- * - Falls back cleanly on headless JVMs or when CSS pixel color ops (`saturate`, `brightness`, etc.)
- *   are active to a reusable cached `BufferedImage` + zero-allocation [FastBackdropBlurKernel].
+ *   (`1/2 -> 1/4 -> 1/8`) when blur-only and running on a non-headless hardware-accelerated
+ *   `GraphicsConfiguration`.
+ * - Falls back cleanly on headless JVMs or when CSS pixel color ops (`saturate`, `brightness`,
+ *   `dropShadow`, etc.) are active to a reusable cached `BufferedImage` + zero-allocation [FastBackdropBlurKernel].
  */
-object SwingHardwareBackdropBlurRenderer {
+internal object SwingHardwareBackdropBlurRenderer {
 
     private const val PROP_CACHE = "swingBackdropRenderCache"
 
@@ -52,6 +55,9 @@ object SwingHardwareBackdropBlurRenderer {
 
     private class ComponentRenderCache {
         var viFull: VolatileImage? = null
+        var viDown1: VolatileImage? = null
+        var viDown2: VolatileImage? = null
+        var viDown3: VolatileImage? = null
         var lastGc: GraphicsConfiguration? = null
 
         var fallbackBmp: BufferedImage? = null
@@ -72,8 +78,9 @@ object SwingHardwareBackdropBlurRenderer {
             return targetBmp to fallbackPixels
         }
 
-        fun ensureVolatileCapture(
+        private fun ensureVolatileSurface(
             gc: GraphicsConfiguration,
+            current: VolatileImage?,
             w: Int,
             h: Int
         ): VolatileImage? {
@@ -81,27 +88,63 @@ object SwingHardwareBackdropBlurRenderer {
                 flushVolatiles()
                 lastGc = gc
             }
-            val existing = viFull
-            if (existing != null && existing.width == w && existing.height == h) {
-                if (existing.validate(gc) != VolatileImage.IMAGE_INCOMPATIBLE) {
-                    return existing
+            if (current != null && current.width == w && current.height == h) {
+                if (current.validate(gc) != VolatileImage.IMAGE_INCOMPATIBLE) {
+                    return current
                 }
-                existing.flush()
+                current.flush()
             } else {
-                existing?.flush()
+                current?.flush()
             }
-            val created = try {
+            return try {
                 gc.createCompatibleVolatileImage(w, h, Transparency.TRANSLUCENT)
-            } catch (_: Throwable) {
+            } catch (ex: IllegalArgumentException) {
+                System.err.println("SwingHardwareBackdropBlurRenderer: invalid VolatileImage dimensions ${w}x${h}: ${ex.message}")
                 null
-            } ?: return null
-            viFull = created
-            return created
+            } catch (err: AWTError) {
+                System.err.println("SwingHardwareBackdropBlurRenderer: toolkit failed creating VolatileImage: ${err.message}")
+                null
+            }
+        }
+
+        fun ensureVolatileCapture(gc: GraphicsConfiguration, w: Int, h: Int): VolatileImage? {
+            viFull = ensureVolatileSurface(gc, viFull, w, h)
+            return viFull
+        }
+
+        fun ensureVolatileDown1(gc: GraphicsConfiguration, w: Int, h: Int): VolatileImage? {
+            viDown1 = ensureVolatileSurface(gc, viDown1, w, h)
+            return viDown1
+        }
+
+        fun ensureVolatileDown2(gc: GraphicsConfiguration, w: Int, h: Int): VolatileImage? {
+            viDown2 = ensureVolatileSurface(gc, viDown2, w, h)
+            return viDown2
+        }
+
+        fun ensureVolatileDown3(gc: GraphicsConfiguration, w: Int, h: Int): VolatileImage? {
+            viDown3 = ensureVolatileSurface(gc, viDown3, w, h)
+            return viDown3
         }
 
         fun flushVolatiles() {
             viFull?.flush(); viFull = null
+            viDown1?.flush(); viDown1 = null
+            viDown2?.flush(); viDown2 = null
+            viDown3?.flush(); viDown3 = null
         }
+
+        fun flushAll() {
+            flushVolatiles()
+            fallbackBmp?.flush(); fallbackBmp = null
+            fallbackPixels = IntArray(0)
+        }
+    }
+
+    internal fun disposeCache(target: JComponent) {
+        val cache = target.getClientProperty(PROP_CACHE) as? ComponentRenderCache ?: return
+        target.putClientProperty(PROP_CACHE, null)
+        cache.flushAll()
     }
 
     internal fun computeDirectionalHaloPadding(filter: CssFilter): IntArray {
@@ -142,14 +185,17 @@ object SwingHardwareBackdropBlurRenderer {
             val gc = if (g2 != null && !GraphicsEnvironment.isHeadless()) {
                 try {
                     g2.deviceConfiguration
-                } catch (_: Throwable) {
+                } catch (ex: HeadlessException) {
+                    null
+                } catch (err: AWTError) {
+                    System.err.println("SwingHardwareBackdropBlurRenderer: device configuration lookup failed: ${err.message}")
                     null
                 }
             } else {
                 null
             }
 
-            if (g2 != null && gc != null) {
+            if (g2 != null && gc != null && filter.hasBlur && !filter.hasPixelOps && !filter.hasDropShadow) {
                 if (tryPaintHardwareVolatilePingPong(g2, gc, cache, root, path, target, region, filter, w, h, cornerRadiusPx, cornerRadii)) {
                     return
                 }
@@ -186,6 +232,18 @@ object SwingHardwareBackdropBlurRenderer {
         )
     }
 
+    private fun blitVolatilePass(src: VolatileImage, dst: VolatileImage) {
+        val dg = dst.createGraphics()
+        try {
+            dg.composite = AlphaComposite.Src
+            dg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            dg.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED)
+            dg.drawImage(src, 0, 0, dst.width, dst.height, 0, 0, src.width, src.height, null)
+        } finally {
+            dg.dispose()
+        }
+    }
+
     private fun tryPaintHardwareVolatilePingPong(
         g2: Graphics2D,
         gc: GraphicsConfiguration,
@@ -202,8 +260,22 @@ object SwingHardwareBackdropBlurRenderer {
     ): Boolean {
         val capW = region.capW
         val capH = region.capH
+        val blurPx = (filter.blur?.resolvePx() ?: 0f).coerceIn(0f, 128f)
+        if (blurPx <= 0.1f) return false
+
+        val halfW = (capW / 2).coerceAtLeast(1)
+        val halfH = (capH / 2).coerceAtLeast(1)
+        val quarterW = (capW / 4).coerceAtLeast(1)
+        val quarterH = (capH / 4).coerceAtLeast(1)
+        val eighthW = (capW / 8).coerceAtLeast(1)
+        val eighthH = (capH / 8).coerceAtLeast(1)
+
         repeat(2) {
             val full = cache.ensureVolatileCapture(gc, capW, capH) ?: return false
+            val down1 = cache.ensureVolatileDown1(gc, halfW, halfH) ?: return false
+            val down2 = if (blurPx > 4f) cache.ensureVolatileDown2(gc, quarterW, quarterH) ?: return false else null
+            val down3 = if (blurPx > 12f) cache.ensureVolatileDown3(gc, eighthW, eighthH) ?: return false else null
+
             val fg = full.createGraphics()
             try {
                 fg.composite = AlphaComposite.Src
@@ -217,30 +289,37 @@ object SwingHardwareBackdropBlurRenderer {
             }
             if (full.contentsLost()) return@repeat
 
-            val snapshot = try {
-                full.snapshot
-            } catch (_: Throwable) {
-                null
-            } ?: return false
-            val (outBmp, pixels) = cache.ensureFallback(capW, capH)
-            snapshot.getRGB(0, 0, capW, capH, pixels, 0, capW)
-            snapshot.flush()
+            blitVolatilePass(full, down1)
+            if (down2 != null) {
+                blitVolatilePass(down1, down2)
+                if (down3 != null) {
+                    blitVolatilePass(down2, down3)
+                    blitVolatilePass(down3, down2)
+                }
+                blitVolatilePass(down2, down1)
+            }
 
-            FastBackdropBlurKernel.applyBackdropToArgbRegion(
-                filter = filter,
-                argbPixels = pixels,
-                bufferWidth = capW,
-                bufferHeight = capH,
-                regionX = region.regionX,
-                regionY = region.regionY,
-                regionWidth = w,
-                regionHeight = h,
-                cornerRadiusPx = 0f
-            )
-            outBmp.setRGB(0, 0, capW, capH, pixels, 0, capW)
+            if (down1.contentsLost() || down2?.contentsLost() == true || down3?.contentsLost() == true) {
+                return@repeat
+            }
 
-            drawCroppedBackdrop(g2, outBmp, region, w, h, cornerRadiusPx, cornerRadii)
-            return true
+            val sx1 = ((region.regionX * halfW) / capW).coerceIn(0, halfW - 1)
+            val sy1 = ((region.regionY * halfH) / capH).coerceIn(0, halfH - 1)
+            val sx2 = (((region.regionX + w) * halfW) / capW).coerceIn(sx1 + 1, halfW)
+            val sy2 = (((region.regionY + h) * halfH) / capH).coerceIn(sy1 + 1, halfH)
+
+            val clipped = g2.create() as Graphics2D
+            try {
+                clipped.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                clipped.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                applyRoundedClip(clipped, w, h, cornerRadiusPx, cornerRadii)
+                clipped.drawImage(down1, 0, 0, w, h, sx1, sy1, sx2, sy2, null)
+            } finally {
+                clipped.dispose()
+            }
+            if (!down1.contentsLost()) {
+                return true
+            }
         }
         return false
     }

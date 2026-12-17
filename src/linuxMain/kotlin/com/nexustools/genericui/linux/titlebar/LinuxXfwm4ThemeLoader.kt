@@ -6,6 +6,7 @@ import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.linux.LinuxPosixPaths
 import com.nexustools.genericui.style.color.RgbaColor
+import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.toKString
 import platform.posix.getenv
 
@@ -136,6 +137,7 @@ object LinuxXfwm4ThemeLoader {
                 try {
                     LinuxXpmPixmapDecoder.decode(xpmBytes.decodeToString(), symbolicColors)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     errors.add("$stem.xpm: ${t.message ?: t::class.simpleName}")
                     null
                 }
@@ -145,6 +147,7 @@ object LinuxXfwm4ThemeLoader {
                 try {
                     decodePngSprite(pngBytes)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     errors.add("$stem.png: ${t.message ?: t::class.simpleName}")
                     null
                 }

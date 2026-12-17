@@ -31,7 +31,7 @@ import kotlin.math.roundToInt
  * via Qt 6 `QPainter` (`Format_ARGB32_Premultiplied`), honoring [ObjectFit], tinting, antialiasing,
  * foreground [CssFilter], and fallback text.
  */
-open class KdeImageNativeImpl(
+internal open class KdeImageNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeImageWidget")
 ) : DesktopImageNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

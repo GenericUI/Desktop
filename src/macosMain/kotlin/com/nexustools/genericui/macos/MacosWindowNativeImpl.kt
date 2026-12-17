@@ -30,6 +30,12 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
 ) {
     private var suppressHostSync: Boolean = false
 
+    init {
+        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled) {
+            MacosNativeWindowHost.ensureHooksInstalled()
+        }
+    }
+
     override fun configureAsToolModalWindow(
         ownerWindow: WindowNativeImpl<*>?,
         showInTaskbar: Boolean,
@@ -107,7 +113,7 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
         menuBarMergesIntoTitleNavbar = false,
         defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
         prefersTranslucentCustomTitleBarBackdrop = true,
-        usesNativeClientTitleBarControls = true
+        usesNativeClientTitleBarControls = false
     )
 
     override fun setTitle(title: String) {

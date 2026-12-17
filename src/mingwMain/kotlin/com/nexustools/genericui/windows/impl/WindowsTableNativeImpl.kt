@@ -49,7 +49,7 @@ import kotlin.math.roundToInt
  * Retained Win32 ComCtl32 `"SysListView32"` (`LVS_REPORT`) implementation for `Table` / `DataGrid`,
  * supporting proportional `columnWeights`, extended double-buffered row selection, and gridlines.
  */
-class WindowsTableNativeImpl(
+internal class WindowsTableNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("SysListView32")
 ) : DesktopTableNativeImpl<Win32HwndHandle>(widget) {
 

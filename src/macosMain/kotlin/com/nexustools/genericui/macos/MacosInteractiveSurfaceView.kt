@@ -5,6 +5,8 @@ package com.nexustools.genericui.macos
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopInteractiveSurfaceSpec
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoDrawable
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoHost
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.enums.ui.ObjectFit
 import kotlinx.cinterop.ByteVar
@@ -27,7 +29,10 @@ import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.AppKit.NSEvent
+import platform.AppKit.NSImage
 import platform.AppKit.NSView
+import platform.AppKit.NSViewHeightSizable
+import platform.AppKit.NSViewWidthSizable
 import platform.CoreFoundation.CFDictionaryCreate
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFNumberCreate
@@ -57,8 +62,13 @@ import platform.CoreGraphics.kCGBitmapByteOrder32Big
 import platform.CoreGraphics.kCGBitmapByteOrder32Little
 import platform.CoreGraphics.kCGColorSpaceSRGB
 import platform.Foundation.CFBridgingRelease
+import platform.Foundation.NSData
+import platform.Foundation.NSFileManager
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSRect
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSUUID
+import platform.Foundation.dataWithContentsOfFile
 import platform.IOSurface.IOSurfaceCreate
 import platform.IOSurface.IOSurfaceGetBaseAddress
 import platform.IOSurface.IOSurfaceGetBytesPerRow
@@ -174,6 +184,18 @@ internal class MacosInteractiveSurfaceView(
     private var cachedInteractionController: MacosViewInteractionController? = null
     private var lastNotifiedSurfaceW: Int = 0
     private var lastNotifiedSurfaceH: Int = 0
+    private var embeddedVideoView: NSView? = null
+    private var nativeVideoActiveHint: Boolean = false
+    private var viewDisposedForVideo: Boolean = false
+    private var lastDrawablePxW: Int = -1
+    private var lastDrawablePxH: Int = -1
+    private var onDrawableChangedListener: ((DesktopNativeVideoDrawable?) -> Unit)? = null
+    private var onDrawableResizedListener: ((widthPx: Int, heightPx: Int) -> Unit)? = null
+    private var onBeforeDisposeListener: (() -> Unit)? = null
+    internal var nativeSnapshotProvider: ((String) -> Boolean)? = null
+    internal var suppressEmbeddedSubviewTracking: Boolean = false
+    val hoverInteractionController: MacosViewInteractionController?
+        get() = resolveLeafInteractionController()
 
     private fun resolveLeafInteractionController(): MacosViewInteractionController? {
         if (containerOwner != null) return null
@@ -308,6 +330,37 @@ internal class MacosInteractiveSurfaceView(
             slot.ioSurface?.rawValue?.toLong() ?: slot.nativeBuffer?.rawValue?.toLong()
         } ?: 0L
 
+    internal val videoHost: DesktopNativeVideoHost = object : DesktopNativeVideoHost {
+        override val hasNativeEmbeddedSurface: Boolean
+            get() = this@MacosInteractiveSurfaceView.hasNativeEmbeddedSurface
+
+        override fun currentDrawable(): DesktopNativeVideoDrawable? =
+            this@MacosInteractiveSurfaceView.currentDrawable()
+
+        override fun currentDrawableSizePx(): Pair<Int, Int> =
+            this@MacosInteractiveSurfaceView.currentDrawableSizePx()
+
+        override fun setOnDrawableChanged(listener: ((DesktopNativeVideoDrawable?) -> Unit)?) {
+            onDrawableChangedListener = listener
+        }
+
+        override fun setOnDrawableResized(listener: ((widthPx: Int, heightPx: Int) -> Unit)?) {
+            onDrawableResizedListener = listener
+        }
+
+        override fun setOnBeforeDispose(listener: (() -> Unit)?) {
+            onBeforeDisposeListener = listener
+        }
+
+        override fun setNativeVideoActive(active: Boolean) {
+            this@MacosInteractiveSurfaceView.setNativeVideoActive(active)
+        }
+
+        override fun setNativeSnapshotProvider(provider: ((outputPngPath: String) -> Boolean)?) {
+            nativeSnapshotProvider = provider
+        }
+    }
+
     init {
         setWantsLayer(true)
         layer?.masksToBounds = true
@@ -315,8 +368,121 @@ internal class MacosInteractiveSurfaceView(
         surfaceContentLayer.contentsGravity = kCAGravityResizeAspect
         surfaceContentLayer.frame = bounds
         layer?.insertSublayer(surfaceContentLayer, atIndex = 0u)
+        surfaceWidget.nativeVideoHost = videoHost
         syncStageBackdropColor()
         syncSurfaceContentLayerBounds()
+    }
+
+    val hasNativeEmbeddedSurface: Boolean
+        get() = embeddedVideoView != null || nativeVideoActiveHint
+
+    fun currentDrawable(): DesktopNativeVideoDrawable? {
+        if (viewDisposedForVideo || surfaceWidget.disposed) return null
+        return DesktopNativeVideoDrawable.MacosNsView(this.objcPtr().toLong())
+    }
+
+    fun currentDrawableSizePx(): Pair<Int, Int> {
+        val scale = (window?.backingScaleFactor ?: 1.0).coerceAtLeast(1.0)
+        return bounds.useContents {
+            (size.width * scale).roundToInt().coerceAtLeast(0) to
+                (size.height * scale).roundToInt().coerceAtLeast(0)
+        }
+    }
+
+    fun setNativeVideoActive(active: Boolean) {
+        MacosAppKitDispatch.onMainOrDefer {
+            if (nativeVideoActiveHint == active) return@onMainOrDefer
+            nativeVideoActiveHint = active
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            try {
+                surfaceContentLayer.hidden = hasNativeEmbeddedSurface
+                if (active) {
+                    surfaceContentLayer.contents = null
+                }
+            } finally {
+                CATransaction.commit()
+            }
+            MacosNativeWindowHost.syncHostVBlankWatcher()
+            window?.let { MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(it, force = true) }
+        }
+    }
+
+    internal fun notifyBeforeDispose() {
+        if (viewDisposedForVideo) return
+        viewDisposedForVideo = true
+        onBeforeDisposeListener?.invoke()
+    }
+
+    internal fun captureNativeSnapshotCgImage(): CGImageRef? {
+        val provider = nativeSnapshotProvider ?: return null
+        if (!hasNativeEmbeddedSurface) return null
+        val tmpPath = "${NSTemporaryDirectory()}/genericui-vlc-snap-${NSUUID.UUID().UUIDString}.png"
+        return try {
+            if (!provider.invoke(tmpPath)) return null
+            val data = NSData.dataWithContentsOfFile(tmpPath) ?: return null
+            val image = NSImage(data = data)
+            val cg = image.CGImageForProposedRect(null, context = null, hints = null)
+            cg?.let { CGImageRetain(it) }
+        } finally {
+            NSFileManager.defaultManager.removeItemAtPath(tmpPath, error = null)
+        }
+    }
+
+    override fun didAddSubview(subview: NSView) {
+        super.didAddSubview(subview)
+        if (suppressEmbeddedSubviewTracking) return
+        embeddedVideoView = subview
+        subview.setFrame(bounds)
+        subview.setAutoresizingMask(NSViewWidthSizable or NSViewHeightSizable)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        try {
+            surfaceContentLayer.hidden = true
+        } finally {
+            CATransaction.commit()
+        }
+        MacosNativeWindowHost.syncHostVBlankWatcher()
+        window?.let { MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(it, force = true) }
+    }
+
+    override fun willRemoveSubview(subview: NSView) {
+        super.willRemoveSubview(subview)
+        if (suppressEmbeddedSubviewTracking) return
+        if (isSameObjcObject(subview, embeddedVideoView)) {
+            embeddedVideoView = null
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            try {
+                surfaceContentLayer.hidden = nativeVideoActiveHint
+            } finally {
+                CATransaction.commit()
+            }
+            MacosNativeWindowHost.syncHostVBlankWatcher()
+            window?.let { MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(it, force = true) }
+        }
+    }
+
+    override fun viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        MacosNativeWindowHost.stageTopologyVersion++
+        val win = window
+        if (win != null) {
+            embeddedVideoView?.setFrame(bounds)
+            val (pxW, pxH) = currentDrawableSizePx()
+            if (pxW > 0 && pxH > 0 && (pxW != lastDrawablePxW || pxH != lastDrawablePxH)) {
+                lastDrawablePxW = pxW
+                lastDrawablePxH = pxH
+                onDrawableResizedListener?.invoke(pxW, pxH)
+            }
+            onDrawableChangedListener?.invoke(currentDrawable())
+            MacosNativeWindowHost.syncHostVBlankWatcher()
+            if (hasNativeEmbeddedSurface) {
+                MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(win, force = true)
+            }
+        } else {
+            MacosNativeWindowHost.syncHostVBlankWatcher()
+        }
     }
 
     internal fun currentSurfaceContentLayerFrame(): CValue<NSRect> = surfaceContentLayer.frame
@@ -447,6 +613,7 @@ internal class MacosInteractiveSurfaceView(
 
     override fun setFrame(frame: CValue<NSRect>) {
         super.setFrame(frame)
+        embeddedVideoView?.setFrame(bounds)
         syncSurfaceContentLayerBounds()
         syncStageBackdropColor()
         val (fw, fh) = bounds.useContents { size.width.roundToInt() to size.height.roundToInt() }
@@ -455,10 +622,17 @@ internal class MacosInteractiveSurfaceView(
             lastNotifiedSurfaceH = fh
             currentSpec()?.resizeSurface?.invoke(fw, fh)
         }
+        val (pxW, pxH) = currentDrawableSizePx()
+        if (pxW > 0 && pxH > 0 && (pxW != lastDrawablePxW || pxH != lastDrawablePxH)) {
+            lastDrawablePxW = pxW
+            lastDrawablePxH = pxH
+            onDrawableResizedListener?.invoke(pxW, pxH)
+        }
     }
 
     override fun layout() {
         super.layout()
+        embeddedVideoView?.setFrame(bounds)
         syncSurfaceContentLayerBounds()
     }
 
@@ -539,6 +713,7 @@ internal class MacosInteractiveSurfaceView(
     fun currentSwapCount(): Long = currentSpec()?.swapCount?.invoke() ?: -1L
 
     fun hasNewFramePending(): Boolean {
+        if (hasNativeEmbeddedSurface) return false
         val spec = currentSpec() ?: return false
         val swap = spec.swapCount.invoke()
         return swap > 0L && swap != lastPresentedSwapCount
@@ -547,6 +722,9 @@ internal class MacosInteractiveSurfaceView(
     fun presentLatestFrame(forceRefresh: Boolean = false, timestampMs: Double? = null): Boolean {
         val spec = surfaceWidget.interactiveSurfaceSpec ?: return false
         syncStageBackdropColor()
+        if (hasNativeEmbeddedSurface) {
+            return false
+        }
         syncSurfaceContentLayerBounds()
         val swap = spec.swapCount.invoke()
         spec.dispatchBeforePresentFrame(swap, timestampMs)
@@ -557,6 +735,9 @@ internal class MacosInteractiveSurfaceView(
             return false
         }
 
+        if (swap == 0L || swap < lastPresentedSwapCount) {
+            lastPresentedSwapCount = -1L
+        }
         if (!forceRefresh && swap == lastPresentedSwapCount && ringSlots[ringCursor].hasContent()) {
             return false
         }
@@ -888,6 +1069,13 @@ internal class MacosInteractiveSurfaceView(
     }
 
     fun disposeResources() {
+        notifyBeforeDispose()
+        nativeVideoActiveHint = false
+        embeddedVideoView = null
+        nativeSnapshotProvider = null
+        onDrawableChangedListener = null
+        onDrawableResizedListener = null
+        onBeforeDisposeListener = null
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         try {

@@ -36,6 +36,8 @@ class GtkWidgetHandle(
     var resolvedZIndex: Int = 0
     var cssTransform: CssTransform? = null
     var hasCustomSurfaceBackground: Boolean = false
+    internal var hasKeyListenersAttached: Boolean = false
+    internal var attachedControllerMask: Int = 0
     var customLayoutController: DesktopContainerLayoutController? = null
     var ownerImpl: Any? = null
     var widgetMaterializer: (() -> COpaquePointer?)? = null

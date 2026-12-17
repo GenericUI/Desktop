@@ -57,7 +57,7 @@ internal class MacosComboBoxDelegate(
  * macOS AppKit retained implementation of [DesktopSelectNativeImpl] supporting both persistent
  * `NSPopUpButton` dropdown selects and editable `NSComboBox` controls (`data-control-variant="combobox"`).
  */
-class MacosSelectNativeImpl(
+internal class MacosSelectNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopSelectNativeImpl<MacosViewHandle>(nativeWidget) {
 

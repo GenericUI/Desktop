@@ -9,7 +9,7 @@ import com.nexustools.genericui.windows.Win32HwndHandle
  * Retained Win32 `HMENU` submenu container descriptor for [WindowsMenuBarNativeImpl] and
  * [WindowsContextMenuNativeImpl].
  */
-class WindowsMenuNativeImpl(
+internal class WindowsMenuNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Win32HMenu")
 ) : DesktopMenuNativeImpl<Win32HwndHandle>(widget) {
 

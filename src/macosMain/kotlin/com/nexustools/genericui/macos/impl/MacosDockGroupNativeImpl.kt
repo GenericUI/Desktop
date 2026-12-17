@@ -19,7 +19,7 @@ import com.nexustools.genericui.style.css.CssTransform
 /**
  * macOS AppKit retained [NSView] implementation of [DesktopDockGroupNativeImpl].
  */
-class MacosDockGroupNativeImpl(
+internal class MacosDockGroupNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopDockGroupNativeImpl<MacosViewHandle>(nativeWidget) {
 

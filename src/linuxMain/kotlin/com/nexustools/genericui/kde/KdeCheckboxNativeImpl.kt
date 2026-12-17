@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  * - Qt6 **`QRadioButton`** when `radioStyle == true`,
  * - Qt6 **`QCheckBox`** otherwise.
  */
-class KdeCheckboxNativeImpl(
+internal class KdeCheckboxNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QCheckBox"),
     switchStyle: Boolean = false,
     radioStyle: Boolean = false
@@ -107,7 +107,7 @@ class KdeCheckboxNativeImpl(
         val trackY = ((h - trackH) / 2.0).coerceAtLeast(0.0)
         val radius = trackH / 2.0
 
-        val bType = getType()?.takeIf { it != BootstrapType.NONE } ?: BootstrapType.PRIMARY
+        val bType = styleSnapshot.type?.takeIf { it != BootstrapType.NONE } ?: BootstrapType.PRIMARY
         val activeColor = BootstrapColorPalette.resolveColor(bType, isDark)
         val inactiveTrack = if (isDark) RgbaColor(70, 76, 82) else RgbaColor(190, 196, 202)
         val trackCol = if (checkedState) activeColor else inactiveTrack
@@ -146,7 +146,7 @@ class KdeCheckboxNativeImpl(
                     (w - trackW - 8.0).coerceAtLeast(0.0),
                     h.toDouble(),
                     color = fg,
-                    fontSizePx = lastComputedStyle?.fontSize?.resolvePx() ?: 14f,
+                    fontSizePx = if (acceptsTypographyStyles()) (lastComputedStyle?.fontSize?.resolvePx() ?: 14f) else 14f,
                     alignmentFlags = KdeDynamicBindings.ALIGN_LEFT or KdeDynamicBindings.ALIGN_VCENTER
                 )
             }

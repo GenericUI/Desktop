@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE data table widget backed by Qt 6 **`QTableWidget`** with Breeze styling,
  * automatic header sizing, read-only cells, and alternating row stripes.
  */
-open class KdeTableNativeImpl(
+internal open class KdeTableNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QTableWidget")
 ) : DesktopTableNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

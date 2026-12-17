@@ -16,7 +16,7 @@ import platform.windows.InvalidateRect
  * supporting backgrounds, multi-stop gradients, rounded SDF clipping, borders, box shadows, focus
  * rings, and all 10 `filter` / `backdrop-filter` operations.
  */
-class WindowsStyledContainerNativeImpl(
+internal class WindowsStyledContainerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIStyledContainerW"),
     classPrefix: String = "styled-container",
     tagName: String = "genericui:styled-container"

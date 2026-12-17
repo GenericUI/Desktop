@@ -15,7 +15,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE hierarchical tree widget backed by Qt 6 **`QTreeWidget`** and native
  * `QTreeWidgetItem` subtrees, supporting lazy child loading, selection, and double-click signals.
  */
-open class KdeTreeViewNativeImpl(
+internal open class KdeTreeViewNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QTreeWidget")
 ) : DesktopTreeViewNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

@@ -16,7 +16,7 @@ import kotlinx.cinterop.COpaquePointer
 /**
  * Retained GTK4 spinner mounting Libadwaita `AdwSpinner` (or `GtkSpinner` fallback on older runtimes).
  */
-class GtkSpinnerNativeImpl(
+internal class GtkSpinnerNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("AdwSpinner"),
     classPrefix: String = "spinner"
 ) : DesktopSpinnerNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -69,5 +69,7 @@ class GtkSpinnerNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 }

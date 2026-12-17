@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
 /**
  * Retained Win32 ComCtl32 `"msctls_progress32"` progress bar (`PBS_SMOOTH` / `PBS_MARQUEE`).
  */
-class WindowsProgressBarNativeImpl(
+internal class WindowsProgressBarNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("msctls_progress32")
 ) : DesktopProgressBarNativeImpl<Win32HwndHandle>(widget) {
 

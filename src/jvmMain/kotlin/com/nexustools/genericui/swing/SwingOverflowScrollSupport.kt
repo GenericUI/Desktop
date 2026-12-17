@@ -34,7 +34,7 @@ import kotlin.math.roundToInt
  * lazy `JScrollBar` attachment, scrollbar gutter reservation, padding-box + rounded-corner clipping,
  * unclipped `VISIBLE` child painting & hit-testing, and `MouseWheelEvent` parent chaining.
  */
-class SwingOverflowScrollSupport(
+internal class SwingOverflowScrollSupport(
     private val owner: SwingBaseContainerNativeImpl,
     private val hostPanel: JComponent,
     initialOverflowX: OverflowBehavior = OverflowBehavior.HIDDEN,

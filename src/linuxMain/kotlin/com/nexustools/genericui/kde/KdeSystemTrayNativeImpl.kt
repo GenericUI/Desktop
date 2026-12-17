@@ -15,19 +15,24 @@ import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.linux.LinuxReentrantLock
+import com.nexustools.genericui.linux.LinuxResourceResolverImpl
+import com.nexustools.genericui.linux.LinuxTabIconHelper
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.net.GenericUiHttpClient
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import platform.posix.fprintf
+import platform.posix.stderr
 
 /**
  * KDE Plasma / Qt6 system tray implementation using native KF6 **`KStatusNotifierItem`**
  * (`libKF6StatusNotifierItem.so.6` via D-Bus SNI protocol with zero mouse polling) and
  * automatic graceful fallback to **`QSystemTrayIcon`** when `KStatusNotifierItem` is absent.
  */
-class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
+internal class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     isSupported = true
 ) {
 
@@ -40,7 +45,7 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     private var iconLoadJob: Job? = null
 
     init {
-        activeTrayInstances.add(this)
+        companionLock.withLock { activeTrayInstances.add(this) }
     }
 
     val isUsingKStatusNotifierItem: Boolean
@@ -65,7 +70,9 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                         syncTrayOnUi()
                     }
                 },
-                onError = {}
+                onError = { err ->
+                    fprintf(stderr, "KdeSystemTrayNativeImpl: async icon load failed for '%s': %s\n", trimmed, err.message ?: err.toString())
+                }
             )
         }
     }
@@ -159,7 +166,7 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                 sni = sni,
                 title = badgeText?.takeIf { it.isNotBlank() } ?: GenericUI.applicationName,
                 tooltip = tip,
-                iconName = if (pngBytes == null && !iconSource.isNullOrBlank() && !iconSource.contains('/')) iconSource else null,
+                iconName = if (pngBytes == null && !iconSource.isNullOrBlank() && !iconSource.contains('/') && !iconSource.contains(':')) iconSource else null,
                 menu = menuHandle,
                 visible = true
             )
@@ -185,6 +192,7 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         val existing = lock.withLock { qMenuPtr }
         if (menuImpl == null) return existing
         val menu = existing ?: KdeDynamicBindings.createQMenu(null).also { created ->
+            KdeVTableBridge.attachWidgetHooks(created, KdeVTableBridge.HOOK_LIFECYCLE) {}
             lock.withLock { qMenuPtr = created }
         }
         KdeDynamicBindings.clearMenu(menu)
@@ -226,23 +234,52 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
 
     private fun resolveTrayIconPngBytes(pathOrUrl: String?): ByteArray? {
         if (pathOrUrl.isNullOrBlank()) return null
-        val src = when {
-            pathOrUrl.startsWith("data:", ignoreCase = true) ||
-                pathOrUrl.startsWith("http://", ignoreCase = true) ||
-                pathOrUrl.startsWith("https://", ignoreCase = true) ||
-                pathOrUrl.startsWith("file://", ignoreCase = true) -> ImageSource.fromUrl(pathOrUrl)
-            pathOrUrl.startsWith("/") -> ImageSource.fromFile(pathOrUrl)
-            else -> ImageSource.fromResource(pathOrUrl)
+        val trimmed = pathOrUrl.trim()
+        val createdFactoryResolver = GenericUI.activeFactory?.createResourceResolver()
+        val resolver = (createdFactoryResolver as? LinuxResourceResolverImpl) ?: LinuxResourceResolverImpl()
+        val embeddedPair = try {
+            resolver.parseEmbeddedResourceKey(trimmed)?.let { (group, key) ->
+                resolver.lookupEmbeddedResourceBytes(group, key)?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                    key to bytes
+                }
+            }
+        } finally {
+            if (createdFactoryResolver != null && createdFactoryResolver !== resolver) {
+                createdFactoryResolver.dispose()
+            }
+            resolver.dispose()
         }
+        val src = when {
+            embeddedPair != null -> {
+                val (key, bytes) = embeddedPair
+                val fmt = if (key.endsWith("_svg", ignoreCase = true) || key.endsWith(".svg", ignoreCase = true)) {
+                    ImageFormat.SVG
+                } else {
+                    ImageFormat.detectFromHeader(bytes)
+                }
+                ImageSource.fromBytes(bytes, fmt)
+            }
+            trimmed.startsWith("data:", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("file://", ignoreCase = true) -> ImageSource.fromUrl(trimmed)
+            trimmed.startsWith("/") -> ImageSource.fromFile(trimmed)
+            else -> ImageSource.fromResource(trimmed)
+        }
+        val codec = ImageLoader.activeNativeCodec ?: LinuxTabIconHelper.ensureLinuxImageCodec()
         val decoded = try {
-            ImageLoader.activeNativeCodec?.decode(src, ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true))
+            codec.decode(src, ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true))
                 ?: ImageLoader.load(src, ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            fprintf(stderr, "KdeSystemTrayNativeImpl: failed to decode tray icon '%s': %s\n", trimmed, t.message ?: t.toString())
             null
         } ?: return null
         return try {
             ImageLoader.encode(decoded, ImageEncodeOptions(format = ImageFormat.PNG))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            fprintf(stderr, "KdeSystemTrayNativeImpl: failed to encode tray icon '%s': %s\n", trimmed, t.message ?: t.toString())
             null
         }
     }
@@ -250,7 +287,7 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     override fun dispose() {
         iconLoadJob?.cancel()
         iconLoadJob = null
-        activeTrayInstances.remove(this)
+        companionLock.withLock { activeTrayInstances.remove(this) }
         val (sni, tray, menu) = lock.withLock {
             val s = sniPtr
             val t = qTrayPtr
@@ -281,10 +318,11 @@ class KdeSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     }
 
     companion object {
+        private val companionLock = LinuxReentrantLock()
         private val activeTrayInstances = LinkedHashSet<KdeSystemTrayNativeImpl>()
 
         fun disposeAll() {
-            val copy = activeTrayInstances.toList()
+            val copy = companionLock.withLock { activeTrayInstances.toList() }
             for (tray in copy) {
                 tray.dispose()
             }

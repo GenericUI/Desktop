@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE context popup menu backed by Qt 6 **`QMenu`**, popped up globally via
  * `QMenu::popup` relative to the anchor widget or cursor coordinates.
  */
-open class KdeContextMenuNativeImpl(
+internal open class KdeContextMenuNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QMenu_Context")
 ) : DesktopContextMenuNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

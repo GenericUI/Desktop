@@ -10,6 +10,7 @@ import com.nexustools.genericui.desktop.widget.DesktopScrollViewNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopStyledComponentNativeImpl
 import com.nexustools.genericui.enums.bootstrap.*
 import com.nexustools.genericui.enums.css.*
+import com.nexustools.genericui.enums.ui.GlassSurfaceStyle
 import com.nexustools.genericui.enums.ui.Orientation
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerEvent
@@ -65,6 +66,9 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     private var focusableState: Boolean = true
     private var explicitPadding: EdgeInsets? = null
     private var explicitMargin: EdgeInsets? = null
+    private var cachedCustomStyleEngineTreeVer: Long = -1L
+    private var cachedCustomStyleEngineVer: Long = -1L
+    private var cachedCustomStyleEngineValue: Boolean = false
 
     var antialiasing: Boolean = true
         set(value) {
@@ -81,6 +85,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     protected var onPointerEnterListener: ((PointerEvent) -> Unit)? = null
     protected var onPointerLeaveListener: ((PointerEvent) -> Unit)? = null
     protected var onWheelListener: ((WheelEvent) -> Unit)? = null
+    internal fun hasWheelListenerAttached(): Boolean = onWheelListener != null
     protected var onKeyDownListener: ((KeyEvent) -> Unit)? = null
     protected var onKeyUpListener: ((KeyEvent) -> Unit)? = null
 
@@ -267,6 +272,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     internal var layoutComputedStyleVersion: Long = 0L
     internal var structuralLayoutComputedStyleVersion: Long = 0L
     internal var structuralCompStyleVersion: Long = 0L
+    private var cachedVpDep: Boolean = false
+    private var cachedVpDepCompVer: Long = -1L
+    private var cachedVpDepLayoutVer: Long = -1L
+    private var cachedVpDepAttrVer: Long = -1L
     private var hasSyncedCompStyleOnce: Boolean = false
     private var lastCompNonBoxLow: Long = 0L
     private var lastCompNonBoxHigh: Long = 0L
@@ -290,15 +299,21 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     // Retained Native Widget Lifecycle Hooks
     // -------------------------------------------------------------------------
 
-    protected open fun onNativeBoundsChanged(rect: Rect) {}
+    protected open fun onNativeBoundsChanged(rect: Rect) {
+        nativeWidget.onUnhandledBoundsChanged(rect)
+    }
 
-    protected open fun onNativeVisibilityChanged(visible: Boolean) {}
+    protected open fun onNativeVisibilityChanged(visible: Boolean) {
+        nativeWidget.onUnhandledVisibilityChanged(visible)
+    }
 
     protected open fun onNativeEnabledChanged(enabled: Boolean) {}
 
     protected open fun onNativeFocusableChanged(focusable: Boolean) {}
 
-    protected open fun onNativeOpacityChanged(opacity: Float) {}
+    protected open fun onNativeOpacityChanged(opacity: Float) {
+        nativeWidget.onUnhandledOpacityChanged(opacity)
+    }
 
     protected open fun onNativeTooltipChanged(tooltip: String?) {}
 
@@ -308,11 +323,47 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
     protected open fun onNativeZIndexChanged(zIndex: Int) {}
 
-    protected open fun onNativeTransformChanged(transform: CssTransform?) {}
+    protected open fun onNativeTransformChanged(transform: CssTransform?) {
+        nativeWidget.onUnhandledTransformChanged(transform)
+    }
 
     protected open fun onNativeStyleSynced() {}
 
     protected open fun onNativeInputListenersChanged() {}
+
+    open val participatesInGlassUnderscroll: Boolean
+        get() = false
+
+    open fun onAutoGlassContentInsetsChanged(
+        topPx: Float,
+        bottomPx: Float,
+        leftPx: Float,
+        rightPx: Float
+    ) {}
+
+    val glassSurfaceStyle: GlassSurfaceStyle
+        get() = nativeWidget.glassSurfaceStyle
+
+    val glassSurfaceCornerRadiusPx: Float?
+        get() = nativeWidget.glassSurfaceCornerRadiusPx
+
+    val isFloatingGlassChrome: Boolean
+        get() = nativeWidget.isFloatingGlassChrome
+
+    override fun setGlassSurfaceAppearance(
+        style: GlassSurfaceStyle,
+        cornerRadiusPx: Float?,
+        isFloatingChrome: Boolean
+    ) {
+        val floatingChanged = nativeWidget.isFloatingGlassChrome != isFloatingChrome
+        nativeWidget.glassSurfaceStyle = style
+        nativeWidget.glassSurfaceCornerRadiusPx = cornerRadiusPx
+        nativeWidget.isFloatingGlassChrome = isFloatingChrome
+        if (floatingChanged) {
+            nativeWidget.bumpAttrMutationVersion()
+            nativeWidget.notifyTreeInvalidated(visualOnly = false)
+        }
+    }
 
     fun notifyHostThemeChanged() {
         onNativeStyleSynced()
@@ -367,6 +418,14 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
 
     internal fun setOpacityInternal(opacity: Float, notifyTree: Boolean = true) {
         applyResolvedOpacity(opacity, notifyTree = notifyTree)
+    }
+
+    internal fun notifyAttachedToParentContainer() {
+        val zIdx = nativeWidget.effectiveZIndex()
+        lastEffectiveZIndex = zIdx
+        if (zIdx != 0) {
+            onNativeZIndexChanged(zIdx)
+        }
     }
 
     protected fun applyResolvedOpacity(opacity: Float, notifyTree: Boolean = false) {
@@ -447,6 +506,14 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     }
 
     fun hasClickListener(): Boolean = onClickListener != null
+
+    fun hasPrimaryPointerPressOrClickListener(): Boolean =
+        onClickListener != null ||
+            onDoubleClickListener != null ||
+            onPointerDownListener != null ||
+            onPointerUpListener != null
+
+    fun hasContextMenuListener(): Boolean = onContextMenuListener != null
 
     fun hasPointerListeners(): Boolean =
         onPointerDownListener != null ||
@@ -588,10 +655,65 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
+    internal fun invokeDirectPointerDown(event: PointerEvent) {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onPointerDownListener?.invoke(event)
+        }
+    }
+
+    internal fun invokeDirectPointerMove(event: PointerEvent) {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onPointerMoveListener?.invoke(event)
+        }
+    }
+
+    internal fun invokeDirectPointerUp(event: PointerEvent) {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onPointerUpListener?.invoke(event)
+        }
+    }
+
+    internal fun invokeDirectClick() {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onClickListener?.invoke()
+        }
+    }
+
+    internal fun invokeDirectDoubleClick() {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onDoubleClickListener?.invoke()
+        }
+    }
+
+    internal fun invokeDirectContextMenu(event: PointerEvent) {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onContextMenuListener?.invoke(event)
+        }
+    }
+
+    internal fun invokeDirectWheel(event: WheelEvent) {
+        if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
+            onWheelListener?.invoke(event)
+        }
+    }
+
+    internal fun invokeDirectKeyDown(event: KeyEvent) {
+        if (nativeWidget.enabled) {
+            onKeyDownListener?.invoke(event)
+        }
+    }
+
+    internal fun invokeDirectKeyUp(event: KeyEvent) {
+        if (nativeWidget.enabled) {
+            onKeyUpListener?.invoke(event)
+        }
+    }
+
     override val isDisposed: Boolean
         get() = nativeWidget.disposed
 
     override fun dispose() {
+        DesktopNativeWidget.setViewportDependentWidget(nativeWidget, false)
         nativeWidget.disposed = true
         nativeWidget.clearChildWidgets()
     }
@@ -947,6 +1069,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
                 if (noNonBoxProps || trackedMatch) {
                     lastComponentStyle = style
                     nativeWidget.putQuietVisualAttr("componentStyle", style)
+                    syncViewportDependencyRegistration()
                     val hadStyleW = attrs.containsKey("styleWidth")
                     val hadStyleH = attrs.containsKey("styleHeight")
                     val anyBoxChanged = updateBoxOffsetAttributes(style, lastComputedStyle)
@@ -1003,6 +1126,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         lastComponentStyle = style
         structuralCompStyleVersion++
         nativeWidget.attributes["componentStyle"] = style
+        syncViewportDependencyRegistration()
 
         if (acceptsAestheticSkinStyles()) {
             backgroundColorState = style.backgroundColor
@@ -1029,7 +1153,9 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             } else {
                 nativeWidget.attributes.remove("textColor")
             }
-            val resolvedFontSizePx = style.fontSize?.resolvePx()
+            val (vpW, vpH) = resolveViewportSizePx()
+            val vpCtx = CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+            val resolvedFontSizePx = style.fontSize?.resolvePx(vpCtx)
             if (resolvedFontSizePx != null) {
                 nativeWidget.attributes["fontSizePx"] = resolvedFontSizePx
             } else {
@@ -1047,34 +1173,43 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("fontWeight")
         }
 
-        if (style.accentColor != null) {
-            nativeWidget.attributes["accentColor"] = style.accentColor
+        if (acceptsAestheticSkinStyles()) {
+            if (style.accentColor != null) {
+                nativeWidget.attributes["accentColor"] = style.accentColor
+            } else {
+                nativeWidget.attributes.remove("accentColor")
+            }
+
+            if (style.borderColor != null) {
+                nativeWidget.attributes["borderColor"] = style.borderColor
+            } else {
+                nativeWidget.attributes.remove("borderColor")
+            }
+
+            val (vpW, vpH) = resolveViewportSizePx()
+            val vpCtx = CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+            val radiusPx = style.borderRadius?.topLeft?.resolvePx(vpCtx)
+            if (radiusPx != null) {
+                nativeWidget.attributes["borderRadiusPx"] = radiusPx
+            } else {
+                nativeWidget.attributes.remove("borderRadiusPx")
+            }
+
+            val fgFilter = style.filter ?: lastComputedStyle?.filter
+            if (fgFilter != null && !fgFilter.isNone) {
+                nativeWidget.attributes["cssFilter"] = fgFilter
+            } else {
+                nativeWidget.attributes.remove("cssFilter")
+            }
         } else {
             nativeWidget.attributes.remove("accentColor")
-        }
-
-        if (style.borderColor != null) {
-            nativeWidget.attributes["borderColor"] = style.borderColor
-        } else {
             nativeWidget.attributes.remove("borderColor")
-        }
-
-        val radiusPx = style.borderRadius?.topLeft?.resolvePx()
-        if (radiusPx != null) {
-            nativeWidget.attributes["borderRadiusPx"] = radiusPx
-        } else {
             nativeWidget.attributes.remove("borderRadiusPx")
+            nativeWidget.attributes.remove("cssFilter")
         }
 
         if (style.opacity != null) {
             applyResolvedOpacity(style.opacity!!, notifyTree = false)
-        }
-
-        val fgFilter = style.filter ?: lastComputedStyle?.filter
-        if (fgFilter != null && !fgFilter.isNone) {
-            nativeWidget.attributes["cssFilter"] = fgFilter
-        } else {
-            nativeWidget.attributes.remove("cssFilter")
         }
 
         if (style.cursor != null) {
@@ -1202,8 +1337,12 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         putOrRemove("overflowX", resolvedOverflowX)
         putOrRemove("overflowY", resolvedOverflowY)
 
+        val prevZIndexAttr = nativeWidget.attributes["zIndex"]
         val resolvedZIndex = comp?.zIndex ?: sheet?.zIndex
         putOrRemove("zIndex", resolvedZIndex)
+        if (prevZIndexAttr != nativeWidget.attributes["zIndex"]) {
+            nativeWidget.bumpAttrMutationVersion()
+        }
 
         val resolvedTransform = (comp?.transform ?: sheet?.transform)?.takeIf { !it.isIdentity }
         nativeWidget.attributes.remove("transform2D")
@@ -1250,9 +1389,11 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             ?: comp?.cursor
             ?: sheet?.cursor
         applyCursor(cursor = resolvedCursor, fallbackCssString = null)
-        if (nativeWidget.attributes["cursor"] != prevCursorAttr ||
-            nativeWidget.attributes["customCursor"] != prevCustomCursorAttr ||
-            nativeWidget.attributes["pointerEvents"] != prevPointerEventsAttr
+        if (nativeWidget.bounds.width > 0 && nativeWidget.bounds.height > 0 && (
+                nativeWidget.attributes["cursor"] != prevCursorAttr ||
+                    nativeWidget.attributes["customCursor"] != prevCustomCursorAttr ||
+                    nativeWidget.attributes["pointerEvents"] != prevPointerEventsAttr
+                )
         ) {
             DesktopNativeWidget.onCursorUpdated?.invoke()
         }
@@ -1396,28 +1537,19 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             }
         }
         val local = nativeWidget.bounds
-        val selfImpl = nativeWidget.attributes["nativeImpl"]
-        if (selfImpl is DesktopWindowNativeImpl<*> ||
-            selfImpl is DesktopDialogWindowNativeImpl<*> ||
-            selfImpl is DesktopDockWindowNativeImpl<*> ||
-            nativeWidget.attributes["genericuiWindowRootHost"] == true
-        ) {
+        if (nativeWidget.isWindowRootHostFlag) {
             return local
         }
         var wx = local.x
         var wy = local.y
         var anc: DesktopNativeWidget? = nativeWidget.parentWidget
         while (anc != null) {
-            val ancImpl = anc.attributes["nativeImpl"]
-            if (ancImpl is DesktopWindowNativeImpl<*> ||
-                ancImpl is DesktopDialogWindowNativeImpl<*> ||
-                ancImpl is DesktopDockWindowNativeImpl<*> ||
-                anc.attributes["genericuiWindowRootHost"] == true
-            ) {
+            if (anc.isWindowRootHostFlag) {
                 wx += (anc.attributes["contentOffsetX"] as? Int) ?: 0
-                wy += (anc.attributes["contentOffsetY"] as? Int) ?: 0
+                wy += anc.contentOffsetY
                 break
             }
+            val ancImpl = anc.cachedNativeImpl
             wx += anc.bounds.x + ((anc.attributes["tabContentOffsetX"] as? Int) ?: 0)
             wy += anc.bounds.y + ((anc.attributes["tabContentOffsetY"] as? Int) ?: 0)
             when (ancImpl) {
@@ -1470,60 +1602,319 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
     }
 
+    /**
+     * Resolves the enclosing window or root host viewport dimensions packed into a single [Long]
+     * (`(width shl 32) or (height and 0xFFFFFFFFL)`), falling back to `1280x800` when unmounted.
+     */
+    internal fun resolveViewportSizePacked(): Long {
+        var cur: DesktopNativeWidget? = nativeWidget
+        var lastValidW = 0
+        var lastValidH = 0
+        while (cur != null) {
+            val bw = cur.bounds.width
+            val bh = cur.bounds.height
+            if (bw > 0 && bh > 0) {
+                lastValidW = bw
+                lastValidH = bh
+                if (cur.isWindowRootHostFlag) {
+                    return (bw.toLong() shl 32) or (bh.toLong() and 0xFFFFFFFFL)
+                }
+            }
+            cur = cur.parentWidget
+        }
+        if (lastValidW > 0 && lastValidH > 0) {
+            return (lastValidW.toLong() shl 32) or (lastValidH.toLong() and 0xFFFFFFFFL)
+        }
+        return (1280L shl 32) or 800L
+    }
+
+    /**
+     * Resolves the enclosing window or root host viewport dimensions in logical pixels, falling back
+     * to `1280x800` when the widget is unmounted or unmeasured.
+     */
+    fun resolveViewportSizePx(): Pair<Float, Float> {
+        val packed = resolveViewportSizePacked()
+        return ((packed ushr 32).toInt().toFloat()) to ((packed and 0xFFFFFFFFL).toInt().toFloat())
+    }
+
+    private fun isViewportSpacingLen(len: CssLength?): Boolean =
+        len != null && (len.dependsOnViewport() || len.unit == CssUnit.PERCENT)
+
+    private fun hasViewportBoxEdges(
+        shorthand: CssEdgeLengths?,
+        top: CssLength?,
+        right: CssLength?,
+        bottom: CssLength?,
+        left: CssLength?
+    ): Boolean =
+        shorthand?.dependsOnViewport() == true ||
+            top?.dependsOnViewport() == true ||
+            right?.dependsOnViewport() == true ||
+            bottom?.dependsOnViewport() == true ||
+            left?.dependsOnViewport() == true
+
+    private fun hasViewportSpacingEdges(edges: CssEdgeLengths?): Boolean =
+        edges != null && (
+            isViewportSpacingLen(edges.top) ||
+                isViewportSpacingLen(edges.right) ||
+                isViewportSpacingLen(edges.bottom) ||
+                isViewportSpacingLen(edges.left)
+            )
+
+    private fun hasViewportRelativeSpacing(compStyle: ComponentStyle?, computed: ComputedStyle?): Boolean {
+        if (compStyle != null && (
+                hasViewportSpacingEdges(compStyle.margin) ||
+                    isViewportSpacingLen(compStyle.marginTop) ||
+                    isViewportSpacingLen(compStyle.marginRight) ||
+                    isViewportSpacingLen(compStyle.marginBottom) ||
+                    isViewportSpacingLen(compStyle.marginLeft) ||
+                    hasViewportSpacingEdges(compStyle.padding) ||
+                    isViewportSpacingLen(compStyle.paddingTop) ||
+                    isViewportSpacingLen(compStyle.paddingRight) ||
+                    isViewportSpacingLen(compStyle.paddingBottom) ||
+                    isViewportSpacingLen(compStyle.paddingLeft) ||
+                    isViewportSpacingLen(compStyle.gap) ||
+                    isViewportSpacingLen(compStyle.rowGap) ||
+                    isViewportSpacingLen(compStyle.columnGap)
+                )
+        ) {
+            return true
+        }
+        if (computed != null && (
+                hasViewportSpacingEdges(computed.margin) ||
+                    isViewportSpacingLen(computed.marginTop) ||
+                    isViewportSpacingLen(computed.marginRight) ||
+                    isViewportSpacingLen(computed.marginBottom) ||
+                    isViewportSpacingLen(computed.marginLeft) ||
+                    hasViewportSpacingEdges(computed.padding) ||
+                    isViewportSpacingLen(computed.paddingTop) ||
+                    isViewportSpacingLen(computed.paddingRight) ||
+                    isViewportSpacingLen(computed.paddingBottom) ||
+                    isViewportSpacingLen(computed.paddingLeft) ||
+                    isViewportSpacingLen(computed.gap) ||
+                    isViewportSpacingLen(computed.rowGap) ||
+                    isViewportSpacingLen(computed.columnGap)
+                )
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun hasViewportRelativeTypography(compStyle: ComponentStyle?, computed: ComputedStyle?): Boolean =
+        compStyle?.fontSize?.dependsOnViewport() == true ||
+            compStyle?.lineHeight?.dependsOnViewport() == true ||
+            computed?.fontSize?.dependsOnViewport() == true ||
+            computed?.lineHeight?.dependsOnViewport() == true
+
+    private fun hasViewportRelativeDimensions(compStyle: ComponentStyle?, computed: ComputedStyle?): Boolean =
+        (compStyle != null && (
+            compStyle.width?.dependsOnViewport() == true ||
+                compStyle.minWidth?.dependsOnViewport() == true ||
+                compStyle.maxWidth?.dependsOnViewport() == true ||
+                compStyle.height?.dependsOnViewport() == true ||
+                compStyle.minHeight?.dependsOnViewport() == true ||
+                compStyle.maxHeight?.dependsOnViewport() == true ||
+                compStyle.flexBasis?.dependsOnViewport() == true ||
+                compStyle.top?.dependsOnViewport() == true ||
+                compStyle.right?.dependsOnViewport() == true ||
+                compStyle.bottom?.dependsOnViewport() == true ||
+                compStyle.left?.dependsOnViewport() == true ||
+                compStyle.borderWidth?.dependsOnViewport() == true ||
+                compStyle.borderTopWidth?.dependsOnViewport() == true ||
+                compStyle.borderRightWidth?.dependsOnViewport() == true ||
+                compStyle.borderBottomWidth?.dependsOnViewport() == true ||
+                compStyle.borderLeftWidth?.dependsOnViewport() == true
+            )) || (computed != null && (
+            computed.width?.dependsOnViewport() == true ||
+                computed.minWidth?.dependsOnViewport() == true ||
+                computed.maxWidth?.dependsOnViewport() == true ||
+                computed.height?.dependsOnViewport() == true ||
+                computed.minHeight?.dependsOnViewport() == true ||
+                computed.maxHeight?.dependsOnViewport() == true ||
+                computed.flexBasis?.dependsOnViewport() == true ||
+                computed.top?.dependsOnViewport() == true ||
+                computed.right?.dependsOnViewport() == true ||
+                computed.bottom?.dependsOnViewport() == true ||
+                computed.left?.dependsOnViewport() == true ||
+                computed.borderWidth?.dependsOnViewport() == true ||
+                computed.borderTopWidth?.dependsOnViewport() == true ||
+                computed.borderRightWidth?.dependsOnViewport() == true ||
+                computed.borderBottomWidth?.dependsOnViewport() == true ||
+                computed.borderLeftWidth?.dependsOnViewport() == true
+            ))
+
+    internal fun hasViewportDependencyCached(): Boolean {
+        val compVer = structuralCompStyleVersion
+        val layoutVer = layoutComputedStyleVersion
+        val attrVer = nativeWidget.selfAttrMutationVersion
+        if (cachedVpDepCompVer == compVer &&
+            cachedVpDepLayoutVer == layoutVer &&
+            cachedVpDepAttrVer == attrVer
+        ) {
+            return cachedVpDep
+        }
+        val compStyle = getComponentStyle()
+        val computed = resolveEffectiveStyle()
+        val result = hasViewportRelativeSpacing(compStyle, computed) ||
+            hasViewportRelativeTypography(compStyle, computed) ||
+            hasViewportRelativeDimensions(compStyle, computed)
+        cachedVpDep = result
+        cachedVpDepCompVer = compVer
+        cachedVpDepLayoutVer = layoutVer
+        cachedVpDepAttrVer = attrVer
+        return result
+    }
+
+    internal fun syncViewportDependencyRegistration() {
+        val dep = !isDisposed && hasViewportDependencyCached()
+        DesktopNativeWidget.setViewportDependentWidget(nativeWidget, dep)
+    }
+
     fun getEffectivePaddingInsets(
         referenceWidthPx: Float = nativeWidget.bounds.width.toFloat(),
         referenceHeightPx: Float = nativeWidget.bounds.height.toFloat()
     ): EdgeInsets {
-        if (nativeWidget.padding != EdgeInsets.ZERO) return nativeWidget.padding
+        explicitPadding?.let { return it }
 
         val compStyle = lastComponentStyle
-        if (compStyle != null) {
-            val base = compStyle.padding?.toEdgeInsets(referenceWidthPx, referenceHeightPx) ?: EdgeInsets.ZERO
-            val top = compStyle.paddingTop?.resolvePx(referenceHeightPx)?.roundToInt() ?: base.top
-            val right = compStyle.paddingRight?.resolvePx(referenceWidthPx)?.roundToInt() ?: base.right
-            val bottom = compStyle.paddingBottom?.resolvePx(referenceHeightPx)?.roundToInt() ?: base.bottom
-            val left = compStyle.paddingLeft?.resolvePx(referenceWidthPx)?.roundToInt() ?: base.left
-            if (top != 0 || right != 0 || bottom != 0 || left != 0) {
-                return EdgeInsets(top = top, right = right, bottom = bottom, left = left)
-            }
-        }
+        val sheetStyle = lastComputedStyle
+        val hasViewportPad = (compStyle != null && hasViewportBoxEdges(
+            compStyle.padding,
+            compStyle.paddingTop,
+            compStyle.paddingRight,
+            compStyle.paddingBottom,
+            compStyle.paddingLeft
+        )) || (sheetStyle != null && hasViewportBoxEdges(
+            sheetStyle.padding,
+            sheetStyle.paddingTop,
+            sheetStyle.paddingRight,
+            sheetStyle.paddingBottom,
+            sheetStyle.paddingLeft
+        ))
+        if (!hasViewportPad && nativeWidget.padding != EdgeInsets.ZERO) return nativeWidget.padding
 
         val allPx = styleSnapshot.paddingAll?.toPixels()?.coerceAtLeast(0) ?: 0
         val xPx = styleSnapshot.paddingX?.toPixels()?.coerceAtLeast(0) ?: allPx
         val yPx = styleSnapshot.paddingY?.toPixels()?.coerceAtLeast(0) ?: allPx
-        val topPx = styleSnapshot.paddingTop?.toPixels()?.coerceAtLeast(0) ?: yPx
-        val bottomPx = styleSnapshot.paddingBottom?.toPixels()?.coerceAtLeast(0) ?: yPx
-        val leftPx = styleSnapshot.paddingStart?.toPixels()?.coerceAtLeast(0) ?: xPx
-        val rightPx = styleSnapshot.paddingEnd?.toPixels()?.coerceAtLeast(0) ?: xPx
-        return EdgeInsets(top = topPx, right = rightPx, bottom = bottomPx, left = leftPx)
+        val snapTopPx = styleSnapshot.paddingTop?.toPixels()?.coerceAtLeast(0) ?: yPx
+        val snapBottomPx = styleSnapshot.paddingBottom?.toPixels()?.coerceAtLeast(0) ?: yPx
+        val snapLeftPx = styleSnapshot.paddingStart?.toPixels()?.coerceAtLeast(0) ?: xPx
+        val snapRightPx = styleSnapshot.paddingEnd?.toPixels()?.coerceAtLeast(0) ?: xPx
+
+        if (compStyle != null || sheetStyle != null) {
+            val (vpW, vpH) = resolveViewportSizePx()
+            val horizCtx = CssResolveContext(
+                referenceBasisPx = referenceWidthPx,
+                viewportWidthPx = vpW,
+                viewportHeightPx = vpH
+            )
+            val vertCtx = CssResolveContext(
+                referenceBasisPx = referenceHeightPx,
+                viewportWidthPx = vpW,
+                viewportHeightPx = vpH
+            )
+            val compBase = compStyle?.padding?.toEdgeInsets(horizCtx, referenceWidthPx, referenceHeightPx)
+            val sheetBase = sheetStyle?.padding?.toEdgeInsets(horizCtx, referenceWidthPx, referenceHeightPx)
+            val top = compStyle?.paddingTop?.resolvePx(vertCtx)?.roundToInt()
+                ?: compBase?.top
+                ?: sheetStyle?.paddingTop?.resolvePx(vertCtx)?.roundToInt()
+                ?: sheetBase?.top
+                ?: snapTopPx
+            val right = compStyle?.paddingRight?.resolvePx(horizCtx)?.roundToInt()
+                ?: compBase?.right
+                ?: sheetStyle?.paddingRight?.resolvePx(horizCtx)?.roundToInt()
+                ?: sheetBase?.right
+                ?: snapRightPx
+            val bottom = compStyle?.paddingBottom?.resolvePx(vertCtx)?.roundToInt()
+                ?: compBase?.bottom
+                ?: sheetStyle?.paddingBottom?.resolvePx(vertCtx)?.roundToInt()
+                ?: sheetBase?.bottom
+                ?: snapBottomPx
+            val left = compStyle?.paddingLeft?.resolvePx(horizCtx)?.roundToInt()
+                ?: compBase?.left
+                ?: sheetStyle?.paddingLeft?.resolvePx(horizCtx)?.roundToInt()
+                ?: sheetBase?.left
+                ?: snapLeftPx
+            if (top != 0 || right != 0 || bottom != 0 || left != 0) {
+                return EdgeInsets(top = top, right = right, bottom = bottom, left = left)
+            }
+        }
+        if (nativeWidget.padding != EdgeInsets.ZERO) return nativeWidget.padding
+        return EdgeInsets(top = snapTopPx, right = snapRightPx, bottom = snapBottomPx, left = snapLeftPx)
     }
 
     fun getEffectiveMarginInsets(
         referenceWidthPx: Float = nativeWidget.bounds.width.toFloat(),
         referenceHeightPx: Float = nativeWidget.bounds.height.toFloat()
     ): EdgeInsets {
-        if (nativeWidget.margin != EdgeInsets.ZERO) return nativeWidget.margin
+        explicitMargin?.let { return it }
 
         val compStyle = lastComponentStyle
-        if (compStyle != null) {
-            val base = compStyle.margin?.toEdgeInsets(referenceWidthPx, referenceHeightPx) ?: EdgeInsets.ZERO
-            val top = compStyle.marginTop?.resolvePx(referenceHeightPx)?.roundToInt() ?: base.top
-            val right = compStyle.marginRight?.resolvePx(referenceWidthPx)?.roundToInt() ?: base.right
-            val bottom = compStyle.marginBottom?.resolvePx(referenceHeightPx)?.roundToInt() ?: base.bottom
-            val left = compStyle.marginLeft?.resolvePx(referenceWidthPx)?.roundToInt() ?: base.left
-            if (top != 0 || right != 0 || bottom != 0 || left != 0) {
-                return EdgeInsets(top = top, right = right, bottom = bottom, left = left)
-            }
-        }
+        val sheetStyle = lastComputedStyle
+        val hasViewportMargin = (compStyle != null && hasViewportBoxEdges(
+            compStyle.margin,
+            compStyle.marginTop,
+            compStyle.marginRight,
+            compStyle.marginBottom,
+            compStyle.marginLeft
+        )) || (sheetStyle != null && hasViewportBoxEdges(
+            sheetStyle.margin,
+            sheetStyle.marginTop,
+            sheetStyle.marginRight,
+            sheetStyle.marginBottom,
+            sheetStyle.marginLeft
+        ))
+        if (!hasViewportMargin && nativeWidget.margin != EdgeInsets.ZERO) return nativeWidget.margin
 
         val allPx = styleSnapshot.marginAll?.toPixels()?.coerceAtLeast(0) ?: 0
         val xPx = styleSnapshot.marginX?.toPixels()?.coerceAtLeast(0) ?: allPx
         val yPx = styleSnapshot.marginY?.toPixels()?.coerceAtLeast(0) ?: allPx
-        val topPx = styleSnapshot.marginTop?.toPixels()?.coerceAtLeast(0) ?: yPx
-        val bottomPx = styleSnapshot.marginBottom?.toPixels()?.coerceAtLeast(0) ?: yPx
-        val leftPx = styleSnapshot.marginStart?.toPixels()?.coerceAtLeast(0) ?: xPx
-        val rightPx = styleSnapshot.marginEnd?.toPixels()?.coerceAtLeast(0) ?: xPx
-        return EdgeInsets(top = topPx, right = rightPx, bottom = bottomPx, left = leftPx)
+        val snapTopPx = styleSnapshot.marginTop?.toPixels()?.coerceAtLeast(0) ?: yPx
+        val snapBottomPx = styleSnapshot.marginBottom?.toPixels()?.coerceAtLeast(0) ?: yPx
+        val snapLeftPx = styleSnapshot.marginStart?.toPixels()?.coerceAtLeast(0) ?: xPx
+        val snapRightPx = styleSnapshot.marginEnd?.toPixels()?.coerceAtLeast(0) ?: xPx
+
+        if (compStyle != null || sheetStyle != null) {
+            val (vpW, vpH) = resolveViewportSizePx()
+            val horizCtx = CssResolveContext(
+                referenceBasisPx = referenceWidthPx,
+                viewportWidthPx = vpW,
+                viewportHeightPx = vpH
+            )
+            val vertCtx = CssResolveContext(
+                referenceBasisPx = referenceHeightPx,
+                viewportWidthPx = vpW,
+                viewportHeightPx = vpH
+            )
+            val compBase = compStyle?.margin?.toEdgeInsets(horizCtx, referenceWidthPx, referenceHeightPx)
+            val sheetBase = sheetStyle?.margin?.toEdgeInsets(horizCtx, referenceWidthPx, referenceHeightPx)
+            val top = compStyle?.marginTop?.resolvePx(vertCtx)?.roundToInt()
+                ?: compBase?.top
+                ?: sheetStyle?.marginTop?.resolvePx(vertCtx)?.roundToInt()
+                ?: sheetBase?.top
+                ?: snapTopPx
+            val right = compStyle?.marginRight?.resolvePx(horizCtx)?.roundToInt()
+                ?: compBase?.right
+                ?: sheetStyle?.marginRight?.resolvePx(horizCtx)?.roundToInt()
+                ?: sheetBase?.right
+                ?: snapRightPx
+            val bottom = compStyle?.marginBottom?.resolvePx(vertCtx)?.roundToInt()
+                ?: compBase?.bottom
+                ?: sheetStyle?.marginBottom?.resolvePx(vertCtx)?.roundToInt()
+                ?: sheetBase?.bottom
+                ?: snapBottomPx
+            val left = compStyle?.marginLeft?.resolvePx(horizCtx)?.roundToInt()
+                ?: compBase?.left
+                ?: sheetStyle?.marginLeft?.resolvePx(horizCtx)?.roundToInt()
+                ?: sheetBase?.left
+                ?: snapLeftPx
+            if (top != 0 || right != 0 || bottom != 0 || left != 0) {
+                return EdgeInsets(top = top, right = right, bottom = bottom, left = left)
+            }
+        }
+        if (nativeWidget.margin != EdgeInsets.ZERO) return nativeWidget.margin
+        return EdgeInsets(top = snapTopPx, right = snapRightPx, bottom = snapBottomPx, left = snapLeftPx)
     }
 
     fun isHorizontalMarginAuto(): Pair<Boolean, Boolean> {
@@ -1577,6 +1968,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             }
             lastComputedStyle = style
             nativeWidget.putQuietVisualAttr("computedStyle", style)
+            syncViewportDependencyRegistration()
             if (prevStyle.transitions != style.transitions ||
                 prevStyle.transitionProperties != style.transitionProperties ||
                 prevStyle.transitionDurations != style.transitionDurations ||
@@ -1629,7 +2021,9 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
         if (acceptsTypographyStyles()) {
             style.textColor?.let { nativeWidget.attributes["textColor"] = it }
-            val resolvedFontSizePx = lastComponentStyle?.fontSize?.resolvePx() ?: style.fontSize?.resolvePx()
+            val (vpW, vpH) = resolveViewportSizePx()
+            val vpCtx = CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+            val resolvedFontSizePx = lastComponentStyle?.fontSize?.resolvePx(vpCtx) ?: style.fontSize?.resolvePx(vpCtx)
             if (resolvedFontSizePx != null) {
                 nativeWidget.attributes["fontSizePx"] = resolvedFontSizePx
             } else {
@@ -1648,35 +2042,51 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             nativeWidget.attributes.remove("fontSizePx")
             nativeWidget.attributes.remove("fontWeight")
         }
-        style.accentColor?.let { nativeWidget.attributes["accentColor"] = it }
+        if (acceptsAestheticSkinStyles()) {
+            style.accentColor?.let { nativeWidget.attributes["accentColor"] = it }
+        } else {
+            nativeWidget.attributes.remove("accentColor")
+        }
         val resolvedOp = (lastComponentStyle?.opacity ?: style.opacity).coerceIn(0f, 1f)
         applyResolvedOpacity(resolvedOp, notifyTree = false)
         val effTransitions = style.resolveEffectiveTransitions()
         if (effTransitions.isNotEmpty()) nativeWidget.attributes["transition"] = effTransitions else nativeWidget.attributes.remove("transition")
-        val bgImgUrl = style.backgroundImage?.urlOrPath
-        if (bgImgUrl != null) nativeWidget.attributes["backgroundImageUrl"] = bgImgUrl else nativeWidget.attributes.remove("backgroundImageUrl")
-        if (style.textShadow != null) nativeWidget.attributes["textShadow"] = style.textShadow else nativeWidget.attributes.remove("textShadow")
-        if (style.boxShadow != null) nativeWidget.attributes["boxShadow"] = style.boxShadow else nativeWidget.attributes.remove("boxShadow")
+        if (acceptsAestheticSkinStyles()) {
+            val bgImgUrl = style.backgroundImage?.urlOrPath
+            if (bgImgUrl != null) nativeWidget.attributes["backgroundImageUrl"] = bgImgUrl else nativeWidget.attributes.remove("backgroundImageUrl")
+            if (style.boxShadow != null) nativeWidget.attributes["boxShadow"] = style.boxShadow else nativeWidget.attributes.remove("boxShadow")
+        } else {
+            nativeWidget.attributes.remove("backgroundImageUrl")
+            nativeWidget.attributes.remove("boxShadow")
+        }
+        if (acceptsTypographyStyles()) {
+            if (style.textShadow != null) nativeWidget.attributes["textShadow"] = style.textShadow else nativeWidget.attributes.remove("textShadow")
+        } else {
+            nativeWidget.attributes.remove("textShadow")
+        }
         if (!acceptsAestheticSkinStyles()) {
             nativeWidget.attributes.remove("backdropFilter")
             nativeWidget.attributes.remove("backdropBlurPx")
+            nativeWidget.attributes.remove("cssFilter")
         } else {
             val bf = lastComponentStyle?.backdropFilter ?: style.backdropFilter
             if (bf != null && !bf.isNone) {
                 nativeWidget.attributes["backdropFilter"] = bf
-                bf.blur?.resolvePx()?.takeIf { it > 0f }?.let {
+                val (vpW, vpH) = resolveViewportSizePx()
+                val vpCtx = CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+                bf.blur?.resolvePx(vpCtx)?.takeIf { it > 0f }?.let {
                     nativeWidget.attributes["backdropBlurPx"] = it
                 } ?: nativeWidget.attributes.remove("backdropBlurPx")
             } else {
                 nativeWidget.attributes.remove("backdropFilter")
                 nativeWidget.attributes.remove("backdropBlurPx")
             }
-        }
-        val computedFgFilter = lastComponentStyle?.filter ?: style.filter
-        if (computedFgFilter != null && !computedFgFilter.isNone) {
-            nativeWidget.attributes["cssFilter"] = computedFgFilter
-        } else {
-            nativeWidget.attributes.remove("cssFilter")
+            val computedFgFilter = lastComponentStyle?.filter ?: style.filter
+            if (computedFgFilter != null && !computedFgFilter.isNone) {
+                nativeWidget.attributes["cssFilter"] = computedFgFilter
+            } else {
+                nativeWidget.attributes.remove("cssFilter")
+            }
         }
         if (style.visibility == CssVisibility.HIDDEN || style.visibility == CssVisibility.COLLAPSE) {
             nativeWidget.attributes["visibilityHidden"] = true
@@ -1876,27 +2286,30 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             if (comp != null || sheet != null) {
                 val refW = nativeWidget.bounds.width.toFloat()
                 val refH = nativeWidget.bounds.height.toFloat()
-                val compBase = comp?.padding?.toEdgeInsets(refW, refH)
-                val sheetBase = sheet?.padding?.toEdgeInsets(refW, refH)
+                val (vpW, vpH) = resolveViewportSizePx()
+                val horizCtx = CssResolveContext(referenceBasisPx = refW, viewportWidthPx = vpW, viewportHeightPx = vpH)
+                val vertCtx = CssResolveContext(referenceBasisPx = refH, viewportWidthPx = vpW, viewportHeightPx = vpH)
+                val compBase = comp?.padding?.toEdgeInsets(horizCtx, refW, refH)
+                val sheetBase = sheet?.padding?.toEdgeInsets(horizCtx, refW, refH)
                 EdgeInsets(
-                    top = comp?.paddingTop?.resolvePx(refH)?.roundToInt()
+                    top = comp?.paddingTop?.resolvePx(vertCtx)?.roundToInt()
                         ?: compBase?.top
-                        ?: sheet?.paddingTop?.resolvePx(refH)?.roundToInt()
+                        ?: sheet?.paddingTop?.resolvePx(vertCtx)?.roundToInt()
                         ?: sheetBase?.top
                         ?: pTop,
-                    right = comp?.paddingRight?.resolvePx(refW)?.roundToInt()
+                    right = comp?.paddingRight?.resolvePx(horizCtx)?.roundToInt()
                         ?: compBase?.right
-                        ?: sheet?.paddingRight?.resolvePx(refW)?.roundToInt()
+                        ?: sheet?.paddingRight?.resolvePx(horizCtx)?.roundToInt()
                         ?: sheetBase?.right
                         ?: pRight,
-                    bottom = comp?.paddingBottom?.resolvePx(refH)?.roundToInt()
+                    bottom = comp?.paddingBottom?.resolvePx(vertCtx)?.roundToInt()
                         ?: compBase?.bottom
-                        ?: sheet?.paddingBottom?.resolvePx(refH)?.roundToInt()
+                        ?: sheet?.paddingBottom?.resolvePx(vertCtx)?.roundToInt()
                         ?: sheetBase?.bottom
                         ?: pBottom,
-                    left = comp?.paddingLeft?.resolvePx(refW)?.roundToInt()
+                    left = comp?.paddingLeft?.resolvePx(horizCtx)?.roundToInt()
                         ?: compBase?.left
-                        ?: sheet?.paddingLeft?.resolvePx(refW)?.roundToInt()
+                        ?: sheet?.paddingLeft?.resolvePx(horizCtx)?.roundToInt()
                         ?: sheetBase?.left
                         ?: pLeft
                 )
@@ -1919,27 +2332,30 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             if (comp != null || sheet != null) {
                 val refW = nativeWidget.bounds.width.toFloat()
                 val refH = nativeWidget.bounds.height.toFloat()
-                val compBase = comp?.margin?.toEdgeInsets(refW, refH)
-                val sheetBase = sheet?.margin?.toEdgeInsets(refW, refH)
+                val (vpW, vpH) = resolveViewportSizePx()
+                val horizCtx = CssResolveContext(referenceBasisPx = refW, viewportWidthPx = vpW, viewportHeightPx = vpH)
+                val vertCtx = CssResolveContext(referenceBasisPx = refH, viewportWidthPx = vpW, viewportHeightPx = vpH)
+                val compBase = comp?.margin?.toEdgeInsets(horizCtx, refW, refH)
+                val sheetBase = sheet?.margin?.toEdgeInsets(horizCtx, refW, refH)
                 EdgeInsets(
-                    top = comp?.marginTop?.resolvePx(refH)?.roundToInt()
+                    top = comp?.marginTop?.resolvePx(vertCtx)?.roundToInt()
                         ?: compBase?.top
-                        ?: sheet?.marginTop?.resolvePx(refH)?.roundToInt()
+                        ?: sheet?.marginTop?.resolvePx(vertCtx)?.roundToInt()
                         ?: sheetBase?.top
                         ?: mTop,
-                    right = comp?.marginRight?.resolvePx(refW)?.roundToInt()
+                    right = comp?.marginRight?.resolvePx(horizCtx)?.roundToInt()
                         ?: compBase?.right
-                        ?: sheet?.marginRight?.resolvePx(refW)?.roundToInt()
+                        ?: sheet?.marginRight?.resolvePx(horizCtx)?.roundToInt()
                         ?: sheetBase?.right
                         ?: mRight,
-                    bottom = comp?.marginBottom?.resolvePx(refH)?.roundToInt()
+                    bottom = comp?.marginBottom?.resolvePx(vertCtx)?.roundToInt()
                         ?: compBase?.bottom
-                        ?: sheet?.marginBottom?.resolvePx(refH)?.roundToInt()
+                        ?: sheet?.marginBottom?.resolvePx(vertCtx)?.roundToInt()
                         ?: sheetBase?.bottom
                         ?: mBottom,
-                    left = comp?.marginLeft?.resolvePx(refW)?.roundToInt()
+                    left = comp?.marginLeft?.resolvePx(horizCtx)?.roundToInt()
                         ?: compBase?.left
-                        ?: sheet?.marginLeft?.resolvePx(refW)?.roundToInt()
+                        ?: sheet?.marginLeft?.resolvePx(horizCtx)?.roundToInt()
                         ?: sheetBase?.left
                         ?: mLeft
                 )
@@ -1972,15 +2388,30 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
     }
 
     open fun isHostedInCustomStyleEngine(): Boolean {
+        val treeVer = DesktopNativeWidget.globalTreeMutationVersion
+        val styleEngineVer = DesktopNativeWidget.globalStyleEngineMutationVersion
+        if (cachedCustomStyleEngineTreeVer == treeVer && cachedCustomStyleEngineVer == styleEngineVer) {
+            return cachedCustomStyleEngineValue
+        }
+        var result = false
         var cur: DesktopNativeWidget? = nativeWidget
         while (cur != null) {
-            when (cur.attributes["data-style-engine"]?.toString()?.trim()?.lowercase()) {
-                "custom" -> return true
-                "native" -> return false
+            when (cur.cachedStyleEngineMode) {
+                1.toByte() -> {
+                    result = true
+                    break
+                }
+                2.toByte() -> {
+                    result = false
+                    break
+                }
             }
             cur = cur.parentWidget
         }
-        return false
+        cachedCustomStyleEngineTreeVer = treeVer
+        cachedCustomStyleEngineVer = styleEngineVer
+        cachedCustomStyleEngineValue = result
+        return result
     }
 
     open fun acceptsBootstrapSemanticColors(): Boolean {
@@ -2088,30 +2519,46 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         return if (styleSnapshot.outline) {
             BootstrapColorPalette.resolveColor(semanticType, darkTheme)
         } else {
-            BootstrapColorPalette.resolveForegroundOn(semanticType)
+            BootstrapColorPalette.resolveForegroundOn(semanticType, darkTheme)
         }
     }
 
     fun getEffectiveAccentColor(darkTheme: Boolean = false): RgbaColor? =
-        lastComponentStyle?.accentColor
-            ?: resolveEffectiveStyle()?.accentColor
-            ?: getEffectiveBackgroundColor()
-            ?: resolveSemanticBootstrapColor(darkTheme)
+        if (acceptsAestheticSkinStyles()) {
+            lastComponentStyle?.accentColor
+                ?: resolveEffectiveStyle()?.accentColor
+                ?: getEffectiveBackgroundColor()
+                ?: resolveSemanticBootstrapColor(darkTheme)
+        } else {
+            resolveSemanticBootstrapColor(darkTheme)
+        }
 
     fun getEffectiveBackgroundColor(): RgbaColor? =
-        backgroundColorState
-            ?: lastComponentStyle?.backgroundColor
-            ?: resolveEffectiveStyle()?.backgroundColor
+        if (!acceptsAestheticSkinStyles()) {
+            null
+        } else {
+            backgroundColorState
+                ?: lastComponentStyle?.backgroundColor
+                ?: resolveEffectiveStyle()?.backgroundColor
+        }
 
     fun getEffectiveTextColor(): RgbaColor? =
-        lastComponentStyle?.color
-            ?: resolveEffectiveStyle()?.textColor
-            ?: lastComputedStyle?.textColor
+        if (!acceptsTypographyStyles()) {
+            null
+        } else {
+            lastComponentStyle?.color
+                ?: resolveEffectiveStyle()?.textColor
+                ?: lastComputedStyle?.textColor
+        }
 
     fun getEffectiveBackgroundGradient(): Gradient? =
-        resolveEffectiveStyle()?.backgroundImage?.gradient
-            ?: lastComponentStyle?.backgroundImage?.gradient
-            ?: backgroundGradientState
+        if (!acceptsAestheticSkinStyles()) {
+            null
+        } else {
+            resolveEffectiveStyle()?.backgroundImage?.gradient
+                ?: lastComponentStyle?.backgroundImage?.gradient
+                ?: backgroundGradientState
+        }
 
     override fun supportsNativeTransitions(): Boolean = false
 

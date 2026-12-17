@@ -236,14 +236,41 @@ val swingSystemThemeAndControlTintSuite: JestSuiteNode = jestSuite("SwingSystemT
 
             val cardImpl = card.ensureNativeImpl() as SwingContainerImpl
             expect(cardImpl.nativeWidget.getClientProperty("bootstrapType")).toEqual(BootstrapType.PRIMARY)
-            expect(SwingSurfacePaintUtil.resolveEffectiveSurfaceSpec(
-                    nativeImpl = cardImpl,
-                    tagName = cardImpl.componentTagName,
-                    classPrefix = cardImpl.componentClassPrefix,
-                    classes = cardImpl.getClasses(),
-                    explicitSpec = null,
-                    isDark = false
-                )?.backgroundColor).toBeNotNull()
+            // Non-styled Card ignores arbitrary aesthetic CSS outside Alien, using SemanticSurfaceStyleResolver
+            val customCssBg = RgbaColor(10, 230, 30, 255)
+            cardImpl.applyComponentStyle(
+                ComponentStyle().apply {
+                    backgroundColor = customCssBg
+                    borderColor = RgbaColor(230, 220, 10, 255)
+                }
+            )
+            expect(SwingSurfacePaintUtil.resolveImplicitStyleSpec(cardImpl, isDark = false)).toBeNull()
+            val resolvedCardSpec = SwingSurfacePaintUtil.resolveEffectiveSurfaceSpec(
+                nativeImpl = cardImpl,
+                tagName = cardImpl.componentTagName,
+                classPrefix = cardImpl.componentClassPrefix,
+                classes = cardImpl.getClasses(),
+                explicitSpec = null,
+                isDark = false
+            )
+            expect(resolvedCardSpec?.backgroundColor).toEqual(customPrimary)
+
+            // Inside custom style engine subtree (Alien), Card honors full CSS overrides
+            cardImpl.setAttribute("data-style-engine", "custom")
+            cardImpl.applyComponentStyle(ComponentStyle().apply { backgroundColor = customCssBg })
+            expect(SwingSurfacePaintUtil.resolveImplicitStyleSpec(cardImpl, isDark = false)?.backgroundColor)
+                .toEqual(customCssBg)
+            cardImpl.setAttribute("data-style-engine", null)
+
+            // Non-styled Badge ignores arbitrary aesthetic CSS outside Alien
+            badgeImpl.applyComponentStyle(
+                ComponentStyle().apply {
+                    backgroundColor = customCssBg
+                    color = RgbaColor(1, 2, 3, 255)
+                }
+            )
+            expect(SwingSurfacePaintUtil.resolveImplicitStyleSpec(badgeImpl, isDark = false)).toBeNull()
+            expect(badgeImpl.nativeWidget.background).not.toEqual(java.awt.Color(customCssBg.r, customCssBg.g, customCssBg.b, customCssBg.a))
 
             // DropdownButton & SplitDropdownButton MUST ignore BootstrapType on Swing
             val dropdownImpl = dropdown.ensureNativeImpl() as SwingDropdownImpl
@@ -293,6 +320,7 @@ val swingSystemThemeAndControlTintSuite: JestSuiteNode = jestSuite("SwingSystemT
                 SwingRangeSliderImpl(),
                 SwingSelectImpl(),
                 SwingTextInputImpl(),
+                SwingStyledTextInputImpl(),
                 SwingContainerImpl(),
                 SwingStyledContainerImpl(),
                 SwingStyledComponentImpl()

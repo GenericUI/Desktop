@@ -16,7 +16,7 @@ import platform.Foundation.NSMakeRect
 /**
  * macOS AppKit retained [NSBox] (`NSBoxSeparator`) implementation of [DesktopDividerNativeImpl].
  */
-class MacosDividerNativeImpl(
+internal class MacosDividerNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopDividerNativeImpl<MacosViewHandle>(nativeWidget) {
 

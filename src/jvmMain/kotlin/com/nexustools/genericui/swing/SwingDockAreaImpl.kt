@@ -12,7 +12,7 @@ import javax.swing.JPanel
 /**
  * Java Swing [DockAreaNativeImpl] backed by [SwingFlexLayoutManager].
  */
-class SwingDockAreaImpl : SwingBaseContainerNativeImpl(
+internal class SwingDockAreaImpl : SwingBaseContainerNativeImpl(
     SwingContainerImpl.SwingLayoutPanel(),
     "dock-area"
 ), DockAreaNativeImpl<JComponent> {

@@ -270,7 +270,8 @@ internal object MacosMenuBarBridge {
                     )
                     if (shortcut != null && keyEq.isNotEmpty()) {
                         var mask = 0UL
-                        if (shortcut.ctrlOrCmd) mask = mask or NSEventModifierFlagCommand
+                        if (shortcut.ctrlOrCmd || shortcut.meta) mask = mask or NSEventModifierFlagCommand
+                        if (shortcut.ctrl) mask = mask or NSEventModifierFlagControl
                         if (shortcut.alt) mask = mask or NSEventModifierFlagOption
                         if (shortcut.shift) mask = mask or NSEventModifierFlagShift
                         nsItem.keyEquivalentModifierMask = mask

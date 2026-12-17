@@ -1,22 +1,24 @@
 package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.nativeimpl.system.NetworkMonitorNativeImpl
+import java.awt.AWTError
+import java.awt.AWTEvent
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
+import java.awt.event.WindowEvent
 import java.net.NetworkInterface
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
+import java.net.SocketException
 
 /**
- * Java `java.net.NetworkInterface` implementation of [NetworkMonitorNativeImpl] with background
- * [ScheduledExecutorService] polling that dispatches [setOnConnectivityChanged] listeners when the
- * active non-loopback interface connectivity state changes.
+ * Java `java.net.NetworkInterface` implementation of [NetworkMonitorNativeImpl] using
+ * on-demand reachability checks and AWT window activation/focus events to dispatch
+ * [setOnConnectivityChanged] listeners without background timer polling.
  */
-class SwingNetworkMonitorImpl(
-    val pollIntervalMs: Long = 500L,
+internal class SwingNetworkMonitorImpl(
     private val onlineProbe: () -> Boolean = ::probeNetworkInterfaces
 ) : NetworkMonitorNativeImpl {
 
+    @Volatile
     override var isDisposed: Boolean = false
         private set
 
@@ -26,41 +28,55 @@ class SwingNetworkMonitorImpl(
     @Volatile
     private var lastKnownOnline: Boolean? = null
 
-    private var scheduler: ScheduledExecutorService? = null
-    private var pollFuture: ScheduledFuture<*>? = null
     private val lock = Any()
+    private var awtWindowListener: AWTEventListener? = null
 
     override fun isOnline(): Boolean {
-        val current = onlineProbe()
-        lastKnownOnline = current
-        return current
+        if (isDisposed) return false
+        return checkConnectivityNow(notifyIfInitialized = true)
     }
 
     override fun setOnConnectivityChanged(listener: ((Boolean) -> Unit)?) {
+        val registerEvents: Boolean
         synchronized(lock) {
             connectivityListener = listener
-            if (listener != null && !isDisposed) {
-                if (lastKnownOnline == null) {
-                    lastKnownOnline = try { onlineProbe() } catch (_: Throwable) { false }
-                }
-                startPollingLocked()
+            registerEvents = listener != null && !isDisposed
+            if (registerEvents) {
+                installAwtListenerLocked()
             } else {
-                stopPollingLocked()
+                removeAwtListenerLocked()
             }
+        }
+        if (registerEvents && lastKnownOnline == null) {
+            checkConnectivityNow(notifyIfInitialized = false)
         }
     }
 
     /**
-     * Executes a single connectivity poll cycle and notifies any listener if status changed.
+     * Executes an on-demand connectivity check and notifies any registered listener if the state changed.
      */
     fun pollConnectivityOnce(): Boolean {
         if (isDisposed) return false
-        val current = try { onlineProbe() } catch (_: Throwable) { false }
+        return checkConnectivityNow(notifyIfInitialized = true)
+    }
+
+    private fun checkConnectivityNow(notifyIfInitialized: Boolean): Boolean {
+        if (isDisposed) return false
+        val current = try {
+            onlineProbe()
+        } catch (ex: SocketException) {
+            System.err.println("SwingNetworkMonitorImpl: reachability probe failed: ${ex.message}")
+            false
+        } catch (ex: SecurityException) {
+            System.err.println("SwingNetworkMonitorImpl: reachability probe denied: ${ex.message}")
+            false
+        }
         val listenerToNotify: ((Boolean) -> Unit)?
         synchronized(lock) {
+            if (isDisposed) return false
             val previous = lastKnownOnline
             lastKnownOnline = current
-            listenerToNotify = if (previous != null && previous != current) {
+            listenerToNotify = if (notifyIfInitialized && previous != null && previous != current) {
                 connectivityListener
             } else {
                 null
@@ -70,32 +86,42 @@ class SwingNetworkMonitorImpl(
         return current
     }
 
-    private fun startPollingLocked() {
-        if (pollFuture != null) return
-        val interval = pollIntervalMs.coerceAtLeast(10L)
-        val executor = scheduler ?: Executors.newSingleThreadScheduledExecutor { runnable ->
-            Thread(runnable, "GenericUI-Swing-NetworkMonitor").apply { isDaemon = true }
-        }.also { scheduler = it }
-        pollFuture = executor.scheduleAtFixedRate(
-            { pollConnectivityOnce() },
-            interval,
-            interval,
-            TimeUnit.MILLISECONDS
-        )
+    private fun installAwtListenerLocked() {
+        if (awtWindowListener != null) return
+        val listener = AWTEventListener { event ->
+            if (!isDisposed && event.id == WindowEvent.WINDOW_ACTIVATED) {
+                checkConnectivityNow(notifyIfInitialized = true)
+            }
+        }
+        try {
+            Toolkit.getDefaultToolkit().addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
+            awtWindowListener = listener
+        } catch (ex: SecurityException) {
+            System.err.println("SwingNetworkMonitorImpl: failed to register AWT event listener: ${ex.message}")
+        } catch (err: AWTError) {
+            System.err.println("SwingNetworkMonitorImpl: AWT toolkit unavailable for event listener: ${err.message}")
+        }
     }
 
-    private fun stopPollingLocked() {
-        pollFuture?.cancel(false)
-        pollFuture = null
-        scheduler?.shutdownNow()
-        scheduler = null
+    private fun removeAwtListenerLocked() {
+        val listener = awtWindowListener ?: return
+        awtWindowListener = null
+        try {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(listener)
+        } catch (ex: SecurityException) {
+            System.err.println("SwingNetworkMonitorImpl: failed to remove AWT event listener: ${ex.message}")
+        } catch (err: AWTError) {
+            System.err.println("SwingNetworkMonitorImpl: AWT toolkit unavailable removing event listener: ${err.message}")
+        }
     }
 
     override fun dispose() {
         synchronized(lock) {
+            if (isDisposed) return
             isDisposed = true
             connectivityListener = null
-            stopPollingLocked()
+            lastKnownOnline = null
+            removeAwtListenerLocked()
         }
     }
 
@@ -103,7 +129,11 @@ class SwingNetworkMonitorImpl(
         fun probeNetworkInterfaces(): Boolean = try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             interfaces != null && interfaces.asSequence().any { it.isUp && !it.isLoopback }
-        } catch (_: Throwable) {
+        } catch (ex: SocketException) {
+            System.err.println("SwingNetworkMonitorImpl: failed to enumerate network interfaces: ${ex.message}")
+            false
+        } catch (ex: SecurityException) {
+            System.err.println("SwingNetworkMonitorImpl: network interface enumeration denied: ${ex.message}")
             false
         }
     }

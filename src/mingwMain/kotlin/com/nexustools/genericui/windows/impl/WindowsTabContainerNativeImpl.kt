@@ -17,6 +17,7 @@ import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.windows.Win32ControlMessageRouter
 import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
+import com.nexustools.genericui.windows.Win32LruGdiCache
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
 import kotlinx.cinterop.alloc
@@ -26,6 +27,7 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.wcstr
 import platform.windows.CreateSolidBrush
+import platform.windows.DeleteObject
 import platform.windows.FillRect
 import platform.windows.HBRUSH
 import platform.windows.HWND
@@ -74,7 +76,7 @@ import platform.windows.WS_VISIBLE
  * titles, active selection accents, and hoverable/clickable `×` close buttons directly onto
  * native ComCtl32 tab items, while tab content pages are parented inside `TCM_ADJUSTRECT`.
  */
-class WindowsTabContainerNativeImpl(
+internal class WindowsTabContainerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("SysTabControl32")
 ) : DesktopTabContainerNativeImpl<Win32HwndHandle>(widget) {
 
@@ -90,10 +92,12 @@ class WindowsTabContainerNativeImpl(
         private const val SWP_NOOWNERZORDER_FLAG: Int = 0x0200
         private const val SWP_NOSENDCHANGING_FLAG: Int = 0x0400
 
-        private val cachedBrushes = HashMap<UInt, HBRUSH>()
+        private val cachedBrushes = Win32LruGdiCache<UInt, HBRUSH>(128) { DeleteObject(it) }
 
-        private fun obtainBrush(colorRef: UInt): HBRUSH? =
-            cachedBrushes[colorRef] ?: CreateSolidBrush(colorRef)?.also { cachedBrushes[colorRef] = it }
+        private fun obtainBrush(colorRef: UInt): HBRUSH? {
+            cachedBrushes.get(colorRef)?.let { return it }
+            return CreateSolidBrush(colorRef)?.also { cachedBrushes.put(colorRef, it) }
+        }
 
         internal fun closeButtonRectForTabBounds(
             left: Int,

@@ -46,7 +46,7 @@ import platform.windows.WM_LBUTTONUP
  * Retained Win32 `MenuBar` strip (`"GenericUIMenuBarW"`) syncing to native `HMENU` bars on standard
  * top-level windows and opening real `TrackPopupMenuEx` submenus when hosted inline or in titlebars.
  */
-class WindowsMenuBarNativeImpl(
+internal class WindowsMenuBarNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIMenuBarW")
 ) : DesktopMenuBarNativeImpl<Win32HwndHandle>(widget) {
 

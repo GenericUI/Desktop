@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
  * Retained KDE virtualized list container backed by Qt 6 **`QScrollArea`** + inner canvas
  * `QWidget`, mounting and positioning ONLY visible-window item widgets on scroll.
  */
-open class KdeLazyListNativeImpl(
+internal open class KdeLazyListNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QScrollArea_LazyList")
 ) : DesktopLazyListNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

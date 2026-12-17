@@ -7,7 +7,7 @@ import javax.swing.JProgressBar
 /**
  * Java Swing `JProgressBar` implementation of [ProgressBarNativeImpl].
  */
-class SwingProgressBarImpl : SwingBaseNativeImpl(
+internal class SwingProgressBarImpl : SwingBaseNativeImpl(
     object : JProgressBar(0, 100) {
         override fun contains(x: Int, y: Int): Boolean {
             val impl = getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl ?: return super.contains(x, y)

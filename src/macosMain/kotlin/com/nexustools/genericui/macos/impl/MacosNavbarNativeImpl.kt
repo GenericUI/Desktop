@@ -58,7 +58,7 @@ internal class MacosNavbarView(
 
     override fun layout() {
         super.layout()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        surfaceSupport.refreshBackdropUnderlayFromLayout()
     }
 
     var isUnifiedHeaderMode: Boolean = false
@@ -87,7 +87,7 @@ internal class MacosNavbarView(
 /**
  * macOS AppKit retained [NSView] bar implementation of [DesktopNavbarNativeImpl].
  */
-class MacosNavbarNativeImpl(
+internal class MacosNavbarNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopNavbarNativeImpl<MacosViewHandle>(nativeWidget) {
 
@@ -291,7 +291,7 @@ class MacosNavbarNativeImpl(
         }
         val v = (nativeWidget.ensureNsViewOnMain() as? MacosNavbarView) ?: navbarView ?: return
         val parentOffX = (nativeWidget.parentWidget?.attributes?.get("contentOffsetX") as? Int) ?: 0
-        val parentOffY = (nativeWidget.parentWidget?.attributes?.get("contentOffsetY") as? Int) ?: 0
+        val parentOffY = nativeWidget.parentWidget?.contentOffsetY ?: 0
         val adjusted = if (parentOffX != 0 || parentOffY != 0) {
             Rect(rect.x + parentOffX, rect.y + parentOffY, rect.width, rect.height)
         } else {

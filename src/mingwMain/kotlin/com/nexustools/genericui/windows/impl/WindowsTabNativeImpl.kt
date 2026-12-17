@@ -95,7 +95,7 @@ import kotlin.math.sqrt
  * synced natively to parent `SysTabControl32` `TCITEMW` entries and owner-draw headers when hosted
  * in [WindowsTabContainerNativeImpl]).
  */
-class WindowsTabNativeImpl(
+internal class WindowsTabNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUITabItemW"),
     closable: Boolean = false
 ) : DesktopTabNativeImpl<Win32HwndHandle>(widget, closable) {

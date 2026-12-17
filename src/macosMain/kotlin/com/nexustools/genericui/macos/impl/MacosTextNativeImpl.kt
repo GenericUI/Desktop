@@ -1,10 +1,11 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlinx.cinterop.BetaInteropApi::class)
 
 package com.nexustools.genericui.macos.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopTextNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.css.CssBorderStyle
+import com.nexustools.genericui.enums.css.CssWhiteSpace
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.macos.MacosAppKitAppearance
@@ -13,7 +14,9 @@ import com.nexustools.genericui.macos.MacosForegroundDrawView
 import com.nexustools.genericui.macos.MacosSurfaceLayerSupport
 import com.nexustools.genericui.macos.MacosViewHandle
 import com.nexustools.genericui.macos.MacosViewInteractionController
+import com.nexustools.genericui.macos.MacosWindowRootView
 import com.nexustools.genericui.macos.handleOverlayTitleBarMouseDown
+import com.nexustools.genericui.macos.isSameObjcObject
 import com.nexustools.genericui.macos.isWithinOverlayTitleBarNonControlArea
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
@@ -25,9 +28,11 @@ import com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot
 import com.nexustools.genericui.system.style.SemanticSurfaceStyleResolver
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
+import platform.AppKit.NSColorSpace
 import platform.AppKit.NSEvent
 import platform.AppKit.NSLineBreakByTruncatingTail
 import platform.AppKit.NSLineBreakByWordWrapping
+import platform.AppKit.NSStringDrawingTruncatesLastVisibleLine
 import platform.AppKit.NSStringDrawingUsesFontLeading
 import platform.AppKit.NSStringDrawingUsesLineFragmentOrigin
 import platform.AppKit.NSTextAlignmentCenter
@@ -35,11 +40,15 @@ import platform.AppKit.NSTextField
 import platform.AppKit.NSView
 import platform.AppKit.boundingRectWithSize
 import platform.AppKit.drawInRect
+import platform.AppKit.drawWithRect
 import platform.AppKit.size
 import platform.CoreGraphics.CGPoint
 import platform.CoreGraphics.CGSizeMake
+import platform.Foundation.NSAttributedString
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSRect
+import platform.Foundation.create
+import platform.QuartzCore.CATransaction
 import kotlin.math.ceil
 
 internal class MacosBadgeView(
@@ -48,9 +57,13 @@ internal class MacosBadgeView(
 ) : NSView(frameRect) {
 
     val surfaceSupport = MacosSurfaceLayerSupport(this)
-    private val interactionController = MacosViewInteractionController(owner, this)
+    private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
     private var badgeForegroundColor: RgbaColor = RgbaColor.WHITE
     private val foregroundView = MacosForegroundDrawView({ drawForeground() })
+    private var lastObservedBackingScale: Double = -1.0
+    private var lastObservedColorSpace: NSColorSpace? = null
 
     init {
         setWantsLayer(true)
@@ -66,7 +79,9 @@ internal class MacosBadgeView(
 
     override fun viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+        if (window != null && surfaceSupport.activeBackdropFilter != null) {
+            surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        }
     }
 
     override fun hitTest(point: CValue<CGPoint>): NSView? {
@@ -77,7 +92,7 @@ internal class MacosBadgeView(
                 x >= origin.x && y >= origin.y && x <= origin.x + size.width && y <= origin.y + size.height
             }
         }
-        return if (inside && owner.hasClickListener()) this else null
+        return if (inside) this else null
     }
 
     override fun setFrame(frame: CValue<NSRect>) {
@@ -87,17 +102,83 @@ internal class MacosBadgeView(
 
     override fun layout() {
         super.layout()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        surfaceSupport.refreshBackdropUnderlayFromLayout()
         foregroundView.syncToHost(this)
+    }
+
+    override fun viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        val win = window ?: return
+        val scale = win.backingScaleFactor.takeIf { it >= 1.0 } ?: 1.0
+        val cs = win.colorSpace
+        if (lastObservedBackingScale > 0.0 &&
+            lastObservedBackingScale == scale &&
+            isSameObjcObject(lastObservedColorSpace, cs) &&
+            surfaceSupport.isActiveSurfaceHostLayerHealthy()
+        ) {
+            return
+        }
+        lastObservedBackingScale = scale
+        lastObservedColorSpace = cs
+        recoverAfterDisplayOrScaleChange()
+    }
+
+    internal fun recoverAfterDisplayOrScaleChange() {
+        surfaceSupport.recoverAfterDisplayOrScaleChange()
+        if (isHidden() || isHiddenOrHasHiddenAncestor()) {
+            layer?.let { if (!it.hidden) it.hidden = true }
+            return
+        }
+        syncBadge()
+        foregroundView.syncToHost(this, forceRedraw = true)
+    }
+
+    override fun updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if (window?.contentView is MacosWindowRootView) {
+            interactionController.clearTrackingArea()
+        } else {
+            interactionController.refreshTrackingAreas()
+        }
+    }
+
+    override fun resetCursorRects() {
+        interactionController.applyCursorRects()
     }
 
     override fun mouseDown(event: NSEvent) {
         if (handleOverlayTitleBarMouseDown(this, event)) return
-        if (owner.hasClickListener()) interactionController.handleMouseDown(event)
+        interactionController.handleMouseDown(event, buttonIndex = 0)
+    }
+
+    override fun mouseDragged(event: NSEvent) {
+        interactionController.handleMouseDragged(event, buttonIndex = 0)
     }
 
     override fun mouseUp(event: NSEvent) {
-        if (owner.hasClickListener()) interactionController.handleMouseUp(event)
+        interactionController.handleMouseUp(event, buttonIndex = 0)
+    }
+
+    override fun rightMouseDown(event: NSEvent) {
+        interactionController.handleRightMouseDown(event)
+    }
+
+    override fun mouseEntered(event: NSEvent) {
+        interactionController.handleMouseEntered(event)
+    }
+
+    override fun mouseExited(event: NSEvent) {
+        interactionController.handleMouseExited(event)
+    }
+
+    override fun mouseMoved(event: NSEvent) {
+        interactionController.handleMouseMoved(event)
+    }
+
+    override fun scrollWheel(event: NSEvent) {
+        if (!interactionController.handleScrollWheel(event)) {
+            super.scrollWheel(event)
+        }
     }
 
     override fun cursorUpdate(event: NSEvent) {
@@ -109,12 +190,19 @@ internal class MacosBadgeView(
         if (text.isEmpty()) return
         val (bw, bh) = bounds.useContents { size.width to size.height }
         if (bw <= 0.0 || bh <= 0.0) return
-        val effectiveStyle = owner.resolveEffectiveStyle() ?: owner.lastComputedStyleSnapshot()
+        val allowCss = owner.isHostedInCustomStyleEngine()
+        val effectiveStyle = if (allowCss) (owner.resolveEffectiveStyle() ?: owner.lastComputedStyleSnapshot()) else null
+        val snapshotForFont = if (allowCss) owner.currentStyleSnapshot else null
+        val packedVp = owner.resolveViewportSizePacked()
+        val vpW = (packedVp ushr 32).toInt().toFloat()
+        val vpH = (packedVp and 0xFFFFFFFFL).toInt().toFloat()
         val font = MacosAppKitAppearance.resolveFont(
             effectiveStyle,
-            owner.currentStyleSnapshot,
+            snapshotForFont,
             11.0,
-            defaultBold = true
+            defaultBold = true,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH
         )
         val attrStr = MacosAppKitAppearance.buildAttributedString(
             text = text,
@@ -122,7 +210,9 @@ internal class MacosBadgeView(
             textColor = badgeForegroundColor,
             defaultFont = font,
             alignment = NSTextAlignmentCenter,
-            applyLineHeight = false
+            applyLineHeight = false,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH
         )
         val textSize = attrStr.size().useContents { width to height }
         val ascender = font.ascender
@@ -142,13 +232,18 @@ internal class MacosBadgeView(
             addAll(owner.nativeWidget.cachedAllClassTokens)
             add("badge")
         }
+        val allowAestheticCss = owner.isHostedInCustomStyleEngine()
         val effectiveStyle = owner.resolveEffectiveStyle() ?: owner.lastComputedStyleSnapshot()
-        val cssSpec = StyledVisualSpec.fromComponentAndComputed(
-            componentStyle = owner.getComponentStyle(),
-            computedStyle = effectiveStyle,
-            snapshot = null,
-            darkTheme = darkTheme
-        )
+        val cssSpec = if (allowAestheticCss) {
+            StyledVisualSpec.fromComponentAndComputed(
+                componentStyle = owner.getComponentStyle(),
+                computedStyle = effectiveStyle,
+                snapshot = null,
+                darkTheme = darkTheme
+            )
+        } else {
+            null
+        }
         val spec = SemanticSurfaceStyleResolver.resolveForTagAndClasses(
             tagName = "span",
             classTokens = tokens,
@@ -160,20 +255,20 @@ internal class MacosBadgeView(
         val radiusPx = if (pill && bh > 0.0) {
             (bh * 0.5).toFloat()
         } else {
-            cssSpec.borderRadiusPx ?: spec?.borderRadiusPx ?: 5f
+            cssSpec?.borderRadiusPx ?: spec?.borderRadiusPx ?: 5f
         }
         val fallbackType = owner.currentStyleSnapshot.backgroundType
             ?: owner.currentStyleSnapshot.type
             ?: BootstrapType.SECONDARY
-        val bg = cssSpec.backgroundColor
+        val bg = cssSpec?.backgroundColor
             ?: spec?.backgroundColor
             ?: BootstrapColorPalette.resolveColor(fallbackType, darkTheme)
-        val fg = cssSpec.textColor
+        val fg = cssSpec?.textColor
             ?: spec?.textColor
             ?: BootstrapColorPalette.resolveForegroundOn(fallbackType, darkTheme)
-        val borderColor = cssSpec.borderColor ?: spec?.borderColor
-        val borderWidthPx = cssSpec.borderWidthPx ?: spec?.borderWidthPx ?: 0f
-        val borderStyle = cssSpec.borderStyle
+        val borderColor = cssSpec?.borderColor ?: spec?.borderColor
+        val borderWidthPx = cssSpec?.borderWidthPx ?: spec?.borderWidthPx ?: 0f
+        val borderStyle = cssSpec?.borderStyle
             ?: spec?.borderStyle
             ?: if (borderWidthPx > 0f && borderColor != null) CssBorderStyle.SOLID else CssBorderStyle.NONE
 
@@ -186,7 +281,7 @@ internal class MacosBadgeView(
                 borderRadiusPx = radiusPx,
                 textColor = fg
             ),
-            cornerRadii = if (pill) null else effectiveStyle?.borderRadius,
+            cornerRadii = if (!allowAestheticCss || pill) null else effectiveStyle?.borderRadius,
             boxShadow = null,
             isFocused = false,
             clipOverflow = true,
@@ -210,14 +305,132 @@ internal class MacosInteractiveLabelField(
     frameRect: CValue<NSRect> = NSMakeRect(0.0, 0.0, 120.0, 20.0)
 ) : NSTextField(frameRect) {
 
-    private val interactionController = MacosViewInteractionController(owner, this)
+    private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
+
+    private var renderedAttributedString: NSAttributedString? = null
+    internal var singleLineDraw: Boolean = false
+    internal var maxLinesDraw: Int = 0
 
     init {
+        setWantsLayer(true)
         setEditable(false)
         setSelectable(false)
         setBezeled(false)
         setDrawsBackground(false)
         setPostsFrameChangedNotifications(false)
+        super.setStringValue("")
+    }
+
+    override fun isFlipped(): Boolean = true
+
+    override fun wantsUpdateLayer(): Boolean = false
+
+    override fun attributedStringValue(): NSAttributedString = renderedAttributedString ?: NSAttributedString()
+
+    override fun setAttributedStringValue(attributedStringValue: NSAttributedString) {
+        renderedAttributedString = attributedStringValue
+        // Keep the AppKit field cell empty so macOS 26/27 never spawns a private
+        // NSTextFieldSimpleLabel / ContentLayer whose backing store renders 0px in CALayer captures
+        // and can blank across Space/fullscreen/display transitions.
+        if (super.stringValue().isNotEmpty()) {
+            super.setStringValue("")
+        }
+        setNeedsDisplay(true)
+    }
+
+    override fun stringValue(): String = renderedAttributedString?.string ?: ""
+
+    override fun setStringValue(stringValue: String) {
+        renderedAttributedString = NSAttributedString.create(string = stringValue)
+        if (super.stringValue().isNotEmpty()) {
+            super.setStringValue("")
+        }
+        setNeedsDisplay(true)
+    }
+
+    override fun accessibilityValue(): String? = renderedAttributedString?.string ?: ""
+
+    override fun drawRect(dirtyRect: CValue<NSRect>) {
+        if (isHidden() || isHiddenOrHasHiddenAncestor()) return
+        val attr = renderedAttributedString ?: return
+        if (attr.string.isEmpty()) return
+        val (bw, bh) = bounds.useContents { size.width to size.height }
+        if (bw <= 0.0 || bh <= 0.0) return
+        val drawRect = NSMakeRect(2.0, 0.0, (bw - 4.0).coerceAtLeast(0.0), bh)
+        var options = NSStringDrawingUsesLineFragmentOrigin or NSStringDrawingUsesFontLeading
+        if (singleLineDraw || maxLinesDraw > 0) {
+            options = options or NSStringDrawingTruncatesLastVisibleLine
+        }
+        attr.drawWithRect(drawRect, options = options, context = null)
+    }
+
+    override fun setFrame(frame: CValue<NSRect>) {
+        super.setFrame(frame)
+        val scale = window?.backingScaleFactor?.takeIf { it >= 1.0 } ?: 1.0
+        val hiddenNow = isHidden()
+        layer?.let { l ->
+            if (l.hidden != hiddenNow) {
+                l.hidden = hiddenNow
+            }
+            l.contentsScale = scale
+        }
+        if (!hiddenNow && !isHiddenOrHasHiddenAncestor()) {
+            setNeedsDisplay(true)
+        }
+    }
+
+    private var lastObservedBackingScale: Double = -1.0
+    private var lastObservedColorSpace: NSColorSpace? = null
+
+    private fun shouldSyncLayerForBackingChange(): Boolean {
+        val win = window ?: return false
+        val scale = win.backingScaleFactor.takeIf { it >= 1.0 } ?: 1.0
+        val cs = win.colorSpace
+        val hiddenNow = isHidden()
+        val l = layer
+        val layerConsistent = l != null &&
+            l.hidden == hiddenNow &&
+            l.contentsScale == scale &&
+            (hiddenNow || alphaValue < 0.999 || l.opacity >= 0.999f)
+        if (lastObservedBackingScale == scale && isSameObjcObject(lastObservedColorSpace, cs) && layerConsistent) {
+            return false
+        }
+        lastObservedBackingScale = scale
+        lastObservedColorSpace = cs
+        return true
+    }
+
+    override fun viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if (shouldSyncLayerForBackingChange()) {
+            recoverAfterDisplayOrScaleChange()
+        }
+    }
+
+    override fun viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if (shouldSyncLayerForBackingChange()) {
+            recoverAfterDisplayOrScaleChange()
+        }
+    }
+
+    internal fun recoverAfterDisplayOrScaleChange() {
+        val scale = window?.backingScaleFactor?.takeIf { it >= 1.0 } ?: 1.0
+        val hiddenNow = isHidden()
+        layer?.let { l ->
+            if (l.hidden != hiddenNow) {
+                l.hidden = hiddenNow
+            }
+            if (!hiddenNow && alphaValue >= 0.999 && l.opacity < 0.999f) {
+                l.opacity = 1.0f
+            }
+            l.contentsScale = scale
+        }
+        if (!hiddenNow && !isHiddenOrHasHiddenAncestor()) {
+            setNeedsDisplay(true)
+        }
     }
 
     override fun hitTest(point: CValue<CGPoint>): NSView? {
@@ -237,7 +450,9 @@ internal class MacosInteractiveLabelField(
 
     override fun updateTrackingAreas() {
         super.updateTrackingAreas()
-        if (owner.hasClickListener() || owner.isLinkTag()) {
+        if (window?.contentView is MacosWindowRootView) {
+            interactionController.clearTrackingArea()
+        } else {
             interactionController.refreshTrackingAreas()
         }
     }
@@ -256,45 +471,39 @@ internal class MacosInteractiveLabelField(
     }
 
     override fun mouseEntered(event: NSEvent) {
-        if (owner.hasClickListener() || owner.isLinkTag()) {
-            interactionController.handleMouseEntered(event)
-        } else {
-            super.mouseEntered(event)
-        }
+        interactionController.handleMouseEntered(event)
     }
 
     override fun mouseExited(event: NSEvent) {
-        if (owner.hasClickListener() || owner.isLinkTag()) {
-            interactionController.handleMouseExited(event)
-        } else {
-            super.mouseExited(event)
-        }
+        interactionController.handleMouseExited(event)
     }
 
     override fun mouseMoved(event: NSEvent) {
-        if (owner.hasClickListener() || owner.isLinkTag()) {
-            interactionController.handleMouseMoved(event)
-        } else {
-            super.mouseMoved(event)
-        }
+        interactionController.handleMouseMoved(event)
     }
 
     override fun mouseDown(event: NSEvent) {
         if (handleOverlayTitleBarMouseDown(this, event)) {
             return
         }
-        if (owner.hasClickListener() || owner.isLinkTag()) {
-            interactionController.handleMouseDown(event)
-        } else {
-            super.mouseDown(event)
-        }
+        interactionController.handleMouseDown(event, buttonIndex = 0)
+    }
+
+    override fun mouseDragged(event: NSEvent) {
+        interactionController.handleMouseDragged(event, buttonIndex = 0)
     }
 
     override fun mouseUp(event: NSEvent) {
-        if (owner.hasClickListener() || owner.isLinkTag()) {
-            interactionController.handleMouseUp(event)
-        } else {
-            super.mouseUp(event)
+        interactionController.handleMouseUp(event, buttonIndex = 0)
+    }
+
+    override fun rightMouseDown(event: NSEvent) {
+        interactionController.handleRightMouseDown(event)
+    }
+
+    override fun scrollWheel(event: NSEvent) {
+        if (!interactionController.handleScrollWheel(event)) {
+            super.scrollWheel(event)
         }
     }
 }
@@ -302,11 +511,13 @@ internal class MacosInteractiveLabelField(
 /**
  * macOS AppKit retained [NSTextField] / [MacosBadgeView] implementation of [DesktopTextNativeImpl].
  */
-class MacosTextNativeImpl(
+internal class MacosTextNativeImpl(
     nativeWidget: MacosViewHandle,
     tagName: String = "span",
     classPrefix: String = ""
 ) : DesktopTextNativeImpl<MacosViewHandle>(nativeWidget, tagName, classPrefix) {
+
+    internal fun hasWheelListener(): Boolean = onWheelListener != null
 
     private var labelView: MacosInteractiveLabelField? = null
     private var badgeView: MacosBadgeView? = null
@@ -318,6 +529,10 @@ class MacosTextNativeImpl(
     private var cachedSingleLineSize: Size? = null
     private var cachedWrappedAvailW: Int = -1
     private var cachedWrappedSize: Size? = null
+    private var cachedWrappedAvailW2: Int = -1
+    private var cachedWrappedSize2: Size? = null
+    private var cachedMeasureViewportW: Float = -1f
+    private var cachedMeasureViewportH: Float = -1f
     private var lastPreferredMaxLayoutWidth: Double = Double.NaN
     private var lastSyncedLabelText: String? = null
     private var lastSyncedLabelSingleLine: Boolean = false
@@ -328,6 +543,10 @@ class MacosTextNativeImpl(
     private var lastSyncedLabelSnapshot: BootstrapStyleSnapshot? = null
     private var lastSyncedLabelComponentColor: RgbaColor? = null
     private var lastSyncedLabelIsLink: Boolean = false
+    private var lastSyncedViewportW: Float = -1f
+    private var lastSyncedViewportH: Float = -1f
+    private var lastBadgeBoundsW: Int = -1
+    private var lastBadgeBoundsH: Int = -1
 
     private companion object {
         val BOLD_HEADING_TAGS: Set<String> = setOf("h1", "h2", "h3", "h4", "strong", "b")
@@ -366,6 +585,8 @@ class MacosTextNativeImpl(
             val bv = MacosBadgeView(this)
             badgeView = bv
             labelView = null
+            lastBadgeBoundsW = -1
+            lastBadgeBoundsH = -1
             bv
         } else {
             val lf = MacosInteractiveLabelField(this)
@@ -385,6 +606,16 @@ class MacosTextNativeImpl(
         } else {
             MacosAppKitDispatch.swapMountedView(nativeWidget, oldView, nextView, this)
         }
+        val b = nativeWidget.bounds
+        if (b.width > 0 || b.height > 0) {
+            MacosAppKitDispatch.applyFrameAndTransform(
+                nextView,
+                b,
+                nativeWidget.cssTransform,
+                useAlignmentRectExpansion = false,
+                knownHandle = nativeWidget
+            )
+        }
         syncActiveView()
     }
 
@@ -403,22 +634,69 @@ class MacosTextNativeImpl(
             a.paddingTop == b.paddingTop &&
             a.paddingRight == b.paddingRight &&
             a.paddingBottom == b.paddingBottom &&
-            a.paddingLeft == b.paddingLeft
+            a.paddingLeft == b.paddingLeft &&
+            a.letterSpacing == b.letterSpacing &&
+            a.textShadow == b.textShadow
+    }
+
+    private fun typographyDependsOnViewport(): Boolean =
+        lastComponentStyle?.fontSize?.dependsOnViewport() == true ||
+            lastComponentStyle?.lineHeight?.dependsOnViewport() == true ||
+            lastComputedStyle?.fontSize?.dependsOnViewport() == true ||
+            lastComputedStyle?.lineHeight?.dependsOnViewport() == true ||
+            resolveEffectiveStyle()?.fontSize?.dependsOnViewport() == true ||
+            resolveEffectiveStyle()?.lineHeight?.dependsOnViewport() == true
+
+    internal fun refreshViewportTypographyIfNeeded(): Boolean {
+        if (!typographyDependsOnViewport()) return false
+        val packedVp = resolveViewportSizePacked()
+        val vpW = (packedVp ushr 32).toInt().toFloat()
+        val vpH = (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+        val measureStale = cachedMeasureViewportW != vpW || cachedMeasureViewportH != vpH
+        val syncStale = lastSyncedViewportW != vpW || lastSyncedViewportH != vpH
+        if (!measureStale && !syncStale) return false
+        invalidateMeasureCache()
+        lastPreferredMaxLayoutWidth = Double.NaN
+        nativeWidget.bumpAttrMutationVersion()
+        syncActiveView()
+        return true
     }
 
     private fun invalidateMeasureCache() {
         cachedSingleLineSize = null
         cachedWrappedSize = null
         cachedWrappedAvailW = -1
+        cachedWrappedSize2 = null
+        cachedWrappedAvailW2 = -1
+        cachedMeasureViewportW = -1f
+        cachedMeasureViewportH = -1f
+    }
+
+    private fun syncViewportTypographyViewIfStale(vpDepends: Boolean, vpW: Float, vpH: Float) {
+        if (!vpDepends) return
+        if (labelView == null && badgeView == null) return
+        if (lastSyncedViewportW == vpW && lastSyncedViewportH == vpH) return
+        if (MacosAppKitDispatch.isMainThread()) {
+            syncActiveView()
+        } else {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) syncActiveView()
+            }
+        }
     }
 
     private fun syncActiveView() {
         val wantBadge = isBadgeRole()
+        val packedVp = resolveViewportSizePacked()
+        val vpW = (packedVp ushr 32).toInt().toFloat()
+        val vpH = (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+        val vpDepends = typographyDependsOnViewport()
         if (cachedMeasureText != textContent ||
             cachedMeasureIsBadge != wantBadge ||
             cachedMeasureMaxLines != maxLinesLimit ||
             !typographyEquals(lastComputedStyle, cachedMeasureComputed) ||
-            styleSnapshot != cachedMeasureSnapshot
+            styleSnapshot != cachedMeasureSnapshot ||
+            (vpDepends && (cachedMeasureViewportW != vpW || cachedMeasureViewportH != vpH))
         ) {
             invalidateMeasureCache()
         }
@@ -439,6 +717,8 @@ class MacosTextNativeImpl(
             bv.setAlphaValue(nativeWidget.opacity.coerceIn(0f, 1f).toDouble())
             bv.setToolTip(nativeWidget.tooltipText)
             bv.syncBadge()
+            lastSyncedViewportW = vpW
+            lastSyncedViewportH = vpH
         }
 
         labelView?.let { lf ->
@@ -470,8 +750,13 @@ class MacosTextNativeImpl(
                 else -> RgbaColor(24, 24, 27, 255)
             }
             val desiredMaxLines = (maxLinesLimit ?: if (singleLine) 1 else 0).toLong()
+            val desiredMaxLinesInt = desiredMaxLines.toInt()
+            val drawFlagsChanged = lf.singleLineDraw != singleLine || lf.maxLinesDraw != desiredMaxLinesInt
+            lf.singleLineDraw = singleLine
+            lf.maxLinesDraw = desiredMaxLinesInt
 
-            val needsAttributedSync = lastSyncedLabelText != textContent ||
+            val needsAttributedSync = drawFlagsChanged ||
+                lastSyncedLabelText != textContent ||
                 lastSyncedLabelSingleLine != singleLine ||
                 lastSyncedLabelMaxLines != desiredMaxLines ||
                 lastSyncedLabelColor != textColor ||
@@ -479,7 +764,8 @@ class MacosTextNativeImpl(
                 !typographyEquals(lastSyncedLabelComputedStyle, lastComputedStyle) ||
                 lastSyncedLabelSnapshot != styleSnapshot ||
                 lastSyncedLabelComponentColor != compColor ||
-                lastSyncedLabelIsLink != isLink
+                lastSyncedLabelIsLink != isLink ||
+                (vpDepends && (lastSyncedViewportW != vpW || lastSyncedViewportH != vpH))
 
             if (needsAttributedSync) {
                 val defaultSize = when (tagName.lowercase()) {
@@ -491,9 +777,17 @@ class MacosTextNativeImpl(
                     else -> 13.0
                 }
                 val defaultBold = tagName.lowercase() in BOLD_HEADING_TAGS
-                val font = MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, defaultSize, defaultBold)
+                val font = MacosAppKitAppearance.resolveFont(
+                    lastComputedStyle,
+                    styleSnapshot,
+                    defaultSize,
+                    defaultBold,
+                    viewportWidthPx = vpW,
+                    viewportHeightPx = vpH
+                )
                 lf.setUsesSingleLineMode(singleLine)
-                lf.setLineBreakMode(if (singleLine) NSLineBreakByTruncatingTail else NSLineBreakByWordWrapping)
+                val lineBreakMode = if (singleLine) NSLineBreakByTruncatingTail else NSLineBreakByWordWrapping
+                lf.setLineBreakMode(lineBreakMode)
                 lf.setMaximumNumberOfLines(desiredMaxLines)
                 lf.setAttributedStringValue(
                     MacosAppKitAppearance.buildAttributedString(
@@ -502,7 +796,11 @@ class MacosTextNativeImpl(
                         textColor = textColor,
                         defaultFont = font,
                         alignment = MacosAppKitAppearance.resolveAlignment(lastComputedStyle),
-                        underline = isLink
+                        underline = isLink,
+                        applyHalfLeadingBaselineOffset = !singleLine,
+                        lineBreakMode = lineBreakMode,
+                        viewportWidthPx = vpW,
+                        viewportHeightPx = vpH
                     )
                 )
                 lf.setNeedsDisplay(true)
@@ -515,6 +813,8 @@ class MacosTextNativeImpl(
                 lastSyncedLabelSnapshot = styleSnapshot
                 lastSyncedLabelComponentColor = compColor
                 lastSyncedLabelIsLink = isLink
+                lastSyncedViewportW = vpW
+                lastSyncedViewportH = vpH
             }
             lf.setHidden(!nativeWidget.visible)
             lf.setAlphaValue(nativeWidget.opacity.coerceIn(0f, 1f).toDouble())
@@ -523,8 +823,8 @@ class MacosTextNativeImpl(
     }
 
     private fun isNoWrap(): Boolean {
-        val ws = lastComponentStyle?.whiteSpace?.cssValue ?: resolveEffectiveStyle()?.whiteSpace ?: lastComputedStyle?.whiteSpace
-        if (ws.equals("nowrap", ignoreCase = true)) return true
+        val ws = lastComponentStyle?.whiteSpace ?: resolveEffectiveStyle()?.whiteSpace ?: lastComputedStyle?.whiteSpace
+        if (ws == CssWhiteSpace.NOWRAP) return true
         val tokens = nativeWidget.cachedAllClassTokens
         return "text-nowrap" in tokens || "text-truncate" in tokens
     }
@@ -532,6 +832,14 @@ class MacosTextNativeImpl(
     internal fun isSingleLineMode(): Boolean = (maxLinesLimit == 1) || isNoWrap()
 
     internal fun isHeightIndependentAtWidth(availWidthPx: Int): Boolean {
+        if (typographyDependsOnViewport()) {
+            val packedVp = resolveViewportSizePacked()
+        val vpW = (packedVp ushr 32).toInt().toFloat()
+        val vpH = (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+            if (cachedMeasureViewportW != vpW || cachedMeasureViewportH != vpH) {
+                return false
+            }
+        }
         if (isBadgeRole() || isSingleLineMode()) return true
         val single = cachedSingleLineSize ?: return false
         return availWidthPx > 0 &&
@@ -565,11 +873,17 @@ class MacosTextNativeImpl(
         val allowWrap = !isBadge && !isNoWrap() && (maxLinesLimit == null || (maxLinesLimit ?: 0) > 1)
         val availW = if (allowWrap) maxWidth?.toDouble()?.takeIf { it > 0.0 } else null
         val availWInt = availW?.toInt()
+        val packedVp = resolveViewportSizePacked()
+        val vpW = (packedVp ushr 32).toInt().toFloat()
+        val vpH = (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+        val vpDepends = typographyDependsOnViewport()
+        syncViewportTypographyViewIfStale(vpDepends, vpW, vpH)
         val keyMatches = textContent == cachedMeasureText &&
             isBadge == cachedMeasureIsBadge &&
             maxLinesLimit == cachedMeasureMaxLines &&
             typographyEquals(lastComputedStyle, cachedMeasureComputed) &&
-            styleSnapshot == cachedMeasureSnapshot
+            styleSnapshot == cachedMeasureSnapshot &&
+            (!vpDepends || (cachedMeasureViewportW == vpW && cachedMeasureViewportH == vpH))
         if (keyMatches) {
             val singleCached = cachedSingleLineSize
             if (singleCached != null && (isBadge || !allowWrap || availWInt == null || singleCached.width <= availWInt)) {
@@ -579,25 +893,45 @@ class MacosTextNativeImpl(
             if (wrappedCached != null && availWInt != null && cachedWrappedAvailW == availWInt) {
                 return wrappedCached
             }
+            val wrappedCached2 = cachedWrappedSize2
+            if (wrappedCached2 != null && availWInt != null && cachedWrappedAvailW2 == availWInt) {
+                return wrappedCached2
+            }
         } else {
             cachedMeasureText = textContent
             cachedMeasureIsBadge = isBadge
             cachedMeasureMaxLines = maxLinesLimit
             cachedMeasureComputed = lastComputedStyle
             cachedMeasureSnapshot = styleSnapshot
+            cachedMeasureViewportW = vpW
+            cachedMeasureViewportH = vpH
             cachedSingleLineSize = null
             cachedWrappedSize = null
             cachedWrappedAvailW = -1
+            cachedWrappedSize2 = null
+            cachedWrappedAvailW2 = -1
         }
 
         if (isBadge) {
-            val font = MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 11.0, defaultBold = true)
+            val allowCss = isHostedInCustomStyleEngine()
+            val badgeStyle = if (allowCss) lastComputedStyle else null
+            val badgeSnapshot = if (allowCss) styleSnapshot else null
+            val font = MacosAppKitAppearance.resolveFont(
+                badgeStyle,
+                badgeSnapshot,
+                11.0,
+                defaultBold = true,
+                viewportWidthPx = vpW,
+                viewportHeightPx = vpH
+            )
             val attr = MacosAppKitAppearance.buildAttributedString(
                 text = textContent,
-                style = lastComputedStyle,
+                style = badgeStyle,
                 textColor = RgbaColor.WHITE,
                 defaultFont = font,
-                applyLineHeight = false
+                applyLineHeight = false,
+                viewportWidthPx = vpW,
+                viewportHeightPx = vpH
             )
             val (tw, th) = attr.size().useContents { ceil(width).toInt() to ceil(height).toInt() }
             val pad = getEffectivePaddingInsets(
@@ -619,28 +953,57 @@ class MacosTextNativeImpl(
             else -> 13.0
         }
         val defaultBold = tagName.lowercase() in BOLD_HEADING_TAGS
-        val font = MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, defaultSize, defaultBold)
+        val font = MacosAppKitAppearance.resolveFont(
+            lastComputedStyle,
+            styleSnapshot,
+            defaultSize,
+            defaultBold,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH
+        )
         val attr = MacosAppKitAppearance.buildAttributedString(
             text = if (textContent.isEmpty()) " " else textContent,
             style = lastComputedStyle,
             textColor = RgbaColor.WHITE,
             defaultFont = font,
             alignment = MacosAppKitAppearance.resolveAlignment(lastComputedStyle),
-            underline = isLinkTag()
+            underline = isLinkTag(),
+            applyHalfLeadingBaselineOffset = false,
+            lineBreakMode = if (!allowWrap) NSLineBreakByTruncatingTail else NSLineBreakByWordWrapping,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH
         )
         val (rawW, rawH) = attr.size().useContents { width to height }
-        val singleW = if (textContent.isEmpty()) 0 else (ceil(rawW).toInt() + 6)
+        val singleW = if (textContent.isEmpty()) 0 else (ceil(rawW).toInt() + 8)
         val singleH = ceil(rawH).toInt().coerceAtLeast(16)
-        val singleSize = Size(singleW, singleH)
-        cachedSingleLineSize = singleSize
-        if (allowWrap && availW != null && textContent.isNotEmpty() && singleW > availW) {
+        val hasExplicitNewline = '\n' in textContent
+        val naturalSize = if (hasExplicitNewline && textContent.isNotEmpty()) {
+            val unboundedRect = attr.boundingRectWithSize(
+                CGSizeMake(100000.0, 10000.0),
+                options = NSStringDrawingUsesLineFragmentOrigin or NSStringDrawingUsesFontLeading,
+                context = null
+            )
+            var (nw, nh) = unboundedRect.useContents {
+                (ceil(size.width).toInt() + 8) to (ceil(size.height).toInt() + 2).coerceAtLeast(singleH)
+            }
+            val limit = maxLinesLimit
+            if (limit != null && limit > 1) {
+                nh = nh.coerceAtMost(singleH * limit)
+            }
+            Size(nw.coerceAtLeast(0), nh)
+        } else {
+            Size(singleW, singleH)
+        }
+        cachedSingleLineSize = naturalSize
+        if (allowWrap && availW != null && textContent.isNotEmpty() && naturalSize.width > availW) {
+            val wrapConstraintW = (availW - 8.0).coerceAtLeast(1.0)
             val wrapped = attr.boundingRectWithSize(
-                CGSizeMake(availW, 10000.0),
+                CGSizeMake(wrapConstraintW, 10000.0),
                 options = NSStringDrawingUsesLineFragmentOrigin or NSStringDrawingUsesFontLeading,
                 context = null
             )
             var (ww, wh) = wrapped.useContents {
-                (ceil(size.width).toInt() + 2).coerceAtMost(availW.toInt().coerceAtLeast(1)) to
+                (ceil(size.width).toInt() + 8).coerceAtMost(availW.toInt().coerceAtLeast(1)) to
                     (ceil(size.height).toInt() + 2).coerceAtLeast(singleH)
             }
             val limit = maxLinesLimit
@@ -648,20 +1011,44 @@ class MacosTextNativeImpl(
                 wh = wh.coerceAtMost(singleH * limit)
             }
             return Size(ww.coerceAtLeast(0), wh).also {
+                if (cachedWrappedAvailW != availWInt && cachedWrappedSize != null) {
+                    cachedWrappedAvailW2 = cachedWrappedAvailW
+                    cachedWrappedSize2 = cachedWrappedSize
+                }
                 cachedWrappedAvailW = availWInt!!
                 cachedWrappedSize = it
             }
         }
-        return singleSize
+        return naturalSize
     }
 
     override fun setText(text: String) {
+        if (!MacosAppKitDispatch.isMainThread()) {
+            super.setText(text)
+            MacosAppKitDispatch.onMainOrDefer {
+                if (isDisposed) return@onMainOrDefer
+                invalidateMeasureCache()
+                lastPreferredMaxLayoutWidth = Double.NaN
+                syncActiveView()
+            }
+            return
+        }
         invalidateMeasureCache()
+        lastPreferredMaxLayoutWidth = Double.NaN
         super.setText(text)
         syncActiveView()
     }
 
     override fun setMaxLines(maxLines: Int?) {
+        if (!MacosAppKitDispatch.isMainThread()) {
+            super.setMaxLines(maxLines)
+            MacosAppKitDispatch.onMainOrDefer {
+                if (isDisposed) return@onMainOrDefer
+                invalidateMeasureCache()
+                syncActiveView()
+            }
+            return
+        }
         invalidateMeasureCache()
         super.setMaxLines(maxLines)
         syncActiveView()
@@ -678,6 +1065,12 @@ class MacosTextNativeImpl(
             mountActiveView(isInitial = true)
         }
         val v = (labelView ?: badgeView) ?: return
+        if (typographyDependsOnViewport()) {
+            val packedVp = resolveViewportSizePacked()
+        val vpW = (packedVp ushr 32).toInt().toFloat()
+        val vpH = (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+            syncViewportTypographyViewIfStale(true, vpW, vpH)
+        }
         labelView?.let { lf ->
             val desiredPrefMaxW = if (!isSingleLineMode() && rect.width > 0) {
                 rect.width.toDouble()
@@ -689,30 +1082,78 @@ class MacosTextNativeImpl(
                 lastPreferredMaxLayoutWidth = desiredPrefMaxW
             }
         }
-        MacosAppKitDispatch.applyFrameAndTransform(v, rect, nativeWidget.cssTransform, useAlignmentRectExpansion = false)
-        badgeView?.syncBadge()
+        MacosAppKitDispatch.applyFrameAndTransform(
+            v,
+            rect,
+            nativeWidget.cssTransform,
+            useAlignmentRectExpansion = false,
+            knownHandle = nativeWidget
+        )
+        badgeView?.let { bv ->
+            if (rect.width != lastBadgeBoundsW || rect.height != lastBadgeBoundsH) {
+                lastBadgeBoundsW = rect.width
+                lastBadgeBoundsH = rect.height
+                bv.syncBadge()
+            }
+        }
     }
 
     override fun onNativeVisibilityChanged(visible: Boolean) {
-        (labelView ?: badgeView)?.setHidden(!visible)
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            val view = (labelView ?: badgeView) ?: return@onMainOrDefer
+            view.setHidden(!visible)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            try {
+                view.layer?.let { l ->
+                    if (l.hidden == visible) l.hidden = !visible
+                }
+            } finally {
+                CATransaction.commit()
+            }
+            if (visible && !view.isHiddenOrHasHiddenAncestor()) {
+                labelView?.recoverAfterDisplayOrScaleChange()
+                badgeView?.recoverAfterDisplayOrScaleChange()
+                view.displayIfNeeded()
+            }
+        }
     }
 
     override fun onNativeOpacityChanged(opacity: Float) {
-        (labelView ?: badgeView)?.setAlphaValue(opacity.coerceIn(0f, 1f).toDouble())
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            (labelView ?: badgeView)?.setAlphaValue(opacity.coerceIn(0f, 1f).toDouble())
+        }
     }
 
     override fun onNativeTooltipChanged(tooltip: String?) {
-        (labelView ?: badgeView)?.setToolTip(tooltip)
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            (labelView ?: badgeView)?.setToolTip(tooltip)
+        }
     }
 
     override fun onNativeCursorChanged(cursor: CssCursorValue?) {
-        (labelView ?: badgeView)?.let { v -> v.window?.invalidateCursorRectsForView(v) }
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            (labelView ?: badgeView)?.let { v -> v.window?.invalidateCursorRectsForView(v) }
+        }
     }
 
     override fun onNativeTransformChanged(transform: CssTransform?) {
         nativeWidget.cssTransform = transform
-        val v = (labelView ?: badgeView) ?: return
-        MacosAppKitDispatch.applyFrameAndTransform(v, nativeWidget.bounds, transform, useAlignmentRectExpansion = false)
+        MacosAppKitDispatch.onMainOrDefer {
+            if (isDisposed) return@onMainOrDefer
+            val v = (labelView ?: badgeView) ?: return@onMainOrDefer
+            MacosAppKitDispatch.applyFrameAndTransform(
+                v,
+                nativeWidget.bounds,
+                nativeWidget.cssTransform,
+                useAlignmentRectExpansion = false,
+                knownHandle = nativeWidget
+            )
+        }
     }
 
     override fun onNativeStyleSynced() {
@@ -726,6 +1167,7 @@ class MacosTextNativeImpl(
         badgeView = null
         MacosAppKitDispatch.onMainOrDefer {
             lv?.removeFromSuperview()
+            bv?.surfaceSupport?.clearSurface()
             bv?.removeFromSuperview()
         }
         super.dispose()

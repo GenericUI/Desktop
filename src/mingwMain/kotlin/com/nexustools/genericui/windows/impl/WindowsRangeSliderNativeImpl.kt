@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 /**
  * Retained Win32 ComCtl32 `"msctls_trackbar32"` slider (`RangeSlider` / `SeekBar` / `VolumeSlider`).
  */
-class WindowsRangeSliderNativeImpl(
+internal class WindowsRangeSliderNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("msctls_trackbar32")
 ) : DesktopRangeSliderNativeImpl<Win32HwndHandle>(widget) {
 

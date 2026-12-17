@@ -4,6 +4,8 @@ package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.macos.impl.MacosTextNativeImpl
+import com.nexustools.genericui.threading.PlatformReentrantLock
+import com.nexustools.genericui.threading.withLock
 import com.nexustools.genericui.window.WindowChromeRole
 import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.toLong
@@ -22,26 +24,82 @@ import platform.AppKit.NSView
  */
 internal object MacosFocusSupport {
 
+    private val focusMapLock = PlatformReentrantLock()
     private val viewToHandle = HashMap<Long, MacosViewHandle>()
     private val savedRefusesFirstResponder = HashMap<Long, Boolean>()
+    private var responderTransitionDepth: Int = 0
 
-    fun registerView(view: NSView, handle: MacosViewHandle) {
-        viewToHandle[view.objcPtr().toLong()] = handle
+    fun isInResponderTransition(): Boolean = responderTransitionDepth > 0
+
+    fun <T> withResponderTransition(block: () -> T): T {
+        responderTransitionDepth++
+        return try {
+            block()
+        } finally {
+            responderTransitionDepth--
+        }
     }
 
-    fun directHandleForView(view: NSView): MacosViewHandle? =
-        viewToHandle[view.objcPtr().toLong()]
+    fun registerView(view: NSView, handle: MacosViewHandle) {
+        val key = view.objcPtr().toLong()
+        focusMapLock.withLock {
+            val prevKey = handle.registeredFocusViewKey
+            if (prevKey != 0L && prevKey != key && viewToHandle[prevKey] === handle) {
+                viewToHandle.remove(prevKey)
+            }
+            handle.registeredFocusViewKey = key
+            viewToHandle[key] = handle
+        }
+    }
+
+    fun directHandleForView(view: NSView): MacosViewHandle? {
+        val key = view.objcPtr().toLong()
+        return focusMapLock.withLock {
+            viewToHandle[key]
+        }
+    }
 
     fun unregisterView(view: NSView, handle: MacosViewHandle) {
         val key = view.objcPtr().toLong()
-        if (viewToHandle[key] === handle) {
-            viewToHandle.remove(key)
+        focusMapLock.withLock {
+            if (viewToHandle[key] === handle) {
+                viewToHandle.remove(key)
+            }
+            if (handle.registeredFocusViewKey == key) {
+                handle.registeredFocusViewKey = 0L
+            }
+            savedRefusesFirstResponder.remove(key)
         }
-        cleanupSavedFlagsRecursive(view)
+        if (MacosAppKitDispatch.isMainThread()) {
+            cleanupSavedFlagsRecursive(view)
+        } else {
+            MacosAppKitDispatch.onMainOrDefer {
+                cleanupSavedFlagsRecursive(view)
+            }
+        }
+    }
+
+    fun onWidgetDisposed(handle: MacosViewHandle, view: NSView?) {
+        if (view != null) {
+            unregisterView(view, handle)
+        }
+        focusMapLock.withLock {
+            val key = handle.registeredFocusViewKey
+            if (key != 0L) {
+                if (viewToHandle[key] === handle) {
+                    viewToHandle.remove(key)
+                }
+                savedRefusesFirstResponder.remove(key)
+                handle.registeredFocusViewKey = 0L
+            }
+        }
     }
 
     private fun cleanupSavedFlagsRecursive(v: NSView) {
-        savedRefusesFirstResponder.remove(v.objcPtr().toLong())
+        val key = v.objcPtr().toLong()
+        focusMapLock.withLock {
+            savedRefusesFirstResponder.remove(key)
+        }
         for (sub in v.subviews) {
             if (sub is NSView) {
                 cleanupSavedFlagsRecursive(sub)
@@ -71,7 +129,8 @@ internal object MacosFocusSupport {
     private fun findHandleWalkingUp(view: NSView): MacosViewHandle? {
         var cur: NSView? = view
         while (cur != null) {
-            val handle = viewToHandle[cur.objcPtr().toLong()]
+            val key = cur.objcPtr().toLong()
+            val handle = focusMapLock.withLock { viewToHandle[key] }
             if (handle != null && !handle.disposed) {
                 return handle
             }
@@ -88,7 +147,8 @@ internal object MacosFocusSupport {
     fun shouldPassThroughPointerHit(hitView: NSView, containerView: NSView): Boolean {
         var cur: NSView? = hitView
         while (cur != null && cur != containerView) {
-            val handle = viewToHandle[cur.objcPtr().toLong()]
+            val key = cur.objcPtr().toLong()
+            val handle = focusMapLock.withLock { viewToHandle[key] }
             if (handle != null && !handle.disposed) {
                 val pe = handle.attributes["pointerEvents"] as? String
                 return pe == "none"
@@ -99,9 +159,12 @@ internal object MacosFocusSupport {
     }
 
     fun syncHandleFocusableOnAttach(view: NSView) {
-        val handle = viewToHandle[view.objcPtr().toLong()] ?: return
-        if (handle.disposed) return
-        if (!handle.isEffectivelyFocusable() || savedRefusesFirstResponder.containsKey(view.objcPtr().toLong())) {
+        val key = view.objcPtr().toLong()
+        val (handle, hasSaved) = focusMapLock.withLock {
+            viewToHandle[key] to savedRefusesFirstResponder.containsKey(key)
+        }
+        if (handle == null || handle.disposed) return
+        if (!handle.isEffectivelyFocusable() || hasSaved) {
             applyFocusable(view, handle.isEffectivelyFocusable())
         }
     }
@@ -117,6 +180,7 @@ internal object MacosFocusSupport {
     }
 
     fun resignIfInside(rootView: NSView?) {
+        if (isInResponderTransition()) return
         val root = rootView ?: return
         val win = root.window ?: return
         val fr = win.firstResponder ?: return
@@ -126,26 +190,30 @@ internal object MacosFocusSupport {
             else -> false
         }
         if (isInside) {
-            win.makeFirstResponder(null)
+            withResponderTransition {
+                win.makeFirstResponder(null)
+            }
         }
     }
 
     private fun applyControlsRecursive(v: NSView, inheritedFocusable: Boolean) {
-        val ownHandle = viewToHandle[v.objcPtr().toLong()]?.takeIf { !it.disposed }
+        val key = v.objcPtr().toLong()
+        val ownHandle = focusMapLock.withLock { viewToHandle[key] }?.takeIf { !it.disposed }
         val effective = if (ownHandle != null) {
             inheritedFocusable && ownHandle.isEffectivelyFocusable()
         } else {
             inheritedFocusable
         }
         if (v is NSControl) {
-            val key = v.objcPtr().toLong()
             if (!effective) {
-                if (!savedRefusesFirstResponder.containsKey(key)) {
-                    savedRefusesFirstResponder[key] = v.refusesFirstResponder
+                focusMapLock.withLock {
+                    if (!savedRefusesFirstResponder.containsKey(key)) {
+                        savedRefusesFirstResponder[key] = v.refusesFirstResponder
+                    }
                 }
                 v.refusesFirstResponder = true
             } else {
-                val restored = savedRefusesFirstResponder.remove(key) ?: false
+                val restored = focusMapLock.withLock { savedRefusesFirstResponder.remove(key) } ?: false
                 v.refusesFirstResponder = restored
             }
         }
@@ -164,10 +232,10 @@ internal object MacosFocusSupport {
 
     fun isResponderMatchingView(responder: NSResponder?, targetView: NSView): Boolean {
         if (responder == null) return false
-        if (responder === targetView) return true
+        if (isSameObjcObject(responder, targetView)) return true
         if (responder is NSTextView) {
             val del = responder.delegate() as? NSView
-            if (del === targetView) return true
+            if (isSameObjcObject(del, targetView)) return true
         }
         return false
     }
@@ -180,15 +248,20 @@ internal object MacosFocusSupport {
     ) {
         val effective = focused && enabled && effectivelyFocusable
         MacosAppKitDispatch.onMainOrDefer {
+            if (isInResponderTransition()) return@onMainOrDefer
             val view = targetView ?: return@onMainOrDefer
             val win = view.window ?: return@onMainOrDefer
             val currentFr = win.firstResponder
             if (effective) {
                 if (!isResponderMatchingView(currentFr, view) && view.acceptsFirstResponder()) {
-                    win.makeFirstResponder(view)
+                    withResponderTransition {
+                        win.makeFirstResponder(view)
+                    }
                 }
             } else if (isResponderMatchingView(currentFr, view)) {
-                win.makeFirstResponder(null)
+                withResponderTransition {
+                    win.makeFirstResponder(null)
+                }
             }
         }
     }
@@ -209,7 +282,7 @@ internal fun handleOverlayTitleBarMouseDown(view: NSView, event: NSEvent): Boole
         val (rx, ry) = rootView.convertPoint(event.locationInWindow, fromView = null).useContents { x to y }
         val (bw, bh) = rootView.bounds.useContents { size.width to size.height }
         val hit = rootView.hitTestClientPoint(rx, ry)
-        val isControlHit = hit != null && hit !== rootView && rootView.isWindowControlHitViewInternal(hit)
+        val isControlHit = hit != null && !isSameObjcObject(hit, rootView) && rootView.isWindowControlHitViewInternal(hit)
         if (MacosNativeWindowHost.detectUndecoratedResizeEdge(rx, ry, bw, bh, isControlHit) !=
             MacosNativeWindowHost.UndecoratedResizeEdge.NONE
         ) {

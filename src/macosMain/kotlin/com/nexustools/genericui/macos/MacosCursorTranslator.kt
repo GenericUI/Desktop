@@ -5,6 +5,7 @@ package com.nexustools.genericui.macos
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.codec.LibPngCodec
 import com.nexustools.genericui.style.css.CssCustomCursor
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.usePinned
@@ -21,8 +22,10 @@ import platform.Foundation.dataWithBytes
  */
 object MacosCursorTranslator {
 
-    private val encodedPngCache = mutableMapOf<String, ByteArray>()
-    private val nativeCursorCache = mutableMapOf<String, NSCursor>()
+    private const val MAX_CACHE_ENTRIES = 256
+    private val cacheLock = KNodePlatformLock()
+    private val encodedPngCache = LinkedHashMap<String, ByteArray>()
+    private val nativeCursorCache = LinkedHashMap<String, NSCursor>()
     private val hiddenBlankCursor: NSCursor by lazy {
         val pngBytes = encodeToNsImagePngBytes(ImageBuffer(width = 1, height = 1))
         buildNsCursorFromPngBytes(pngBytes, hotSpotX = 0.0, hotSpotY = 0.0)
@@ -35,10 +38,15 @@ object MacosCursorTranslator {
      */
     fun encodeToNsImagePngBytes(cursor: CssCustomCursor): ByteArray? {
         val key = buildCacheKey(cursor)
-        encodedPngCache[key]?.let { return it }
+        cacheLock.withLock { encodedPngCache[key] }?.let { return it }
         val buffer = cursor.resolveToImageBuffer() ?: return null
         val pngBytes = LibPngCodec.encode(buffer)
-        encodedPngCache[key] = pngBytes
+        cacheLock.withLock {
+            if (encodedPngCache.size >= MAX_CACHE_ENTRIES && !encodedPngCache.containsKey(key)) {
+                encodedPngCache.keys.firstOrNull()?.let { encodedPngCache.remove(it) }
+            }
+            encodedPngCache[key] = pngBytes
+        }
         return pngBytes
     }
 
@@ -54,12 +62,17 @@ object MacosCursorTranslator {
      */
     fun toNsCursor(cursor: CssCustomCursor): NSCursor? {
         val key = buildCacheKey(cursor)
-        nativeCursorCache[key]?.let { return it }
+        cacheLock.withLock { nativeCursorCache[key] }?.let { return it }
         val pngBytes = encodeToNsImagePngBytes(cursor) ?: return null
         val hotX = cursor.hotspotX.coerceIn(0, (cursor.widthPx - 1).coerceAtLeast(0)).toDouble()
         val hotY = cursor.hotspotY.coerceIn(0, (cursor.heightPx - 1).coerceAtLeast(0)).toDouble()
         val nativeCursor = buildNsCursorFromPngBytes(pngBytes, hotX, hotY) ?: return null
-        nativeCursorCache[key] = nativeCursor
+        cacheLock.withLock {
+            if (nativeCursorCache.size >= MAX_CACHE_ENTRIES && !nativeCursorCache.containsKey(key)) {
+                nativeCursorCache.keys.firstOrNull()?.let { nativeCursorCache.remove(it) }
+            }
+            nativeCursorCache[key] = nativeCursor
+        }
         return nativeCursor
     }
 
@@ -156,17 +169,44 @@ object MacosCursorTranslator {
         return true
     }
 
-    fun clearCache() {
+    fun clearCache() = cacheLock.withLock {
         encodedPngCache.clear()
         nativeCursorCache.clear()
     }
 
-    private fun buildCacheKey(cursor: CssCustomCursor): String = buildString {
+    private fun fnv1a64String(text: String): Long {
+        var hash = -0x340d631b7bdddcdbL
+        for (i in 0 until text.length) {
+            hash = (hash xor text[i].code.toLong()) * 0x100000001b3L
+        }
+        return hash
+    }
+
+    private fun fnv1a64ImageBuffer(buf: ImageBuffer): Long {
+        var hash = -0x340d631b7bdddcdbL
+        hash = (hash xor buf.width.toLong()) * 0x100000001b3L
+        hash = (hash xor buf.height.toLong()) * 0x100000001b3L
+        hash = (hash xor buf.pixelFormat.ordinal.toLong()) * 0x100000001b3L
+        val bytes = buf.bytes
+        hash = (hash xor bytes.size.toLong()) * 0x100000001b3L
+        for (i in bytes.indices) {
+            hash = (hash xor (bytes[i].toInt() and 0xFF).toLong()) * 0x100000001b3L
+        }
+        return hash
+    }
+
+    internal fun buildCacheKey(cursor: CssCustomCursor): String = buildString {
         append(cursor.resourceId?.id ?: -1)
         append(':')
-        append(cursor.svgMarkup?.hashCode() ?: 0)
+        val svg = cursor.svgMarkup
+        append(svg?.length ?: 0)
         append(':')
-        append(cursor.imageBuffer?.hashCode() ?: 0)
+        append(if (svg != null) fnv1a64String(svg).toULong().toString(16) else "0")
+        append(':')
+        val buf = cursor.imageBuffer
+        append(buf?.bytes?.size ?: 0)
+        append(':')
+        append(if (buf != null) fnv1a64ImageBuffer(buf).toULong().toString(16) else "0")
         append(':')
         append(cursor.widthPx)
         append('x')

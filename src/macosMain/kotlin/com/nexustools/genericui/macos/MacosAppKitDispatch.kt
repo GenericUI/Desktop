@@ -19,11 +19,13 @@ import platform.Foundation.NSOrderedAscending
 import platform.Foundation.NSOrderedDescending
 import platform.Foundation.NSOrderedSame
 import platform.Foundation.NSThread
+import platform.QuartzCore.CALayer
 import platform.QuartzCore.CATransaction
 import platform.QuartzCore.CATransform3DConcat
 import platform.QuartzCore.CATransform3DIdentity
 import platform.QuartzCore.CATransform3DMakeAffineTransform
 import platform.QuartzCore.CATransform3DMakeTranslation
+import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import kotlin.math.PI
@@ -34,10 +36,10 @@ internal class MacosSubviewOrderSpec(
 ) {
     fun rankFor(view: NSView): Int {
         for (i in pinnedBackViews.indices) {
-            if (pinnedBackViews[i] == view) return -10000 + i
+            if (isSameObjcObject(pinnedBackViews[i], view)) return -10000 + i
         }
         for (i in orderedChildViews.indices) {
-            if (orderedChildViews[i] == view) return i
+            if (isSameObjcObject(orderedChildViews[i], view)) return i
         }
         return 100000
     }
@@ -46,6 +48,11 @@ internal class MacosSubviewOrderSpec(
 internal object MacosAppKitDispatch {
 
     private val identityTransform3D by lazy { CATransform3DIdentity.readValue() }
+    private val syncingHierarchyParents = HashSet<NSView>()
+    internal var globalViewHierarchyVersion: Long = 0L
+    internal var globalViewReparentOrSwapVersion: Long = 0L
+
+    internal fun isSyncingChildHierarchy(parentView: NSView): Boolean = parentView in syncingHierarchyParents
 
     fun isMainThread(): Boolean = NSThread.isMainThread
 
@@ -62,7 +69,10 @@ internal object MacosAppKitDispatch {
     fun detachViewOnMain(view: NSView?) {
         if (view != null) {
             onMainOrDefer {
-                view.removeFromSuperview()
+                if (view.superview != null) {
+                    view.removeFromSuperview()
+                    globalViewReparentOrSwapVersion++
+                }
             }
         }
     }
@@ -101,90 +111,161 @@ internal object MacosAppKitDispatch {
     fun syncChildViewHierarchy(
         parentView: NSView,
         orderedChildViews: List<NSView>,
-        pinnedBackViews: List<NSView> = emptyList()
+        pinnedBackViews: List<NSView> = emptyList(),
+        assignSequentialZPositions: Boolean = true
     ) {
         if (!isMainThread()) {
-            onMainOrDefer { syncChildViewHierarchy(parentView, orderedChildViews, pinnedBackViews) }
+            onMainOrDefer { syncChildViewHierarchy(parentView, orderedChildViews, pinnedBackViews, assignSequentialZPositions) }
             return
         }
-        val currentSubviews = parentView.subviews.filterIsInstance<NSView>()
-        val keepSet = ArrayList<NSView>(pinnedBackViews.size + orderedChildViews.size).apply {
-            addAll(pinnedBackViews)
-            addAll(orderedChildViews)
-        }
-
-        for (existing in currentSubviews) {
-            if (keepSet.none { it == existing }) {
-                existing.removeFromSuperview()
+        if (!syncingHierarchyParents.add(parentView)) return
+        var hierarchyMutated = false
+        var stoleFromOtherParent = false
+        try {
+            parentView.setWantsLayer(true)
+            val currentSubviews = parentView.subviews.filterIsInstance<NSView>()
+            val keepSet = ArrayList<NSView>(pinnedBackViews.size + orderedChildViews.size).apply {
+                addAll(pinnedBackViews)
+                addAll(orderedChildViews)
             }
-        }
 
-        for (pinned in pinnedBackViews) {
-            if (pinned.superview != parentView) {
-                if (pinned.superview != null) pinned.removeFromSuperview()
-                parentView.addSubview(pinned)
-            }
-        }
-        for (child in orderedChildViews) {
-            if (child.superview != parentView) {
-                if (child.superview != null) child.removeFromSuperview()
-                parentView.addSubview(child)
-                MacosFocusSupport.syncHandleFocusableOnAttach(child)
-            }
-        }
-
-        val updatedSubviews = parentView.subviews
-        var orderMatches = updatedSubviews.size == keepSet.size
-        if (orderMatches) {
-            for (i in keepSet.indices) {
-                if (updatedSubviews[i] != keepSet[i]) {
-                    orderMatches = false
-                    break
+            for (existing in currentSubviews) {
+                if (keepSet.none { isSameObjcObject(it, existing as? NSObject) }) {
+                    existing.removeFromSuperview()
+                    hierarchyMutated = true
                 }
             }
-        }
-        if (!orderMatches) {
-            val spec = MacosSubviewOrderSpec(pinnedBackViews, orderedChildViews)
-            val specRef = StableRef.create(spec)
-            try {
-                parentView.sortSubviewsUsingFunction(
-                    compare = staticCFunction { viewA, viewB, ctx ->
-                        if (ctx == null || viewA == null || viewB == null) {
-                            NSOrderedSame
-                        } else {
-                            val order = ctx.asStableRef<MacosSubviewOrderSpec>().get()
-                            val rankA = order.rankFor(viewA)
-                            val rankB = order.rankFor(viewB)
-                            when {
-                                rankA < rankB -> NSOrderedAscending
-                                rankA > rankB -> NSOrderedDescending
-                                else -> NSOrderedSame
-                            }
-                        }
-                    },
-                    context = specRef.asCPointer()
-                )
-            } finally {
-                specRef.dispose()
-            }
-        }
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        try {
-            for (i in pinnedBackViews.indices) {
-                val pinned = pinnedBackViews[i]
+            for (pinned in pinnedBackViews) {
                 pinned.setWantsLayer(true)
-                pinned.layer?.zPosition = (-1000 + i).toDouble()
+                if (!isSameObjcObject(pinned.superview, parentView)) {
+                    if (pinned.superview != null) {
+                        stoleFromOtherParent = true
+                        pinned.removeFromSuperview()
+                    }
+                    parentView.addSubview(pinned)
+                    hierarchyMutated = true
+                }
             }
-            for (i in orderedChildViews.indices) {
-                val child = orderedChildViews[i]
+            for (child in orderedChildViews) {
                 child.setWantsLayer(true)
-                child.layer?.zPosition = i.toDouble()
+                if (!isSameObjcObject(child.superview, parentView)) {
+                    if (child.superview != null) {
+                        stoleFromOtherParent = true
+                        child.removeFromSuperview()
+                    }
+                    parentView.addSubview(child)
+                    MacosFocusSupport.syncHandleFocusableOnAttach(child)
+                    hierarchyMutated = true
+                }
+            }
+
+            if (assignSequentialZPositions || pinnedBackViews.isNotEmpty()) {
+                val updatedSubviews = parentView.subviews
+                var orderMatches = updatedSubviews.size == keepSet.size
+                if (orderMatches) {
+                    for (i in keepSet.indices) {
+                        if (!isSameObjcObject(updatedSubviews[i] as? NSObject, keepSet[i])) {
+                            orderMatches = false
+                            break
+                        }
+                    }
+                }
+                if (!orderMatches || !areManagedSublayersOrdered(parentView, pinnedBackViews, orderedChildViews)) {
+                    val spec = MacosSubviewOrderSpec(pinnedBackViews, orderedChildViews)
+                    val specRef = StableRef.create(spec)
+                    try {
+                        parentView.sortSubviewsUsingFunction(
+                            compare = staticCFunction { viewA, viewB, ctx ->
+                                if (ctx == null || viewA == null || viewB == null) {
+                                    NSOrderedSame
+                                } else {
+                                    val order = ctx.asStableRef<MacosSubviewOrderSpec>().get()
+                                    val rankA = order.rankFor(viewA)
+                                    val rankB = order.rankFor(viewB)
+                                    when {
+                                        rankA < rankB -> NSOrderedAscending
+                                        rankA > rankB -> NSOrderedDescending
+                                        else -> NSOrderedSame
+                                    }
+                                }
+                            },
+                            context = specRef.asCPointer()
+                        )
+                        hierarchyMutated = true
+                    } finally {
+                        specRef.dispose()
+                    }
+                }
+
+                var anyZDiffers = false
+                for (i in pinnedBackViews.indices) {
+                    val layer = pinnedBackViews[i].layer
+                    if (layer == null || layer.zPosition != (-1000 + i).toDouble()) {
+                        anyZDiffers = true
+                        break
+                    }
+                }
+                if (!anyZDiffers) {
+                    for (i in orderedChildViews.indices) {
+                        val layer = orderedChildViews[i].layer
+                        if (layer == null || layer.zPosition != i.toDouble()) {
+                            anyZDiffers = true
+                            break
+                        }
+                    }
+                }
+                if (anyZDiffers) {
+                    hierarchyMutated = true
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    try {
+                        for (i in pinnedBackViews.indices) {
+                            val pinned = pinnedBackViews[i]
+                            pinned.setWantsLayer(true)
+                            pinned.layer?.zPosition = (-1000 + i).toDouble()
+                        }
+                        for (i in orderedChildViews.indices) {
+                            val child = orderedChildViews[i]
+                            child.setWantsLayer(true)
+                            child.layer?.zPosition = i.toDouble()
+                        }
+                    } finally {
+                        CATransaction.commit()
+                    }
+                }
             }
         } finally {
-            CATransaction.commit()
+            if (hierarchyMutated) {
+                globalViewHierarchyVersion++
+            }
+            if (stoleFromOtherParent) {
+                globalViewReparentOrSwapVersion++
+            }
+            syncingHierarchyParents.remove(parentView)
         }
+    }
+
+    private fun areManagedSublayersOrdered(
+        parentView: NSView,
+        pinnedBackViews: List<NSView>,
+        orderedChildViews: List<NSView>
+    ): Boolean {
+        val totalCount = pinnedBackViews.size + orderedChildViews.size
+        if (totalCount <= 1) return true
+        val sublayers = parentView.layer?.sublayers ?: return false
+        var targetIdx = 0
+        fun viewAt(idx: Int): NSView =
+            if (idx < pinnedBackViews.size) pinnedBackViews[idx] else orderedChildViews[idx - pinnedBackViews.size]
+        var targetLayer = viewAt(0).layer ?: return false
+        for (sub in sublayers) {
+            if (isSameObjcObject(sub as? NSObject, targetLayer)) {
+                targetIdx++
+                if (targetIdx == totalCount) return true
+                targetLayer = viewAt(targetIdx).layer ?: return false
+            }
+        }
+        return false
     }
 
     fun isChildViewHierarchyInSync(
@@ -192,11 +273,12 @@ internal object MacosAppKitDispatch {
         orderedChildViews: List<NSView>,
         pinnedBackViews: List<NSView> = emptyList()
     ): Boolean {
+        if (!parentView.wantsLayer || parentView.layer == null) return false
         val subs = parentView.subviews
         if (subs.size != pinnedBackViews.size + orderedChildViews.size) return false
         for (i in pinnedBackViews.indices) {
             val pinned = pinnedBackViews[i]
-            if (subs[i] != pinned) return false
+            if (!isSameObjcObject(subs[i] as? NSObject, pinned)) return false
             if (!pinned.wantsLayer) return false
             val layer = pinned.layer ?: return false
             if (layer.zPosition != (-1000 + i).toDouble()) return false
@@ -204,12 +286,12 @@ internal object MacosAppKitDispatch {
         val offset = pinnedBackViews.size
         for (i in orderedChildViews.indices) {
             val child = orderedChildViews[i]
-            if (subs[offset + i] != child) return false
+            if (!isSameObjcObject(subs[offset + i] as? NSObject, child)) return false
             if (!child.wantsLayer) return false
             val layer = child.layer ?: return false
             if (layer.zPosition != i.toDouble()) return false
         }
-        return true
+        return areManagedSublayersOrdered(parentView, pinnedBackViews, orderedChildViews)
     }
 
     /**
@@ -222,26 +304,42 @@ internal object MacosAppKitDispatch {
         newView: NSView,
         owner: DesktopBaseNativeImpl<*>
     ) {
-        if (oldView == newView) {
+        if (isSameObjcObject(oldView, newView)) {
             handle.nsView = newView
             return
         }
         val parent = oldView?.superview
-        val wasFocused = oldView?.window?.firstResponder == oldView
+        val wasFocused = isSameObjcObject(oldView?.window?.firstResponder, oldView)
         val bounds = owner.nativeWidget.bounds
 
         handle.nsView = newView
+        newView.setWantsLayer(true)
         newView.setHidden(!owner.nativeWidget.visible)
         newView.setAlphaValue(owner.nativeWidget.opacity.coerceIn(0f, 1f).toDouble())
         newView.setToolTip(owner.nativeWidget.tooltipText)
 
-        if (parent != null && parent != newView && oldView != null) {
-            if (newView.superview != parent) {
+        if (parent != null && !isSameObjcObject(parent, newView) && oldView != null) {
+            if (!isSameObjcObject(newView.superview, parent)) {
                 parent.addSubview(newView, positioned = NSWindowAbove, relativeTo = oldView)
             }
+            oldView.layer?.zPosition?.let { prevZ ->
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                try {
+                    newView.layer?.zPosition = prevZ
+                } finally {
+                    CATransaction.commit()
+                }
+            }
             oldView.removeFromSuperview()
+            globalViewHierarchyVersion++
+            globalViewReparentOrSwapVersion++
         } else {
-            oldView?.removeFromSuperview()
+            if (oldView != null) {
+                oldView.removeFromSuperview()
+                globalViewHierarchyVersion++
+                globalViewReparentOrSwapVersion++
+            }
         }
 
         handle.lastAppliedFrameView = null
@@ -278,7 +376,7 @@ internal object MacosAppKitDispatch {
     ) {
         val handle = knownHandle ?: MacosFocusSupport.directHandleForView(view)
         if (handle != null &&
-            handle.lastAppliedFrameView === view &&
+            isSameObjcObject(handle.lastAppliedFrameView, view) &&
             handle.lastAppliedFrameBounds == bounds &&
             handle.lastAppliedFrameTransform == transform &&
             handle.lastAppliedFrameAlignExpand == useAlignmentRectExpansion
@@ -303,7 +401,7 @@ internal object MacosAppKitDispatch {
         }
 
         val frameUnchangedFast = handle != null &&
-            handle.lastAppliedFrameView === view &&
+            isSameObjcObject(handle.lastAppliedFrameView, view) &&
             handle.lastAppliedFrameBounds == bounds &&
             handle.lastAppliedFrameAlignExpand == useAlignmentRectExpansion
 
@@ -317,29 +415,33 @@ internal object MacosAppKitDispatch {
             if (!useAlignmentRectExpansion) {
                 view.setFrame(layoutRect)
             } else {
-                val targetFrame = if (useAlignmentRectExpansion && w > 0.0 && h > 0.0) {
+                val targetFrame = if (w > 0.0 && h > 0.0) {
                     view.frameForAlignmentRect(layoutRect)
                 } else {
                     layoutRect
                 }
-                var curX = 0.0
-                var curY = 0.0
-                var curW = 0.0
-                var curH = 0.0
-                view.frame.useContents {
-                    curX = origin.x
-                    curY = origin.y
-                    curW = size.width
-                    curH = size.height
-                }
-                val frameChanged = targetFrame.useContents {
-                    kotlin.math.abs(curX - origin.x) > 0.5 ||
-                        kotlin.math.abs(curY - origin.y) > 0.5 ||
-                        kotlin.math.abs(curW - size.width) > 0.5 ||
-                        kotlin.math.abs(curH - size.height) > 0.5
-                }
-                if (frameChanged) {
+                if (handle != null) {
                     view.setFrame(targetFrame)
+                } else {
+                    var curX = 0.0
+                    var curY = 0.0
+                    var curW = 0.0
+                    var curH = 0.0
+                    view.frame.useContents {
+                        curX = origin.x
+                        curY = origin.y
+                        curW = size.width
+                        curH = size.height
+                    }
+                    val frameChanged = targetFrame.useContents {
+                        kotlin.math.abs(curX - origin.x) > 0.5 ||
+                            kotlin.math.abs(curY - origin.y) > 0.5 ||
+                            kotlin.math.abs(curW - size.width) > 0.5 ||
+                            kotlin.math.abs(curH - size.height) > 0.5
+                    }
+                    if (frameChanged) {
+                        view.setFrame(targetFrame)
+                    }
                 }
             }
         }

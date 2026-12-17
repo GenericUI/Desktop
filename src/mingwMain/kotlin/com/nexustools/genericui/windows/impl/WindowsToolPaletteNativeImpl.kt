@@ -39,7 +39,7 @@ import platform.windows.WM_LBUTTONUP
  * Retained Win32 tool palette grid (`"GenericUIToolPaletteW"`), rendering selectable tool buttons
  * and foreground/background color swatches with direct hit-testing.
  */
-class WindowsToolPaletteNativeImpl(
+internal class WindowsToolPaletteNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIToolPaletteW")
 ) : DesktopToolPaletteNativeImpl<Win32HwndHandle>(widget) {
 

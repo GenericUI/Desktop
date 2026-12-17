@@ -82,8 +82,10 @@ private class MacosStyledSingleLineField(
         if (!owner.nativeWidget.isEffectivelyFocusable()) return false
         val ok = super.becomeFirstResponder()
         if (ok) {
-            InputFocusManager.isNativeTextInputFocused = true
-            owner.setFocusedState(true)
+            InputFocusManager.setEditableInputFocused(true, owner)
+            MacosFocusSupport.withResponderTransition {
+                owner.setFocusedState(true)
+            }
         }
         return ok
     }
@@ -97,8 +99,10 @@ private class MacosStyledSecureInputField(
         if (!owner.nativeWidget.isEffectivelyFocusable()) return false
         val ok = super.becomeFirstResponder()
         if (ok) {
-            InputFocusManager.isNativeTextInputFocused = true
-            owner.setFocusedState(true)
+            InputFocusManager.setEditableInputFocused(true, owner)
+            MacosFocusSupport.withResponderTransition {
+                owner.setFocusedState(true)
+            }
         }
         return ok
     }
@@ -111,6 +115,8 @@ internal class MacosStyledTextInputHostView(
 
     val surfaceSupport = MacosSurfaceLayerSupport(this)
     private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
 
     init {
         setWantsLayer(true)
@@ -139,7 +145,7 @@ internal class MacosStyledTextInputHostView(
 
     override fun layout() {
         super.layout()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        surfaceSupport.refreshBackdropUnderlayFromLayout()
         owner.layoutInnerViews()
     }
 
@@ -209,7 +215,7 @@ internal class MacosStyledTextInputHostView(
  * backdrop blur) with borderless, transparent [NSTextField], [NSSecureTextField], or
  * [NSScrollView] + [NSTextView] text editing.
  */
-class MacosStyledTextInputNativeImpl(
+internal class MacosStyledTextInputNativeImpl(
     nativeWidget: MacosViewHandle,
     multiline: Boolean = false,
     classPrefix: String = if (multiline) "styled-textarea" else "styled-textfield"
@@ -240,8 +246,10 @@ class MacosStyledTextInputNativeImpl(
         },
         onBeginEditing = {
             if (nativeWidget.isEffectivelyFocusable()) {
-                InputFocusManager.isNativeTextInputFocused = true
-                setFocusedState(true)
+                InputFocusManager.setEditableInputFocused(true, this)
+                MacosFocusSupport.withResponderTransition {
+                    setFocusedState(true)
+                }
             } else {
                 MacosFocusSupport.resignIfInside(hostView)
             }
@@ -251,8 +259,10 @@ class MacosStyledTextInputNativeImpl(
                 super.setValue(text)
                 submitValue()
             }
-            InputFocusManager.isNativeTextInputFocused = false
-            setFocusedState(false)
+            InputFocusManager.setEditableInputFocused(false, this)
+            MacosFocusSupport.withResponderTransition {
+                setFocusedState(false)
+            }
         }
     )
 
@@ -265,8 +275,10 @@ class MacosStyledTextInputNativeImpl(
         },
         onBeginEditing = {
             if (nativeWidget.isEffectivelyFocusable()) {
-                InputFocusManager.isNativeTextInputFocused = true
-                setFocusedState(true)
+                InputFocusManager.setEditableInputFocused(true, this)
+                MacosFocusSupport.withResponderTransition {
+                    setFocusedState(true)
+                }
             } else {
                 MacosFocusSupport.resignIfInside(hostView)
             }
@@ -276,8 +288,10 @@ class MacosStyledTextInputNativeImpl(
                 super.setValue(text)
                 syncMultilinePlaceholderVisibility()
             }
-            InputFocusManager.isNativeTextInputFocused = false
-            setFocusedState(false)
+            InputFocusManager.setEditableInputFocused(false, this)
+            MacosFocusSupport.withResponderTransition {
+                setFocusedState(false)
+            }
         }
     )
 
@@ -681,6 +695,12 @@ class MacosStyledTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        val effective = isFocusedState() && nativeWidget.isEffectivelyFocusable() && nativeWidget.enabled
+        if (!effective) {
+            InputFocusManager.setEditableInputFocused(false, this)
+        } else if (!isReadOnly()) {
+            InputFocusManager.setEditableInputFocused(true, this)
+        }
         MacosFocusSupport.syncViewFirstResponder(
             targetView = activeFocusTargetView(),
             focused = isFocusedState(),
@@ -755,21 +775,21 @@ class MacosStyledTextInputNativeImpl(
         onComplete: () -> Unit
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
-        if (property.equals("opacity", ignoreCase = true)) {
+        if (handled) return true
+        if (property.equals("opacity", ignoreCase = true) && spec.durationMs <= 0f) {
             val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
             setOpacityInternal(targetAlpha)
-            if (spec.durationMs <= 0f) {
-                onComplete()
-            }
+            onComplete()
             return true
         }
-        return handled
+        return false
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         clearSubReferences()
         val host = hostView
         hostView = null

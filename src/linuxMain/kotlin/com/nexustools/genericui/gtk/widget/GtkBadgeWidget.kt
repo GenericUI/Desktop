@@ -6,7 +6,6 @@ import com.nexustools.genericui.desktop.widget.DesktopTextNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.gtk.Gtk4DynamicBindings
 import com.nexustools.genericui.gtk.GtkWidgetHandle
-import com.nexustools.genericui.linux.style.LinuxStyledSurfaceHelper
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
 import kotlinx.cinterop.COpaquePointer
@@ -17,7 +16,7 @@ import kotlin.math.max
  * Custom retained `GtkDrawingArea` widget rendering crisp Bootstrap `Badge` pills / rounded tags
  * when `DesktopTextNativeImpl.isBadgeRole()` holds.
  */
-object GtkBadgeWidget {
+internal object GtkBadgeWidget {
 
     fun paintBadge(
         impl: DesktopTextNativeImpl<GtkWidgetHandle>,
@@ -28,42 +27,37 @@ object GtkBadgeWidget {
         if (width <= 0 || height <= 0) return
         val dark = GtkRetainedContainerSupport.resolveDarkTheme()
         val handle = impl.nativeWidget
-        val attrs = handle.attributes
-        val pill = attrs["pill"] as? Boolean ?: ("rounded-pill" in handle.gtkCssClasses)
-        val bType = attrs["bootstrapType"] as? BootstrapType
-        val fallbackBg = when (bType) {
-            BootstrapType.PRIMARY -> RgbaColor(13, 110, 253, 255)
-            BootstrapType.SECONDARY -> RgbaColor(108, 117, 125, 255)
-            BootstrapType.SUCCESS -> RgbaColor(25, 135, 84, 255)
-            BootstrapType.DANGER -> RgbaColor(220, 53, 69, 255)
-            BootstrapType.WARNING -> RgbaColor(255, 193, 7, 255)
-            BootstrapType.INFO -> RgbaColor(13, 202, 240, 255)
-            BootstrapType.LIGHT -> RgbaColor(248, 249, 250, 255)
-            BootstrapType.DARK -> RgbaColor(33, 37, 41, 255)
-            BootstrapType.NONE, BootstrapType.LINK, null -> BootstrapColorPalette.resolveColor(BootstrapType.SECONDARY, dark)
-        }
-        val bg = attrs["backgroundColor"] as? RgbaColor ?: fallbackBg
-        val fg = LinuxStyledSurfaceHelper.resolveWidgetTextColor(handle)
-            ?: if (bType == BootstrapType.WARNING || bType == BootstrapType.INFO || bType == BootstrapType.LIGHT) {
-                RgbaColor(33, 37, 41, 255)
-            } else {
-                RgbaColor.WHITE
-            }
+        val computed = impl.getComputedStyle()
+        val allowAesthetics = impl.acceptsAestheticSkinStyles()
+        val pill = "rounded-pill" in handle.cachedAllClassTokens || "rounded-pill" in handle.gtkCssClasses
 
-        val radius = if (pill) (height * 0.5f) else (attrs["borderRadiusPx"] as? Float ?: 6f)
+        val fallbackBg = impl.resolveSemanticBootstrapColor(dark)
+            ?: BootstrapColorPalette.resolveColor(BootstrapType.SECONDARY, dark)
+        val bg = (if (allowAesthetics) impl.getEffectiveBackgroundColor() else null) ?: fallbackBg
+        val fg = (if (allowAesthetics) impl.getEffectiveTextColor() else null)
+            ?: impl.resolveSemanticBootstrapForeground(dark)
+            ?: RgbaColor.WHITE
+
+        val radius = if (pill) {
+            height * 0.5f
+        } else {
+            (if (allowAesthetics) computed?.borderRadius?.topLeft?.resolvePx() else null) ?: 6f
+        }
         val spec = GtkSurfacePaintSpec(
             backgroundColor = bg,
-            borderColor = attrs["borderColor"] as? RgbaColor,
-            borderWidthPx = attrs["borderWidthPx"] as? Float ?: 0f,
+            borderColor = if (allowAesthetics) computed?.borderColor else null,
+            borderWidthPx = if (allowAesthetics) computed?.borderWidth?.top?.resolvePx() ?: 0f else 0f,
             fallbackRadiusPx = radius,
             opacity = impl.getOpacityInternal(),
             darkTheme = dark
         )
         GtkSurfaceRenderHelper.paintSurface(cr, width, height, spec)
 
-        val text = impl.nativeWidget.attributes["text"] as? String ?: ""
+        val text = impl.getText()
         if (text.isNotEmpty()) {
-            val fontSize = (attrs["fontSizePx"] as? Float) ?: 11.5f
+            val fontSize = (if (impl.acceptsTypographyStyles()) computed?.fontSize?.resolvePx() else null)
+                ?.takeIf { it > 0f }
+                ?: 11.5f
             GtkSurfaceRenderHelper.drawPangoText(
                 cr = cr,
                 text = text,

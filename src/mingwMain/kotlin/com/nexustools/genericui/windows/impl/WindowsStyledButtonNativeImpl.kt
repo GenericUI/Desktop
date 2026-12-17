@@ -22,7 +22,7 @@ import platform.windows.WS_VISIBLE
 /**
  * Retained Win32 CSS-styled button (`"GenericUIStyledButtonW"`).
  */
-class WindowsStyledButtonNativeImpl(
+internal class WindowsStyledButtonNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIStyledButtonW"),
     classPrefix: String = "styled-btn"
 ) : DesktopStyledButtonNativeImpl<Win32HwndHandle>(widget, classPrefix) {

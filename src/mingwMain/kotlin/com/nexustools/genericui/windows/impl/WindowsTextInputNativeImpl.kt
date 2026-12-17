@@ -3,6 +3,7 @@
 package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopTextInputNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -60,7 +61,7 @@ import platform.windows.WS_VSCROLL
  * - `DatePicker` / `TimePicker`: `"SysDateTimePick32"` (`DTS_SHORTDATECENTURYFORMAT` / `DTS_TIMEFORMAT`)
  * - `ColorPicker`: `"GenericUIColorPickerW"` (`ChooseColorW`)
  */
-class WindowsTextInputNativeImpl(
+internal class WindowsTextInputNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Edit"),
     multiline: Boolean = false
 ) : DesktopTextInputNativeImpl<Win32HwndHandle>(widget, multiline) {
@@ -76,11 +77,9 @@ class WindowsTextInputNativeImpl(
         val v = resolveControlVariant()?.lowercase()
         val inputType = (nativeWidget.attributes["inputType"] as? String)?.lowercase()
         return when {
-            v == "color" || inputType == "color" ||
-                "form-control-color" in nativeWidget.cachedAllClassTokens ||
-                "color-picker" in nativeWidget.cachedAllClassTokens -> "color"
-            v == "time" || inputType == "time" || placeholderText == "HH:MM" -> "time"
-            v == "date" || inputType == "date" || inputType == "datetime-local" || placeholderText == "YYYY-MM-DD" -> "date"
+            v == "color" || inputType == "color" -> "color"
+            v == "time" || inputType == "time" -> "time"
+            v == "date" || inputType == "date" || inputType == "datetime-local" -> "date"
             v == "number" || inputType == "number" -> "number"
             multilineState || v == "textarea" -> "textarea"
             passwordModeState || v == "password" || inputType == "password" -> "password"
@@ -362,6 +361,7 @@ class WindowsTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused && nativeWidget.isNativeEditTarget, this)
         Win32RetainedControlSupport.syncOsFocusIfNeeded(this, nativeWidget.hwnd, focused)
     }
 
@@ -410,6 +410,7 @@ class WindowsTextInputNativeImpl(
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         Win32RetainedControlSupport.onDispose(nativeWidget)
         super.dispose()
     }

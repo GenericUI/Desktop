@@ -25,7 +25,7 @@ import kotlinx.cinterop.staticCFunction
  * Retained GTK4 dockable panel mounting a `GtkBox` with a collapsible header bar (`title`, collapse
  * toggle, and [DockHeaderAction] buttons) over a `GtkCustomLayout` content container.
  */
-class GtkDockPanelNativeImpl(
+internal class GtkDockPanelNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkBox_DockPanel")
 ) : DesktopDockPanelNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -160,6 +160,8 @@ class GtkDockPanelNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun dispose() {

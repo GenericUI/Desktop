@@ -49,6 +49,7 @@ internal object LinuxGlibGioBindings {
     private var fnMainContextIteration: CPointer<CFunction<(COpaquePointer?, Int) -> Int>>? = null
     private var fnMainContextWakeup: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
     private var fnIdleAdd: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> UInt>>? = null
+    private var fnIdleAddFull: CPointer<CFunction<(Int, COpaquePointer?, COpaquePointer?, COpaquePointer?) -> UInt>>? = null
     private var fnTimeoutAdd: CPointer<CFunction<(UInt, COpaquePointer?, COpaquePointer?) -> UInt>>? = null
     private var fnTimeoutAddFull: CPointer<CFunction<(Int, UInt, COpaquePointer?, COpaquePointer?, COpaquePointer?) -> UInt>>? = null
     private var fnSourceRemove: CPointer<CFunction<(UInt) -> Int>>? = null
@@ -135,6 +136,7 @@ internal object LinuxGlibGioBindings {
             fnMainContextIteration = LinuxDynamicLibraryLoader.symbol(glib, "g_main_context_iteration")?.reinterpret()
             fnMainContextWakeup = LinuxDynamicLibraryLoader.symbol(glib, "g_main_context_wakeup")?.reinterpret()
             fnIdleAdd = LinuxDynamicLibraryLoader.symbol(glib, "g_idle_add")?.reinterpret()
+            fnIdleAddFull = LinuxDynamicLibraryLoader.symbol(glib, "g_idle_add_full")?.reinterpret()
             fnTimeoutAdd = LinuxDynamicLibraryLoader.symbol(glib, "g_timeout_add")?.reinterpret()
             fnTimeoutAddFull = LinuxDynamicLibraryLoader.symbol(glib, "g_timeout_add_full")?.reinterpret()
             fnSourceRemove = LinuxDynamicLibraryLoader.symbol(glib, "g_source_remove")?.reinterpret()
@@ -248,6 +250,17 @@ internal object LinuxGlibGioBindings {
 
     fun idleAdd(callback: COpaquePointer, userData: COpaquePointer?): UInt =
         if (ensureLoaded()) fnIdleAdd?.invoke(callback, userData) ?: 0u else 0u
+
+    fun idleAddFull(
+        priority: Int = 200 /* G_PRIORITY_DEFAULT_IDLE */,
+        callback: COpaquePointer,
+        userData: COpaquePointer?,
+        destroyNotify: COpaquePointer?
+    ): UInt = if (ensureLoaded()) {
+        fnIdleAddFull?.invoke(priority, callback, userData, destroyNotify)
+            ?: fnIdleAdd?.invoke(callback, userData)
+            ?: 0u
+    } else 0u
 
     fun timeoutAdd(intervalMs: UInt, callback: COpaquePointer, userData: COpaquePointer?): UInt =
         if (ensureLoaded()) fnTimeoutAdd?.invoke(intervalMs, callback, userData) ?: 0u else 0u

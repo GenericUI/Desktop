@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
  * Retained GTK4 virtualized grid mounting a `GtkScrolledWindow` over an inner virtual-extent
  * `GtkBox`, attaching and recycling ONLY visible-row grid item `GtkWidget*`s on scroll.
  */
-open class GtkLazyGridNativeImpl(
+internal open class GtkLazyGridNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkGridView")
 ) : DesktopLazyGridNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -188,6 +188,8 @@ open class GtkLazyGridNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun applyComponentBootstrap(bootstrap: ComponentBootstrap) {

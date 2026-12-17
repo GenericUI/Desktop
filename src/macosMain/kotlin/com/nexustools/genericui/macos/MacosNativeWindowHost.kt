@@ -7,6 +7,7 @@ import com.nexustools.genericui.apple.style.AppleBackdropFilterController
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
+import com.nexustools.genericui.desktop.core.DesktopEventBubbler
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.dialog.DesktopDialogWindowNativeImpl
 import com.nexustools.genericui.desktop.dock.DesktopDockWindowNativeImpl
@@ -14,9 +15,7 @@ import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
 import com.nexustools.genericui.enums.css.CssCursor
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
-import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerDragManager
-import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.event.PopupMouseCaptureManager
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -28,7 +27,7 @@ import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.system.input.WindowInputHooks
-import com.nexustools.genericui.window.WindowChromeRole
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.MenuNativeImpl
 import com.nexustools.genericui.res.DrawableResource
@@ -38,6 +37,7 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
@@ -46,6 +46,8 @@ import platform.AppKit.NSAppearanceNameAqua
 import platform.AppKit.NSAppearanceNameDarkAqua
 import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
+import platform.AppKit.NSApplicationDidBecomeActiveNotification
+import platform.AppKit.NSApplicationDidChangeScreenParametersNotification
 import platform.AppKit.NSBackingStoreBuffered
 import platform.AppKit.NSButton
 import platform.AppKit.NSCursor
@@ -60,10 +62,6 @@ import platform.AppKit.NSCursorFrameResizePositionTopLeft
 import platform.AppKit.NSCursorFrameResizePositionTopRight
 import platform.AppKit.NSEvent
 import platform.AppKit.NSEventMaskAny
-import platform.AppKit.NSEventModifierFlagCommand
-import platform.AppKit.NSEventModifierFlagControl
-import platform.AppKit.NSEventModifierFlagOption
-import platform.AppKit.NSEventModifierFlagShift
 import platform.AppKit.NSEventTypeApplicationDefined
 import platform.AppKit.NSEventTypeCursorUpdate
 import platform.AppKit.NSEventTypeLeftMouseDown
@@ -85,6 +83,7 @@ import platform.AppKit.NSScreen
 import platform.AppKit.NSScrollView
 import platform.AppKit.NSScroller
 import platform.AppKit.NSScrollerStyleLegacy
+import platform.AppKit.NSTextField
 import platform.AppKit.NSView
 import platform.AppKit.NSWindow
 import platform.AppKit.NSWindowAbove
@@ -99,6 +98,11 @@ import platform.AppKit.NSWindowStyleMaskTitled
 import platform.AppKit.NSWindowStyleMaskUtilityWindow
 import platform.AppKit.NSWindowTitleHidden
 import platform.AppKit.NSWindowTitleVisible
+import platform.AppKit.NSWindowOcclusionStateVisible
+import platform.AppKit.NSWorkspace
+import platform.AppKit.NSWorkspaceDidWakeNotification
+import platform.AppKit.NSWorkspaceScreensDidWakeNotification
+import platform.AppKit.NSWorkspaceSessionDidBecomeActiveNotification
 import platform.AppKit.appearance
 import platform.AppKit.currentEvent
 import platform.AppKit.nextEventMatchingMask
@@ -129,6 +133,8 @@ import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSDefaultRunLoopMode
 import platform.Foundation.NSMakePoint
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSPoint
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSMakeSize
@@ -140,13 +146,12 @@ import platform.Foundation.NSThread
 import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.dateWithTimeIntervalSinceNow
 import platform.Foundation.runMode
-import platform.darwin.DISPATCH_TIME_NOW
-import platform.darwin.dispatch_after
+import platform.QuartzCore.CATransaction
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_sync
-import platform.darwin.dispatch_time
 import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -184,10 +189,9 @@ object MacosNativeWindowHost {
     private const val CHROME_MODE_STANDARD: Int = 0
     private const val CHROME_MODE_SEAMLESS_STACKED_NAVBAR: Int = 1
     private const val CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR: Int = 2
-    private const val CHROME_MODE_NATIVE_OVERLAY_TITLEBAR: Int = 3
 
     private val sessions = LinkedHashMap<Long, MacosWindowSession>(8)
-    private var syntheticKeySeq: Long = 1000L
+    private val syntheticKeySeq = AtomicLong(1000L)
     @kotlin.concurrent.Volatile
     private var appInitialized: Boolean = false
     private var appFinishedLaunching: Boolean = false
@@ -206,6 +210,7 @@ object MacosNativeWindowHost {
     private var activeWindowMenuBarImpl: MenuBarNativeImpl<*>? = null
     private var hostVBlankWatcherId: Int = -1
     private val frameReadyPending = AtomicInt(0)
+    private val displayWakeObserverTokens = mutableListOf<Any>()
 
     @kotlin.concurrent.Volatile
     private var redrawRequested: Boolean = true
@@ -215,29 +220,41 @@ object MacosNativeWindowHost {
     private val stageRedrawDispatchScheduled = AtomicInt(0)
 
     private val pendingOverlayRelayoutRoots = linkedSetOf<com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>>()
-    private val overlayRelayoutLock = AtomicInt(0)
+    private val overlayRelayoutLock = KNodePlatformLock()
     private val overlayRelayoutDispatchScheduled = AtomicInt(0)
 
-    private inline fun <T> withOverlayRelayoutLock(block: () -> T): T {
-        while (!overlayRelayoutLock.compareAndSet(0, 1)) {
-            // brief spin strictly around pendingOverlayRelayoutRoots
-        }
-        return try {
-            block()
-        } finally {
-            overlayRelayoutLock.store(0)
-        }
-    }
+    private inline fun <T> withOverlayRelayoutLock(block: () -> T): T =
+        overlayRelayoutLock.withLock(block)
 
     private var totalPaintsCount: Long = 0L
     private var stageOnlyPaintsCount: Long = 0L
     private var fullWindowPaintsCount: Long = 0L
     private var redisplayOnlyRequested: Boolean = false
     private val redisplayDispatchScheduled = AtomicInt(0)
-    private val paintDurationsUs = ArrayList<Long>(256)
+    private const val PAINT_DURATION_RING_CAPACITY = 256
+    private val paintDurationLock = KNodePlatformLock()
+    private val paintDurationsRing = LongArray(PAINT_DURATION_RING_CAPACITY)
+    private var paintDurationWriteCursor: Int = 0
+    private var paintDurationCount: Int = 0
 
     var visualTestMode: Boolean = false
+    internal var suppressingOsHoverEventsDuringVisualPump: Boolean = false
     var visualTestBannerText: String? = null
+
+    internal fun shouldIgnoreOsHoverEventInVisualTest(event: NSEvent): Boolean {
+        if (!visualTestMode) return false
+        if (suppressingOsHoverEventsDuringVisualPump) return true
+        if (isSameObjcObject(NSApplication.sharedApplication.currentEvent, event)) return true
+        val evType = event.type
+        if ((evType == NSEventTypeMouseEntered ||
+                evType == NSEventTypeMouseExited ||
+                evType == NSEventTypeCursorUpdate) &&
+            (event.trackingArea != null || event.trackingNumber != 0L)
+        ) {
+            return true
+        }
+        return false
+    }
 
     init {
         DesktopNativeWidget.onVBlankWidgetsChanged = { syncHostVBlankWatcher() }
@@ -258,8 +275,9 @@ object MacosNativeWindowHost {
         flushPendingOverlayRelayout()
         var anyStage = false
         for (session in sessions.values) {
+            val mark = TimeSource.Monotonic.markNow()
             if (session.presentStageSurfaces(forceRefresh = false)) {
-                recordStageOnlyPaint(250L)
+                recordStageOnlyPaint(mark.elapsedNow().inWholeMicroseconds.coerceAtLeast(1L))
                 anyStage = true
             }
         }
@@ -328,9 +346,16 @@ object MacosNativeWindowHost {
         appInitialized = true
     }
 
+    internal fun ensureHooksInstalled() {
+        installHooks()
+    }
+
     private fun installHooks() {
         if (!hooksInstalled.compareAndSet(0, 1)) return
 
+        MacosSurfaceLayerSupport.stageViewsProvider = { win ->
+            sessions.values.firstOrNull { isSameNsWindow(it.nsWindow, win) }?.ensureStageViewsUpToDate()
+        }
         DesktopNativeWidget.onNativeTreeInvalidatedWidget = { widget ->
             requestRedrawForWidget(widget)
         }
@@ -386,6 +411,131 @@ object MacosNativeWindowHost {
                 }
             }
         }
+        registerDisplayAndWakeObservers()
+    }
+
+    private fun registerDisplayAndWakeObservers() {
+        if (displayWakeObserverTokens.isNotEmpty()) return
+        val mainQueue = NSOperationQueue.mainQueue
+        val workspaceCenter = NSWorkspace.sharedWorkspace.notificationCenter
+        val defaultCenter = NSNotificationCenter.defaultCenter
+        val workspaceNames = listOf(
+            NSWorkspaceDidWakeNotification,
+            NSWorkspaceScreensDidWakeNotification,
+            NSWorkspaceSessionDidBecomeActiveNotification
+        )
+        for (name in workspaceNames) {
+            val token = workspaceCenter.addObserverForName(
+                name = name,
+                `object` = null,
+                queue = mainQueue
+            ) { _ ->
+                recoverWindowsAfterWakeOrDisplayChange(forceDisplayLinkRestart = true)
+            }
+            displayWakeObserverTokens.add(token)
+        }
+        val appWakeNames = listOf(
+            NSApplicationDidBecomeActiveNotification,
+            NSApplicationDidChangeScreenParametersNotification
+        )
+        for (name in appWakeNames) {
+            val isActivation = (name == NSApplicationDidBecomeActiveNotification)
+            val token = defaultCenter.addObserverForName(
+                name = name,
+                `object` = null,
+                queue = mainQueue
+            ) { _ ->
+                if (isActivation) {
+                    MacosApplicationNativeImpl.invalidateCachedSystemTheme()
+                }
+                if (isActivation && NSEvent.pressedMouseButtons != 0uL) {
+                    dispatch_async(dispatch_get_main_queue()) {
+                        recoverWindowsAfterWakeOrDisplayChange(
+                            forceDisplayLinkRestart = false,
+                            targetedHealthCheckOnly = true
+                        )
+                    }
+                } else {
+                    recoverWindowsAfterWakeOrDisplayChange(
+                        forceDisplayLinkRestart = !isActivation,
+                        targetedHealthCheckOnly = isActivation
+                    )
+                }
+            }
+            displayWakeObserverTokens.add(token)
+        }
+    }
+
+    internal fun onNativeWindowDisplayOrOcclusionChanged(windowKey: Long, isDialog: Boolean) {
+        val session = sessions[windowKey] ?: return
+        if (session.isClosing || !session.isShown || !session.nsWindow.isVisible()) return
+        val visibleByOcclusion = (session.nsWindow.occlusionState and NSWindowOcclusionStateVisible) != 0uL
+        if (!visibleByOcclusion) return
+        val hostWin = session.nsWindow as? MacosHostWindow
+        if (hostWin?.isTransitioningFullscreen == true || hostWin?.isPerformingNativeZoom == true || session.nsWindow.inLiveResize) {
+            session.pendingPostTransitionRecovery = true
+            return
+        }
+        recoverSessionAfterWakeOrDisplayChange(
+            session = session,
+            forceDisplayLinkRestart = false,
+            forceRelayout = !isDialog,
+            targetedHealthCheckOnly = false
+        )
+    }
+
+    internal fun recoverWindowsAfterWakeOrDisplayChange(
+        forceDisplayLinkRestart: Boolean,
+        targetedHealthCheckOnly: Boolean = false
+    ) {
+        (com.nexustools.genericui.animation.Animator.activeScheduler as? MacosAnimationNativeImpl)
+            ?.ensureDisplayLinkAliveOnMain(forceRecreate = forceDisplayLinkRestart)
+        for (session in sessions.values.toList()) {
+            if (session.isClosing || !session.isShown || !session.nsWindow.isVisible()) continue
+            recoverSessionAfterWakeOrDisplayChange(
+                session = session,
+                forceDisplayLinkRestart = false,
+                forceRelayout = true,
+                targetedHealthCheckOnly = targetedHealthCheckOnly
+            )
+        }
+    }
+
+    private fun recoverSessionAfterWakeOrDisplayChange(
+        session: MacosWindowSession,
+        forceDisplayLinkRestart: Boolean,
+        forceRelayout: Boolean,
+        targetedHealthCheckOnly: Boolean = false
+    ) {
+        if (session.isClosing) return
+        val hostWin = session.nsWindow as? MacosHostWindow
+        if (hostWin?.isTransitioningFullscreen == true || hostWin?.isPerformingNativeZoom == true || session.nsWindow.inLiveResize) {
+            session.pendingPostTransitionRecovery = true
+            return
+        }
+        val displayLinkRecovered = (com.nexustools.genericui.animation.Animator.activeScheduler as? MacosAnimationNativeImpl)
+            ?.ensureDisplayLinkAliveOnMain(forceRecreate = forceDisplayLinkRestart) == true
+        if (targetedHealthCheckOnly) {
+            val backdropsHealthy = MacosSurfaceLayerSupport.areWindowBackdropsHealthy(session.nsWindow)
+            if (!displayLinkRecovered && backdropsHealthy) {
+                return
+            }
+        }
+        val winImpl = session.windowImpl
+        if (winImpl != null) {
+            syncWindowProperties(winImpl)
+        }
+        MacosSurfaceLayerSupport.recoverSurfaceAndBackdropAfterDisplayChange(session.nsWindow)
+        if (forceRelayout) {
+            session.needsRelayout = true
+            session.needsRedisplay = true
+            session.layoutWindowTree(force = true)
+            session.presentStageSurfaces(forceRefresh = true)
+        } else {
+            session.presentStageSurfaces(forceRefresh = false)
+        }
+        session.rootView.setNeedsDisplay(true)
+        session.rootView.displayIfNeeded()
     }
 
     private fun orderedVisibleSessions(): List<MacosWindowSession> {
@@ -431,11 +581,21 @@ object MacosNativeWindowHost {
                     return
                 }
             }
+            return
         }
         val mouseScreenPt = NSEvent.mouseLocation
         val topWinNumber = NSWindow.windowNumberAtPoint(mouseScreenPt, belowWindowWithWindowNumber = 0L)
         if (topWinNumber > 0L) {
-            val topSession = orderedSessions.firstOrNull { it.nsWindow.windowNumber == topWinNumber } ?: return
+            val topSession = orderedSessions.firstOrNull { it.nsWindow.windowNumber == topWinNumber }
+                ?: orderedSessions.firstOrNull { s ->
+                    val isKey = s.nsWindow.isKeyWindow() ||
+                        (visualTestMode && (s.nsWindow as? MacosHostWindow)?.forceActiveKeyAppearanceForCapture == true)
+                    val inFullscreen = s.activeFullscreen ||
+                        (s.nsWindow.styleMask and NSWindowStyleMaskFullScreen) != 0uL
+                    isKey && inFullscreen &&
+                        !isWindowOccludedAtScreenPoint(s.nsWindow, topWinNumber, mouseScreenPt)
+                }
+                ?: return
             val winPt = topSession.nsWindow.convertPointFromScreen(mouseScreenPt)
             val (cx, cy) = topSession.rootView.convertPoint(winPt, fromView = null).useContents { x to y }
             if (isClientPointInsideRootBounds(cx, cy, topSession.rootView)) {
@@ -735,7 +895,6 @@ object MacosNativeWindowHost {
         val initH = size.height.toDouble().coerceAtLeast(120.0)
         val contentRect = desktopTopLeftRectToCocoaRect(pos.x, pos.y, initW, initH)
         val chromeMode = resolveChromeMode(windowImpl)
-        val isNativeOverlayBar = chromeMode == CHROME_MODE_NATIVE_OVERLAY_TITLEBAR
         val isUndecorated = windowImpl.isUndecorated()
         val styleMask = computeStyleMask(windowImpl, chromeMode, isUndecorated)
 
@@ -745,10 +904,12 @@ object MacosNativeWindowHost {
             backing = NSBackingStoreBuffered,
             defer = false,
             isToolModal = windowImpl.isToolModalWindow,
-            isUndecoratedHostWindow = isUndecorated && !isNativeOverlayBar
+            isUndecoratedHostWindow = isUndecorated
         )
-        nsWindow.isNativeOverlayTitleBarHostWindow = isNativeOverlayBar
         nsWindow.styleMask = styleMask
+        if (isUndecorated && !windowImpl.isToolModalWindow) {
+            nsWindow.syncSquareWindowCorners(enabled = true, forceRefresh = false)
+        }
         nsWindow.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary
         nsWindow.setAcceptsMouseMovedEvents(true)
         nsWindow.setReleasedWhenClosed(false)
@@ -786,6 +947,9 @@ object MacosNativeWindowHost {
                 activeSession.layoutWindowTree(force = true)
             }
         }
+        nsWindow.onFullscreenTransitionFailed = {
+            onNativeWindowFullscreenFailed(key, isDialog = false)
+        }
         wireRootViewCallbacks(session)
         sessions[key] = session
         (windowImpl.nativeWidget as? MacosViewHandle)?.let { handle ->
@@ -822,6 +986,8 @@ object MacosNativeWindowHost {
             }
             nsWindow.makeKeyAndOrderFront(null)
             session.isShown = true
+            nsWindow.setAcceptsMouseMovedEvents(true)
+            rootView.refreshSubtreeTrackingAreas()
             nsWindow.syncSquareWindowCorners(
                 enabled = windowImpl.isUndecorated() && !session.activeFullscreen && !windowImpl.isToolModalWindow,
                 forceRefresh = true
@@ -1134,68 +1300,13 @@ object MacosNativeWindowHost {
         rv.onUndecoratedEdgeMouseDown = { event -> handleUndecoratedEdgeMouseDown(session, event) }
         rv.onUndecoratedEdgeMouseDragged = { event -> handleUndecoratedEdgeMouseDragged(session, event) }
         rv.onUndecoratedEdgeMouseUp = { _ -> handleUndecoratedEdgeMouseUp(session) }
-        rv.onWindowMouseMoved = { _, clientY ->
-            val winImpl = session.windowImpl
-            if (winImpl != null &&
-                !session.activeFullscreen &&
-                !winImpl.isFullscreen() &&
-                !winImpl.isToolModalWindow &&
-                (session.nsWindow as? MacosHostWindow)?.isTransitioningFullscreen != true
-            ) {
-                val barHandle = findNativeOverlayTitleBarHandle(winImpl, requireActive = false)
-                if (barHandle != null) {
-                    syncNativeOverlayTitleBarHoverPin(
-                        session = session,
-                        barHandle = barHandle,
-                        barVisible = session.lastSyncedNativeTitleBarVisible ?: true,
-                        pointerClientY = clientY
-                    )
-                }
-            }
-        }
-        rv.onWindowMouseExited = {
-            val winImpl = session.windowImpl
-            if (winImpl != null && !session.activeFullscreen && !winImpl.isFullscreen() && !winImpl.isToolModalWindow) {
-                val barHandle = findNativeOverlayTitleBarHandle(winImpl, requireActive = false)
-                if (barHandle != null) {
-                    val movedIntoNativeTitleBar = if (!visualTestMode &&
-                        session.lastSyncedNativeTitleBarVisible == true
-                    ) {
-                        val barH = (barHandle.bounds.height.takeIf { it > 0 } ?: CUSTOM_TITLEBAR_INSET_PX).toDouble()
-                        val mousePt = NSEvent.mouseLocation
-                        val topWinNumber = NSWindow.windowNumberAtPoint(mousePt, belowWindowWithWindowNumber = 0L)
-                        if (topWinNumber == session.nsWindow.windowNumber) {
-                            val (mx, my) = mousePt.useContents { x to y }
-                            session.nsWindow.frame.useContents {
-                                val topY = origin.y + size.height
-                                mx in origin.x..(origin.x + size.width) && my in (topY - barH)..topY
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                    if (movedIntoNativeTitleBar) {
-                        syncNativeOverlayTitleBarHoverPin(
-                            session = session,
-                            barHandle = barHandle,
-                            barVisible = true,
-                            pointerClientY = 0.0
-                        )
-                    } else {
-                        syncNativeOverlayTitleBarHoverPin(
-                            session = session,
-                            barHandle = barHandle,
-                            barVisible = false,
-                            pointerClientY = -1.0
-                        )
-                    }
-                }
-            }
-        }
         rv.onWindowKeyDown = { event -> dispatchWindowKeyEvent(session, event, isDown = true) }
         rv.onWindowKeyUp = { event -> dispatchWindowKeyEvent(session, event, isDown = false) }
+        (session.nsWindow as? MacosHostWindow)?.let { hostWin ->
+            hostWin.onPerformKeyEquivalent = { event -> dispatchWindowShortcutOnly(session, event) }
+            hostWin.onHostKeyDown = { event -> dispatchWindowKeyEvent(session, event, isDown = true) }
+            hostWin.onHostKeyUp = { event -> dispatchWindowKeyEvent(session, event, isDown = false) }
+        }
     }
 
     private fun findTopStackedNavbarImpl(windowImpl: MacosWindowNativeImpl): com.nexustools.genericui.macos.impl.MacosNavbarNativeImpl? {
@@ -1224,93 +1335,7 @@ object MacosNativeWindowHost {
         return searchTop(windowImpl, 0)
     }
 
-    internal fun findNativeOverlayTitleBarHandle(
-        windowImpl: MacosWindowNativeImpl,
-        requireActive: Boolean = false
-    ): MacosViewHandle? {
-        if (windowImpl.isToolModalWindow) return null
-        val session = sessions[windowImpl.nativeWidget.nativePointer]
-        val treeVer = windowImpl.nativeWidget.subtreeMutationVersion
-        if (session != null &&
-            session.cachedOverlayTitleBarTreeVer == treeVer &&
-            session.cachedOverlayTitleBarHostImpl === windowImpl
-        ) {
-            val cached = session.cachedOverlayTitleBarHandle ?: return null
-            if (!cached.disposed) {
-                val enabledByAttr = cached.attributes["data-titlebar-enabled"]
-                    ?.toString()
-                    ?.equals("false", ignoreCase = true) != true
-                if (enabledByAttr) {
-                    val disabledByActiveAttr = cached.attributes["data-titlebar-active"]
-                        ?.toString()
-                        ?.equals("false", ignoreCase = true) == true
-                    return if (!requireActive || !disabledByActiveAttr) cached else null
-                }
-            }
-        }
-        fun search(
-            container: DesktopBaseContainerNativeImpl<*>,
-            depth: Int
-        ): MacosViewHandle? {
-            if (depth > 10) return null
-            for (child in container.getLogicalChildren()) {
-                if (child !is DesktopBaseNativeImpl<*> || child.isDisposed) continue
-                val w = child.nativeWidget
-                val role = (w.attributes["data-window-chrome-role"] as? String)?.trim()?.lowercase()
-                val nativeControls = w.attributes["data-native-titlebar-controls"]
-                    ?.toString()
-                    ?.equals("true", ignoreCase = true) == true
-                val enabledByAttr = w.attributes["data-titlebar-enabled"]
-                    ?.toString()
-                    ?.equals("false", ignoreCase = true) != true
-                if (role == WindowChromeRole.TITLE_BAR.attributeValue &&
-                    nativeControls &&
-                    enabledByAttr
-                ) {
-                    return w as? MacosViewHandle
-                }
-                if (child is DesktopBaseContainerNativeImpl<*>) {
-                    val found = search(child, depth + 1)
-                    if (found != null) return found
-                }
-            }
-            return null
-        }
-        val found = search(windowImpl, 0)
-        if (session != null && windowImpl.nativeWidget.subtreeMutationVersion == treeVer) {
-            session.cachedOverlayTitleBarHandle = found
-            session.cachedOverlayTitleBarTreeVer = treeVer
-            session.cachedOverlayTitleBarHostImpl = windowImpl
-        }
-        if (found == null) return null
-        if (requireActive) {
-            val disabledByActiveAttr = found.attributes["data-titlebar-active"]
-                ?.toString()
-                ?.equals("false", ignoreCase = true) == true
-            if (disabledByActiveAttr) return null
-        }
-        return found
-    }
-
-    private fun clearNativeOverlayTitleBarHoverPin(session: MacosWindowSession) {
-        val winImpl = session.windowImpl ?: return
-        val wasSessionPinned = session.nativeTitleBarHoverPinned
-        session.nativeTitleBarHoverPinned = false
-        findNativeOverlayTitleBarHandle(winImpl, requireActive = false)?.let { barHandle ->
-            val barReportsPinned = barHandle.attributes["data-native-titlebar-hover-pinned"]?.toString() == "true"
-            if (wasSessionPinned || barReportsPinned) {
-                val barImpl = barHandle.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
-                if (barImpl != null && !barImpl.isDisposed) {
-                    barImpl.dispatchPointerLeave(PointerEvent())
-                }
-            }
-        }
-    }
-
     private fun resolveChromeMode(windowImpl: MacosWindowNativeImpl): Int {
-        if (!windowImpl.isFullscreen() && findNativeOverlayTitleBarHandle(windowImpl, requireActive = false) != null) {
-            return CHROME_MODE_NATIVE_OVERLAY_TITLEBAR
-        }
         val explicitTitleBar = windowImpl.getTitleBarInstructions()
         if (explicitTitleBar != null) return CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR
         val hasStackedNavbar = findTopStackedNavbarImpl(windowImpl) != null ||
@@ -1334,11 +1359,7 @@ object MacosNativeWindowHost {
         ) {
             return
         }
-        val hasNativeOverlayTitleBar = !session.activeFullscreen &&
-            !win.isFullscreen() &&
-            fsElement == null &&
-            findNativeOverlayTitleBarHandle(win, requireActive = false) != null
-        val stackedNav = if (!hasNativeOverlayTitleBar && !undecorated && !session.activeFullscreen && fsElement == null) {
+        val stackedNav = if (!undecorated && !session.activeFullscreen && fsElement == null) {
             findTopStackedNavbarImpl(win)
         } else {
             null
@@ -1357,19 +1378,17 @@ object MacosNativeWindowHost {
         }
         val chromeMode = resolveChromeMode(win)
         val desiredMask = computeStyleMask(win, chromeMode, undecorated)
-        val needsTitleVisible = chromeMode != CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR &&
-            chromeMode != CHROME_MODE_NATIVE_OVERLAY_TITLEBAR &&
-            !undecorated
+        val needsTitleVisible = chromeMode != CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR && !undecorated
         val maskMismatch = !session.activeFullscreen &&
+            !win.isFullscreen() &&
             (nsWin as? MacosHostWindow)?.isTransitioningFullscreen != true &&
             nsWin.styleMask != desiredMask
         val titleVisMismatch = !session.activeFullscreen &&
-            chromeMode != CHROME_MODE_NATIVE_OVERLAY_TITLEBAR &&
+            !win.isFullscreen() &&
             (nsWin as? MacosHostWindow)?.isTransitioningFullscreen != true &&
             ((needsTitleVisible && nsWin.titleVisibility != NSWindowTitleVisible) ||
                 (!needsTitleVisible && nsWin.titleVisibility != NSWindowTitleHidden))
         if (hadSeamlessAttr != nowSeamless ||
-            hasNativeOverlayTitleBar != session.lastChromeNativeOverlayTitleBar ||
             maskMismatch ||
             titleVisMismatch
         ) {
@@ -1400,7 +1419,6 @@ object MacosNativeWindowHost {
         session.lastChromeFullscreenElement = fsElement
         session.lastChromeUndecorated = undecorated
         session.lastChromeActiveFullscreen = session.activeFullscreen
-        session.lastChromeNativeOverlayTitleBar = hasNativeOverlayTitleBar
         session.lastChromeWindowStyleMask = nsWin.styleMask
     }
 
@@ -1409,16 +1427,6 @@ object MacosNativeWindowHost {
         chromeMode: Int,
         undecorated: Boolean
     ): ULong {
-        if (chromeMode == CHROME_MODE_NATIVE_OVERLAY_TITLEBAR) {
-            var mask = NSWindowStyleMaskTitled or
-                NSWindowStyleMaskClosable or
-                NSWindowStyleMaskResizable or
-                NSWindowStyleMaskFullSizeContentView
-            if (windowImpl.minimizable) {
-                mask = mask or NSWindowStyleMaskMiniaturizable
-            }
-            return mask
-        }
         if (undecorated) {
             return UNDECORATED_WINDOWED_STYLE_MASK
         }
@@ -1435,30 +1443,29 @@ object MacosNativeWindowHost {
     fun syncWindowProperties(windowImpl: MacosWindowNativeImpl) = MacosAppKitDispatch.onMainOrDefer {
         val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@onMainOrDefer
         val nsWin = session.nsWindow
+        val prevSyncKey = syncingChromeSessionKey
         syncingChromeSessionKey = session.windowKey
         try {
             val chromeMode = resolveChromeMode(windowImpl)
-            val isNativeOverlayBar = chromeMode == CHROME_MODE_NATIVE_OVERLAY_TITLEBAR
             val undecorated = windowImpl.isUndecorated()
-            val pureBorderless = undecorated && !isNativeOverlayBar
             val desiredMask = computeStyleMask(windowImpl, chromeMode, undecorated)
             val hostWin = nsWin as? MacosHostWindow
             val isTransitioningFs = hostWin?.isTransitioningFullscreen == true
-            val preserveNativeOverlayDuringFs = (session.activeFullscreen || isTransitioningFs) &&
-                hostWin?.isNativeOverlayTitleBarHostWindow == true
-            val effectiveNativeOverlayFlag = isNativeOverlayBar || preserveNativeOverlayDuringFs
             if (hostWin != null) {
-                hostWin.isNativeOverlayTitleBarHostWindow = effectiveNativeOverlayFlag
-                hostWin.isUndecoratedHostWindow = pureBorderless && !preserveNativeOverlayDuringFs
+                hostWin.isUndecoratedHostWindow = undecorated
                 hostWin.isToolModal = windowImpl.isToolModalWindow
             }
-            session.rootView.isUndecoratedChrome = pureBorderless && !session.activeFullscreen && !preserveNativeOverlayDuringFs
-            val maskChanged = !session.activeFullscreen && !isTransitioningFs && nsWin.styleMask != desiredMask
+            val treatOverlayAsFullscreen = (session.activeFullscreen || isTransitioningFs) &&
+                hostWin?.isExitingFullscreen != true
+            session.rootView.isUndecoratedChrome = undecorated && !session.activeFullscreen
+            val maskChanged = !session.activeFullscreen &&
+                !isTransitioningFs &&
+                !windowImpl.isFullscreen() &&
+                nsWin.styleMask != desiredMask
             if (maskChanged) {
                 val savedFrame = nsWin.frame
                 nsWin.setStyleMask(desiredMask)
                 nsWin.setFrame(savedFrame, display = false)
-                hostWin?.invalidateNativeOverlayTitleBarChromeCache()
             }
             val wantsSquareCorners = undecorated &&
                 !session.activeFullscreen &&
@@ -1466,16 +1473,13 @@ object MacosNativeWindowHost {
                 !windowImpl.isToolModalWindow
             hostWin?.syncSquareWindowCorners(enabled = wantsSquareCorners, forceRefresh = maskChanged)
             val showWindowIcon = windowImpl.getTitleBarInstructions()?.showWindowIcon != false
-            if (isNativeOverlayBar && !session.activeFullscreen) {
-                nsWin.setOpaque(true)
-                syncNativeOverlayTitleBarForSession(session)
-            } else if (pureBorderless && !session.activeFullscreen && !preserveNativeOverlayDuringFs) {
+            if (undecorated && !treatOverlayAsFullscreen) {
                 hostWin?.applyUndecoratedChromeAttributes() ?: run {
                     nsWin.setTitlebarAppearsTransparent(true)
                     nsWin.setTitleVisibility(NSWindowTitleHidden)
                 }
                 hostWin?.hideStandardWindowButtons()
-            } else if (session.activeFullscreen && (undecorated || preserveNativeOverlayDuringFs)) {
+            } else if (treatOverlayAsFullscreen && undecorated) {
                 hostWin?.applyFullscreenMenuBarHoverChrome(windowImpl.getTitle(), showWindowIcon = showWindowIcon)
             } else {
                 nsWin.setOpaque(true)
@@ -1502,8 +1506,9 @@ object MacosNativeWindowHost {
                     }
                 }
             }
+            val isDark = MacosAppKitAppearance.isDarkTheme(windowImpl.nativeWidget)
             val winBg = MacosAppKitAppearance.toNsColor(
-                if (MacosAppKitAppearance.isDarkTheme(windowImpl.nativeWidget)) {
+                if (isDark) {
                     com.nexustools.genericui.style.color.RgbaColor(24, 26, 31, 255)
                 } else {
                     com.nexustools.genericui.style.color.RgbaColor(244, 245, 248, 255)
@@ -1512,114 +1517,56 @@ object MacosNativeWindowHost {
             nsWin.setBackgroundColor(winBg)
             session.rootView.setWantsLayer(true)
             session.rootView.layer?.backgroundColor = winBg.CGColor
-            if (!isNativeOverlayBar) {
-                syncWindowTitle(windowImpl, windowImpl.getTitle())
-            }
+            syncWindowTitle(windowImpl, windowImpl.getTitle())
             syncWindowAlwaysOnTop(windowImpl)
             syncWindowAspectRatio(windowImpl)
-            syncCustomTitleBarOverlay(session, windowImpl, chromeMode, undecorated || isNativeOverlayBar)
+            syncCustomTitleBarOverlay(session, windowImpl, chromeMode, undecorated)
             hostWin?.syncContentViewFillsWindowFrame()
-            activeAppearanceName?.let { nsWin.setAppearance(NSAppearance.appearanceNamed(it)) }
+            val effectiveAppearance = activeAppearanceName ?: if (isDark) NSAppearanceNameDarkAqua else NSAppearanceNameAqua
+            NSAppearance.appearanceNamed(effectiveAppearance)?.let { nsWin.setAppearance(it) }
         } finally {
-            syncingChromeSessionKey = 0L
-        }
-    }
-
-    internal fun syncAllNativeOverlayTitleBars() {
-        for (session in sessions.values.toList()) {
-            if (!session.isClosing && (session.nsWindow as? MacosHostWindow)?.isNativeOverlayTitleBarHostWindow == true) {
-                syncNativeOverlayTitleBarForSession(session)
-            }
-        }
-    }
-
-    internal fun syncNativeOverlayTitleBarForSession(session: MacosWindowSession) {
-        val winImpl = session.windowImpl ?: return
-        val hostWin = session.nsWindow as? MacosHostWindow ?: return
-        if (!hostWin.isNativeOverlayTitleBarHostWindow) return
-        if (session.activeFullscreen || winImpl.isFullscreen() || (hostWin.styleMask and NSWindowStyleMaskFullScreen) != 0uL) {
-            hostWin.syncNativeOverlayTitleBarChrome(
-                visible = true,
-                alpha = 1.0,
-                showClose = true,
-                showMinimize = winImpl.minimizable,
-                showMaximize = true,
-                showTitle = true,
-                titleText = formatEffectiveWindowTitle(winImpl.getTitle())
-            )
-            session.lastSyncedNativeTitleBarVisible = true
-            session.lastSyncedNativeTitleBarAlpha = 1.0
-            clearNativeOverlayTitleBarHoverPin(session)
-            return
-        }
-        val barHandle = findNativeOverlayTitleBarHandle(winImpl, requireActive = false) ?: return
-        var effectiveVisible = barHandle.attributes["data-titlebar-active"]
-            ?.toString()
-            ?.equals("false", ignoreCase = true) != true
-        var accumulatedAlpha = 1.0
-        var cur: DesktopNativeWidget? = barHandle
-        var steps = 0
-        while (effectiveVisible && cur != null && cur !== winImpl.nativeWidget && steps < 32) {
-            steps++
-            if (!cur.visible || cur.attributes["visibilityHidden"] == true) {
-                effectiveVisible = false
-                break
-            }
-            val view = (cur as? MacosViewHandle)?.nsView
-                ?: (cur.attributes["macosMountedSurfaceView"] as? NSView)
-            if (view != null) {
-                if (view.isHidden()) {
-                    effectiveVisible = false
-                    break
-                }
-                val viewAlpha = view.alphaValue.coerceIn(0.0, 1.0)
-                val widgetAlpha = cur.opacity.toDouble().coerceIn(0.0, 1.0)
-                accumulatedAlpha *= min(viewAlpha, widgetAlpha)
-            } else {
-                accumulatedAlpha *= cur.opacity.toDouble().coerceIn(0.0, 1.0)
-            }
-            cur = cur.parentWidget
-        }
-        val effectiveAlpha = if (effectiveVisible) accumulatedAlpha.coerceIn(0.0, 1.0) else 0.0
-        val finalVisible = effectiveVisible && effectiveAlpha > 0.004
-
-        val showClose = barHandle.attributes["data-titlebar-show-close"]?.toString()?.equals("false", ignoreCase = true) != true
-        val showMinimize = (barHandle.attributes["data-titlebar-show-minimize"]?.toString()?.equals("false", ignoreCase = true) != true) &&
-            winImpl.minimizable
-        val showMaximize = barHandle.attributes["data-titlebar-show-maximize"]?.toString()?.equals("false", ignoreCase = true) != true
-        val showTitle = barHandle.attributes["data-titlebar-show-title"]?.toString()?.equals("false", ignoreCase = true) != true
-        val showWindowIcon = (barHandle.attributes["data-titlebar-show-window-icon"]?.toString()?.equals("false", ignoreCase = true) != true) &&
-            (winImpl.getTitleBarInstructions()?.showWindowIcon != false)
-        val rawTitle = (barHandle.attributes["data-titlebar-title"] as? String)?.takeIf { it.isNotEmpty() }
-            ?: winImpl.getTitle()
-        val effectiveTitle = formatEffectiveWindowTitle(rawTitle)
-
-        val titleBarHidNow = hostWin.syncNativeOverlayTitleBarChrome(
-            visible = finalVisible,
-            alpha = effectiveAlpha,
-            showClose = showClose,
-            showMinimize = showMinimize,
-            showMaximize = showMaximize,
-            showTitle = showTitle,
-            titleText = effectiveTitle,
-            showWindowIcon = showWindowIcon
-        )
-        session.lastSyncedNativeTitleBarVisible = finalVisible
-        session.lastSyncedNativeTitleBarAlpha = effectiveAlpha
-        syncNativeOverlayTitleBarHoverPin(session, barHandle, barVisible = finalVisible)
-        if (titleBarHidNow) {
-            refreshActiveCursorsNow()
+            syncingChromeSessionKey = prevSyncKey
         }
     }
 
     internal fun isBlockingPopupChildWindow(w: NSWindow, mousePt: CValue<NSPoint>): Boolean {
-        if (!w.isVisible() || w.alphaValue <= 0.01) return false
+        if (!w.isVisible() || w.alphaValue <= 0.01 || w.ignoresMouseEvents) return false
         if (w.level >= NSPopUpMenuWindowLevel) return true
         val (mx, my) = mousePt.useContents { x to y }
         return w.frame.useContents {
             mx >= origin.x && mx <= origin.x + size.width &&
                 my >= origin.y && my <= origin.y + size.height
         }
+    }
+
+    internal fun isWindowOccludedAtScreenPoint(
+        win: NSWindow,
+        topWinNumber: Long,
+        mousePt: CValue<NSPoint>
+    ): Boolean {
+        if (topWinNumber <= 0L || topWinNumber == win.windowNumber) return false
+        val occludedByOtherManagedSession = sessions.values.any { other ->
+            !other.isClosing &&
+                !isSameNsWindow(other.nsWindow, win) &&
+                other.nsWindow.isVisible() &&
+                other.nsWindow.windowNumber == topWinNumber
+        }
+        if (occludedByOtherManagedSession) return true
+        val matchingChild = win.childWindows?.firstOrNull { cw ->
+            (cw as? NSWindow)?.windowNumber == topWinNumber
+        } as? NSWindow
+        if (matchingChild != null) {
+            return isBlockingPopupChildWindow(matchingChild, mousePt)
+        }
+        val session = findSessionByWindow(win)
+        val isKey = win.isKeyWindow() ||
+            (visualTestMode && (win as? MacosHostWindow)?.forceActiveKeyAppearanceForCapture == true)
+        val inFullscreen = (win.styleMask and NSWindowStyleMaskFullScreen) != 0uL ||
+            session?.activeFullscreen == true
+        if (isKey && inFullscreen) {
+            return false
+        }
+        return true
     }
 
     private fun refreshDeferredBackdropUnderlays(view: NSView) {
@@ -1642,72 +1589,6 @@ object MacosNativeWindowHost {
 
     internal fun isWindowClosing(win: NSWindow?): Boolean =
         win == null || findSessionByWindow(win)?.isClosing == true
-
-    private fun syncNativeOverlayTitleBarHoverPin(
-        session: MacosWindowSession,
-        barHandle: MacosViewHandle,
-        barVisible: Boolean,
-        pointerClientY: Double? = null
-    ) {
-        if (hasActiveDialogDragOrResize()) return
-        val mousePt = NSEvent.mouseLocation
-        val hoveredNow = if (session.isClosing ||
-            !session.isShown ||
-            !session.nsWindow.isVisible() ||
-            session.activeFullscreen ||
-            (session.nsWindow as? MacosHostWindow)?.isTransitioningFullscreen == true
-        ) {
-            false
-        } else {
-            val hasPopupChild = session.nsWindow.childWindows?.any { cw ->
-                val w = cw as? NSWindow
-                w != null &&
-                    sessions.values.none { isSameNsWindow(it.nsWindow, w) } &&
-                    isBlockingPopupChildWindow(w, mousePt)
-            } == true
-            if (hasPopupChild) {
-                true
-            } else if (!barVisible) {
-                false
-            } else {
-                val barH = (barHandle.bounds.height.takeIf { it > 0 } ?: CUSTOM_TITLEBAR_INSET_PX).toDouble()
-                if (pointerClientY != null) {
-                    pointerClientY in 0.0..barH
-                } else {
-                    val (mx, my) = mousePt.useContents { x to y }
-                    val inTitleBarBand = session.nsWindow.frame.useContents {
-                        val topY = origin.y + size.height
-                        mx in origin.x..(origin.x + size.width) && my in (topY - barH)..topY
-                    }
-                    if (!inTitleBarBand) {
-                        false
-                    } else {
-                        val topWinNumber = NSWindow.windowNumberAtPoint(mousePt, belowWindowWithWindowNumber = 0L)
-                        topWinNumber <= 0L || topWinNumber == session.nsWindow.windowNumber
-                    }
-                }
-            }
-        }
-        val barReportsPinned = barHandle.attributes["data-native-titlebar-hover-pinned"]?.toString() == "true"
-        if (hoveredNow != session.nativeTitleBarHoverPinned || (!hoveredNow && barReportsPinned)) {
-            session.nativeTitleBarHoverPinned = hoveredNow
-            val barImpl = barHandle.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
-            if (barImpl != null && !barImpl.isDisposed) {
-                if (hoveredNow) {
-                    barImpl.dispatchPointerEnter(PointerEvent())
-                } else {
-                    barImpl.dispatchPointerLeave(PointerEvent())
-                }
-            }
-        }
-    }
-
-    private fun formatEffectiveWindowTitle(title: String): String =
-        if (visualTestMode && !visualTestBannerText.isNullOrBlank()) {
-            "$title — $visualTestBannerText"
-        } else {
-            title
-        }
 
     private fun syncCustomTitleBarOverlay(
         session: MacosWindowSession,
@@ -1744,7 +1625,15 @@ object MacosNativeWindowHost {
 
     fun syncWindowAlwaysOnTop(windowImpl: MacosWindowNativeImpl) = MacosAppKitDispatch.onMainOrDefer {
         val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@onMainOrDefer
+        val hostWin = session.nsWindow as? MacosHostWindow
+        val inFullscreenOrTransitioning = !windowImpl.isToolModalWindow && (
+            session.activeFullscreen ||
+                windowImpl.isFullscreen() ||
+                (session.nsWindow.styleMask and NSWindowStyleMaskFullScreen) != 0uL ||
+                hostWin?.isTransitioningFullscreen == true
+            )
         val level = when {
+            inFullscreenOrTransitioning -> platform.AppKit.NSNormalWindowLevel
             windowImpl.isAlwaysOnTop() || windowImpl.isToolModalWindow -> NSFloatingWindowLevel
             else -> platform.AppKit.NSNormalWindowLevel
         }
@@ -1794,7 +1683,26 @@ object MacosNativeWindowHost {
             session.nsWindow.setContentMinSize(NSMakeSize(minSize.width.toDouble(), minSize.height.toDouble()))
         }
         val (beforeW, beforeH) = session.currentClientSize()
-        if (beforeW != w.roundToInt() || beforeH != h.roundToInt()) {
+        val isTransitioningFs = (session.nsWindow as? MacosHostWindow)?.isTransitioningFullscreen == true
+        val targetW = w.roundToInt()
+        val targetH = h.roundToInt()
+        val willResizeWindow = !isTransitioningFs && (beforeW != targetW || beforeH != targetH)
+        if (willResizeWindow) {
+            val mutVerBefore = DesktopNativeWidget.globalLayoutMutationVersion
+            if (session.needsRelayout ||
+                session.lastLaidOutWidth != targetW ||
+                session.lastLaidOutHeight != targetH ||
+                session.lastMutationVersion != mutVerBefore
+            ) {
+                session.needsRelayout = true
+                session.needsRedisplay = true
+                session.layoutWindowTree(
+                    force = true,
+                    refreshBackdrops = false,
+                    overrideClientSize = targetW to targetH,
+                    reconcileHover = false
+                )
+            }
             session.isSyncingSize = true
             try {
                 val (oldX, oldTopY) = session.nsWindow.frame.useContents {
@@ -1803,7 +1711,15 @@ object MacosNativeWindowHost {
                 val (frameW, frameH) = session.nsWindow.frameRectForContentRect(NSMakeRect(0.0, 0.0, w, h)).useContents {
                     size.width to size.height
                 }
-                session.nsWindow.setFrame(NSMakeRect(oldX, oldTopY - frameH, frameW, frameH), display = false)
+                MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    try {
+                        session.nsWindow.setFrame(NSMakeRect(oldX, oldTopY - frameH, frameW, frameH), display = false)
+                    } finally {
+                        CATransaction.commit()
+                    }
+                }
             } finally {
                 session.isSyncingSize = false
             }
@@ -1817,7 +1733,25 @@ object MacosNativeWindowHost {
         ) {
             session.needsRelayout = true
             session.needsRedisplay = true
-            session.layoutWindowTree(force = true)
+            session.layoutWindowTree(force = true, refreshBackdrops = false)
+            if (MacosSurfaceLayerSupport.hasActiveBackdropsForWindow(session.nsWindow)) {
+                scheduleSessionFlush()
+            }
+            if (redrawRequested && sessions.values.none { it.needsRelayout }) {
+                redrawRequested = false
+            }
+        } else if (willResizeWindow) {
+            val hostWin = session.nsWindow as? MacosHostWindow
+            val inWindowTransition = session.nsWindow.inLiveResize ||
+                hostWin?.isPerformingNativeZoom == true ||
+                hostWin?.isTransitioningFullscreen == true ||
+                hostWin?.isAnimatingMaximize == true
+            if (!inWindowTransition) {
+                session.rootView.reconcileHoverAtLastKnownPoint()
+            }
+            if (MacosSurfaceLayerSupport.hasActiveBackdropsForWindow(session.nsWindow)) {
+                scheduleSessionFlush()
+            }
             if (redrawRequested && sessions.values.none { it.needsRelayout }) {
                 redrawRequested = false
             }
@@ -1826,6 +1760,7 @@ object MacosNativeWindowHost {
 
     fun syncWindowPosition(windowImpl: MacosWindowNativeImpl) = MacosAppKitDispatch.onMainOrDefer {
         val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@onMainOrDefer
+        if ((session.nsWindow as? MacosHostWindow)?.isTransitioningFullscreen == true) return@onMainOrDefer
         val pos = windowImpl.getWindowPosition()
         session.nsWindow.setFrameTopLeftPoint(desktopTopLeftToCocoaTopLeft(pos.x, pos.y))
     }
@@ -1869,9 +1804,6 @@ object MacosNativeWindowHost {
 
     internal fun hasRecordedLeftMouseDownEvent(win: NSWindow?): Boolean =
         findSessionByWindow(win)?.lastLeftMouseDownEvent != null
-
-    internal fun isNativeTitleBarHoverPinned(win: NSWindow?): Boolean =
-        findSessionByWindow(win)?.nativeTitleBarHoverPinned == true
 
     internal fun resolveSystemMoveDragEventForWindow(
         win: NSWindow?,
@@ -1922,10 +1854,30 @@ object MacosNativeWindowHost {
     fun syncFullscreen(windowImpl: MacosWindowNativeImpl, fullscreen: Boolean) = MacosAppKitDispatch.onMainOrDefer {
         val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@onMainOrDefer
         if (session.isClosing) return@onMainOrDefer
+        GenericUiThreading.drainUiQueue()
         val currentlyFullscreen = (session.nsWindow.styleMask and NSWindowStyleMaskFullScreen) != 0uL
         if (fullscreen != currentlyFullscreen) {
-            session.nsWindow.toggleFullScreen(null)
+            if (!session.nsWindow.isVisible() || session.nsWindow.isMiniaturized()) {
+                val (w, h) = session.currentClientSize()
+                windowImpl.notifyHostResizedFromOs(
+                    widthPx = w,
+                    heightPx = h,
+                    fullscreenNow = currentlyFullscreen,
+                    maximizedNow = session.nsWindow.isZoomed()
+                )
+            } else {
+                session.nsWindow.toggleFullScreen(null)
+            }
+        } else if (windowImpl.isFullscreen() != currentlyFullscreen) {
+            val (w, h) = session.currentClientSize()
+            windowImpl.notifyHostResizedFromOs(
+                widthPx = w,
+                heightPx = h,
+                fullscreenNow = currentlyFullscreen,
+                maximizedNow = session.nsWindow.isZoomed()
+            )
         }
+        GenericUiThreading.drainUiQueue()
         session.needsRelayout = true
         session.layoutWindowTree(force = true)
     }
@@ -2006,7 +1958,6 @@ object MacosNativeWindowHost {
             }
         }
         dispatch_async(dispatch_get_main_queue(), refresh)
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60_000_000L), dispatch_get_main_queue(), refresh)
     }
 
     fun syncWindowVisibility(windowImpl: MacosWindowNativeImpl, visible: Boolean) = runOnMainSync {
@@ -2014,6 +1965,8 @@ object MacosNativeWindowHost {
         if (visible) {
             session.nsWindow.makeKeyAndOrderFront(null)
             session.isShown = true
+            session.nsWindow.setAcceptsMouseMovedEvents(true)
+            session.rootView.refreshSubtreeTrackingAreas()
             (session.nsWindow as? MacosHostWindow)?.syncSquareWindowCorners(
                 enabled = windowImpl.isUndecorated() && !session.activeFullscreen && !windowImpl.isToolModalWindow,
                 forceRefresh = true
@@ -2051,6 +2004,11 @@ object MacosNativeWindowHost {
         rv.onWindowMouseExited = null
         rv.onWindowKeyDown = null
         rv.onWindowKeyUp = null
+        (session.nsWindow as? MacosHostWindow)?.let { hostWin ->
+            hostWin.onPerformKeyEquivalent = null
+            hostWin.onHostKeyDown = null
+            hostWin.onHostKeyUp = null
+        }
     }
 
     fun onWindowClosed(windowImpl: MacosWindowNativeImpl) = MacosAppKitDispatch.onMainOrDefer {
@@ -2059,10 +2017,13 @@ object MacosNativeWindowHost {
         session.isClosing = true
         session.isShown = false
         session.lastLeftMouseDownEvent = null
+        session.activeKeyDownDispatchEvent = null
+        session.activeKeyUpDispatchEvent = null
         resetUndecoratedResizeState(session)
         (session.nsWindow as? MacosHostWindow)?.let { hostWin ->
             hostWin.isClosingWindow = true
             hostWin.onMaximizedStateChanged = null
+            hostWin.onFullscreenTransitionFailed = null
         }
         (session.nsWindow as? MacosDialogPanel)?.detachForClose()
         val ownerNsWin = session.nsWindow.parentWindow
@@ -2078,6 +2039,20 @@ object MacosNativeWindowHost {
         session.nsWindow.setDelegate(null)
         session.nsWindow.orderOut(null)
         session.nsWindow.close()
+        withOverlayRelayoutLock {
+            pendingOverlayRelayoutRoots.removeAll { overlayRoot ->
+                overlayRoot.isDisposed ||
+                    (overlayRoot.nativeWidget as? MacosViewHandle)?.nsView?.window.let { win ->
+                        win == null || isSameNsWindow(win, session.nsWindow)
+                    }
+            }
+        }
+        MacosSurfaceLayerSupport.unregisterSupportsForWindow(session.nsWindow)
+        session.stageViews.clear()
+        session.dirtyViewportScrollViews.clear()
+        session.lastRootOrderedViews = emptyList()
+        session.lastRootPinnedBack = emptyList()
+        session.lastHoverTargetView = null
         if (activeKeyWindowId == key) {
             activeKeyWindowId = sessions.keys.firstOrNull()
             syncFocusedWindowMenuBarIfNeeded()
@@ -2092,7 +2067,7 @@ object MacosNativeWindowHost {
         if (visualTestMode) return true
         val info = NSProcessInfo.processInfo
         val name = info.processName
-        if (name == "test.kexe" || name.endsWith("Test.kexe")) return true
+        if (name == "test.kexe" || name.endsWith("Test.kexe") || name == "kjestRunner.kexe" || name.startsWith("kjestRunner")) return true
         for (arg in info.arguments) {
             val s = arg as? String ?: continue
             if (s.startsWith("--ktest_")) return true
@@ -2158,10 +2133,12 @@ object MacosNativeWindowHost {
         val session = sessions.remove(windowKey) ?: return
         session.isClosing = true
         session.isShown = false
+        session.rootView.clearAllHoveredViews()
         resetUndecoratedResizeState(session)
         (session.nsWindow as? MacosHostWindow)?.let { hostWin ->
             hostWin.isClosingWindow = true
             hostWin.onMaximizedStateChanged = null
+            hostWin.onFullscreenTransitionFailed = null
         }
         (session.nsWindow as? MacosDialogPanel)?.detachForClose()
         val ownerNsWin = session.nsWindow.parentWindow
@@ -2253,6 +2230,8 @@ object MacosNativeWindowHost {
         if (!miniaturized) {
             (session.nsWindow as? MacosHostWindow)?.restoreUndecoratedStyleMaskIfNeeded()
             syncWindowProperties(win)
+            session.nsWindow.setAcceptsMouseMovedEvents(true)
+            session.rootView.refreshSubtreeTrackingAreas()
         }
     }
 
@@ -2262,8 +2241,37 @@ object MacosNativeWindowHost {
         if (focused) {
             activeKeyWindowId = windowKey
             syncFocusedWindowMenuBarIfNeeded()
+            if (session.isShown && session.nsWindow.isVisible()) {
+                if (NSEvent.pressedMouseButtons != 0uL) {
+                    dispatch_async(dispatch_get_main_queue()) {
+                        val s = sessions[windowKey] ?: return@dispatch_async
+                        if (!s.isClosing && s.isShown && s.nsWindow.isVisible()) {
+                            recoverSessionAfterWakeOrDisplayChange(
+                                session = s,
+                                forceDisplayLinkRestart = false,
+                                forceRelayout = false,
+                                targetedHealthCheckOnly = true
+                            )
+                        }
+                    }
+                } else {
+                    recoverSessionAfterWakeOrDisplayChange(
+                        session = session,
+                        forceDisplayLinkRestart = false,
+                        forceRelayout = false,
+                        targetedHealthCheckOnly = true
+                    )
+                }
+            }
         } else {
-            resetUndecoratedResizeState(session)
+            clearStaleInteractionLocks(
+                session,
+                cancelActivePointerDrag = !visualTestMode,
+                clearHover = false
+            )
+            if (!visualTestMode) {
+                session.rootView.reconcileHoverAtLastKnownPoint()
+            }
             val forcedKeyInTest = visualTestMode &&
                 (session.nsWindow as? MacosHostWindow)?.forceActiveKeyAppearanceForCapture == true
             if (!forcedKeyInTest) {
@@ -2281,11 +2289,11 @@ object MacosNativeWindowHost {
     internal fun onNativeWindowFullscreenWillChange(windowKey: Long, isDialog: Boolean, enteringFullscreen: Boolean) {
         val session = sessions[windowKey] ?: return
         val win = session.windowImpl ?: return
+        val prevSyncKey = syncingChromeSessionKey
         syncingChromeSessionKey = windowKey
         try {
-            clearNativeOverlayTitleBarHoverPin(session)
-            val isNativeOverlay = (session.nsWindow as? MacosHostWindow)?.isNativeOverlayTitleBarHostWindow == true
-            val isUndec = !isNativeOverlay && (session.preFullscreenWasUndecorated || win.isUndecorated())
+            clearStaleInteractionLocks(session, cancelActivePointerDrag = true)
+            val isUndec = session.preFullscreenWasUndecorated || win.isUndecorated()
             if (enteringFullscreen) {
                 session.preFullscreenWasUndecorated = isUndec
                 session.rootView.isUndecoratedChrome = false
@@ -2293,7 +2301,6 @@ object MacosNativeWindowHost {
                 session.nsWindow.invalidateCursorRectsForView(session.rootView)
             }
             (session.nsWindow as? MacosHostWindow)?.let { hostWin ->
-                hostWin.invalidateNativeOverlayTitleBarChromeCache()
                 if (enteringFullscreen) {
                     hostWin.syncSquareWindowCorners(enabled = false)
                 }
@@ -2305,18 +2312,35 @@ object MacosNativeWindowHost {
                     hostWin.styleMask = UNDECORATED_TRANSITION_STYLE_MASK
                     hostWin.setFrame(savedFrame, display = false)
                 }
-                hostWin.markFullscreenTransitionWillChange()
+                hostWin.markFullscreenTransitionWillChange(enteringFullscreen = enteringFullscreen)
                 if (enteringFullscreen) {
+                    syncWindowAlwaysOnTop(win)
                     hostWin.applyFullscreenMenuBarHoverChrome(win.getTitle())
                     hostWin.syncContentViewFillsWindowFrame()
                 } else if (isUndec) {
+                    session.activeFullscreen = false
+                    val (w, h) = session.currentClientSize()
+                    win.notifyHostResizedFromOs(
+                        widthPx = w,
+                        heightPx = h,
+                        fullscreenNow = false,
+                        maximizedNow = hostWin.isZoomed()
+                    )
+                    GenericUiThreading.drainUiQueue()
                     hostWin.applyUndecoratedChromeAttributes()
                     hostWin.hideStandardWindowButtons()
+                    session.needsRelayout = true
+                    session.layoutWindowTree(force = true)
+                    MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(hostWin, force = true)
                     hostWin.syncContentViewFillsWindowFrame()
+                    hostWin.contentView?.layoutSubtreeIfNeeded()
+                    session.rootView.setNeedsDisplay(true)
+                    session.rootView.displayIfNeeded()
+                    hostWin.invalidateShadow()
                 }
             }
         } finally {
-            syncingChromeSessionKey = 0L
+            syncingChromeSessionKey = prevSyncKey
         }
     }
 
@@ -2325,7 +2349,7 @@ object MacosNativeWindowHost {
         val win = session.windowImpl ?: return
         val inFullscreenNow = (session.nsWindow.styleMask and NSWindowStyleMaskFullScreen) != 0uL
         session.activeFullscreen = inFullscreenNow
-        clearNativeOverlayTitleBarHoverPin(session)
+        clearStaleInteractionLocks(session, cancelActivePointerDrag = true)
         val hostWin = session.nsWindow as? MacosHostWindow
         hostWin?.onFullscreenTransitionFinished(
             succeeded = false,
@@ -2338,6 +2362,7 @@ object MacosNativeWindowHost {
             fullscreenNow = inFullscreenNow,
             maximizedNow = session.nsWindow.isZoomed()
         )
+        GenericUiThreading.drainUiQueue()
         if (!inFullscreenNow) {
             syncWindowProperties(win)
             hostWin?.syncSquareWindowCorners(
@@ -2348,10 +2373,28 @@ object MacosNativeWindowHost {
             session.rootView.isUndecoratedChrome = false
             resetUndecoratedResizeState(session)
             hostWin?.applyFullscreenMenuBarHoverChrome(win.getTitle())
+            syncWindowAlwaysOnTop(win)
         }
+        session.nsWindow.setAcceptsMouseMovedEvents(true)
+        if (!session.rootView.isCursorLockedNow()) {
+            session.nsWindow.enableCursorRects()
+        }
+        session.rootView.refreshSubtreeTrackingAreas()
         session.nsWindow.invalidateCursorRectsForView(session.rootView)
         session.needsRelayout = true
         session.layoutWindowTree(force = true)
+        if (!inFullscreenNow) {
+            MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = true)
+        }
+        if (session.pendingPostTransitionRecovery) {
+            session.pendingPostTransitionRecovery = false
+            recoverSessionAfterWakeOrDisplayChange(
+                session = session,
+                forceDisplayLinkRestart = false,
+                forceRelayout = true,
+                targetedHealthCheckOnly = false
+            )
+        }
     }
 
     internal fun onNativeWindowFullscreenChanged(windowKey: Long, isDialog: Boolean, fullscreen: Boolean) {
@@ -2360,7 +2403,12 @@ object MacosNativeWindowHost {
         session.activeFullscreen = fullscreen
         syncingChromeSessionKey = windowKey
         try {
-            clearNativeOverlayTitleBarHoverPin(session)
+            clearStaleInteractionLocks(
+                session,
+                cancelActivePointerDrag = true,
+                clearHover = true,
+                clearLastKnownPoint = false
+            )
             val hostWin = session.nsWindow as? MacosHostWindow
             hostWin?.onFullscreenTransitionFinished(succeeded = true, inFullscreenNow = fullscreen)
             val (w, h) = session.currentClientSize()
@@ -2370,12 +2418,27 @@ object MacosNativeWindowHost {
                 fullscreenNow = fullscreen,
                 maximizedNow = session.nsWindow.isZoomed()
             )
+            GenericUiThreading.drainUiQueue()
             if (fullscreen) {
                 session.rootView.isUndecoratedChrome = false
                 resetUndecoratedResizeState(session)
                 hostWin?.applyFullscreenMenuBarHoverChrome(win.getTitle())
                 hostWin?.standardWindowButton(platform.AppKit.NSWindowCloseButton)?.superview?.layoutSubtreeIfNeeded()
+                syncWindowAlwaysOnTop(win)
+                dispatch_async(dispatch_get_main_queue()) {
+                    val activeSession = sessions[windowKey] ?: return@dispatch_async
+                    val activeWin = activeSession.windowImpl ?: return@dispatch_async
+                    if (activeSession.isClosing || !activeSession.activeFullscreen) return@dispatch_async
+                    activeSession.nsWindow.setAcceptsMouseMovedEvents(true)
+                    activeSession.rootView.refreshSubtreeTrackingAreas()
+                    MacosSurfaceLayerSupport.recoverSurfaceAndBackdropAfterDisplayChange(activeSession.nsWindow)
+                    syncWindowAlwaysOnTop(activeWin)
+                    refreshActiveCursorsNow()
+                }
             } else {
+                if (win.hasExplicitWindowPosition() && !session.nsWindow.isZoomed() && win.getWindowState() == WindowState.NORMAL) {
+                    syncWindowPosition(win)
+                }
                 syncWindowProperties(win)
                 hostWin?.syncSquareWindowCorners(
                     enabled = win.isUndecorated() && !win.isToolModalWindow,
@@ -2385,19 +2448,41 @@ object MacosNativeWindowHost {
                     val activeSession = sessions[windowKey] ?: return@dispatch_async
                     val activeWin = activeSession.windowImpl ?: return@dispatch_async
                     if (activeSession.isClosing || activeSession.activeFullscreen) return@dispatch_async
+                    GenericUiThreading.drainUiQueue()
                     syncWindowProperties(activeWin)
-                    syncNativeOverlayTitleBarForSession(activeSession)
+                    activeSession.needsRelayout = true
+                    activeSession.layoutWindowTree(force = true)
+                    MacosSurfaceLayerSupport.recoverSurfaceAndBackdropAfterDisplayChange(activeSession.nsWindow)
+                    MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(activeSession.nsWindow, force = true)
                     (activeSession.nsWindow as? MacosHostWindow)?.syncSquareWindowCorners(
                         enabled = activeWin.isUndecorated() && !activeWin.isToolModalWindow,
                         forceRefresh = true
                     )
-                    activeSession.needsRelayout = true
-                    activeSession.layoutWindowTree(force = true)
+                    activeSession.nsWindow.setAcceptsMouseMovedEvents(true)
+                    activeSession.rootView.refreshSubtreeTrackingAreas()
                 }
             }
+            session.nsWindow.setAcceptsMouseMovedEvents(true)
+            if (!session.rootView.isCursorLockedNow()) {
+                session.nsWindow.enableCursorRects()
+            }
+            session.rootView.refreshSubtreeTrackingAreas()
             session.nsWindow.invalidateCursorRectsForView(session.rootView)
             session.needsRelayout = true
             session.layoutWindowTree(force = true)
+            MacosSurfaceLayerSupport.recoverSurfaceAndBackdropAfterDisplayChange(session.nsWindow)
+            if (!fullscreen) {
+                MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = true)
+            }
+            if (session.pendingPostTransitionRecovery) {
+                session.pendingPostTransitionRecovery = false
+                recoverSessionAfterWakeOrDisplayChange(
+                    session = session,
+                    forceDisplayLinkRestart = false,
+                    forceRelayout = true,
+                    targetedHealthCheckOnly = false
+                )
+            }
         } finally {
             syncingChromeSessionKey = 0L
         }
@@ -2427,7 +2512,9 @@ object MacosNativeWindowHost {
             return
         }
         val active = com.nexustools.genericui.desktop.core.DesktopNativeWidget.activeVBlankWidgetsSnapshot()
-        val hasActive = active.isNotEmpty() || sessions.values.any { it.stageViews.isNotEmpty() }
+        val hasNonNativeStage = sessions.values.any { session ->
+            session.stageViews.any { !it.hasNativeEmbeddedSurface }
+        }
         val scheduler = com.nexustools.genericui.animation.Animator.activeScheduler
         if (scheduler is MacosAnimationNativeImpl) {
             if (hostVBlankWatcherId > 0) {
@@ -2435,25 +2522,29 @@ object MacosNativeWindowHost {
                 hostVBlankWatcherId = -1
             }
             val preferredHz = com.nexustools.genericui.desktop.core.DesktopNativeWidget.resolvePreferredVBlankRateHz()
-            scheduler.setHostSurfaceDemand(active = hasActive, preferredRateHz = preferredHz)
-        } else if (hasActive && hostVBlankWatcherId <= 0) {
-            hostVBlankWatcherId = com.nexustools.genericui.animation.Animator.watchVBlank { _, tsMs, _ ->
-                onAnimatorVBlankTick(tsMs)
+            val effectiveActive = hasNonNativeStage || (active.isNotEmpty() && (preferredHz == null || preferredHz > 0.0))
+            scheduler.setHostSurfaceDemand(active = effectiveActive, preferredRateHz = preferredHz)
+        } else {
+            val hasActive = hasNonNativeStage || active.isNotEmpty()
+            if (hasActive && hostVBlankWatcherId <= 0) {
+                hostVBlankWatcherId = com.nexustools.genericui.animation.Animator.watchVBlank { _, tsMs, _ ->
+                    onAnimatorVBlankTick(tsMs)
+                }
+            } else if (!hasActive && hostVBlankWatcherId > 0) {
+                com.nexustools.genericui.animation.Animator.unwatchVBlank(hostVBlankWatcherId)
+                hostVBlankWatcherId = -1
             }
-        } else if (!hasActive && hostVBlankWatcherId > 0) {
-            com.nexustools.genericui.animation.Animator.unwatchVBlank(hostVBlankWatcherId)
-            hostVBlankWatcherId = -1
         }
     }
 
     internal fun onAnimatorVBlankTick(timestampMs: Double? = null) {
         dispatchActiveVBlankWidgets(timestampMs)
         flushPendingOverlayRelayout()
-        syncAllNativeOverlayTitleBars()
         var anyStage = false
         for (session in sessions.values) {
+            val mark = TimeSource.Monotonic.markNow()
             if (session.presentStageSurfaces(forceRefresh = false)) {
-                recordStageOnlyPaint(250L)
+                recordStageOnlyPaint(mark.elapsedNow().inWholeMicroseconds.coerceAtLeast(1L))
                 anyStage = true
             }
         }
@@ -2483,6 +2574,7 @@ object MacosNativeWindowHost {
         }
         owningSession.needsRelayout = true
         owningSession.needsRedisplay = true
+        owningSession.hasNonViewportRedisplay = true
         scheduleSessionFlush()
     }
 
@@ -2515,6 +2607,7 @@ object MacosNativeWindowHost {
         for (session in sessions.values) {
             session.needsRelayout = true
             session.needsRedisplay = true
+            session.hasNonViewportRedisplay = true
         }
         if (redrawDispatchScheduled.compareAndSet(0, 1)) {
             dispatch_async(dispatch_get_main_queue()) {
@@ -2524,6 +2617,7 @@ object MacosNativeWindowHost {
                     for (session in sessions.values) {
                         session.needsRelayout = true
                         session.needsRedisplay = true
+                        session.hasNonViewportRedisplay = true
                         flushSessionDisplayNow(session, stageOnly = false)
                     }
                 }
@@ -2531,10 +2625,23 @@ object MacosNativeWindowHost {
         }
     }
 
-    fun requestViewportRedisplay() {
+    fun requestViewportRedisplay(sourceView: NSView? = null) {
         redisplayOnlyRequested = true
+        val targetWindow = sourceView?.window
         for (session in sessions.values) {
-            session.needsRedisplay = true
+            if (sourceView != null) {
+                val matchesSession = (targetWindow != null && isSameNsWindow(targetWindow, session.nsWindow)) ||
+                    (targetWindow == null && sessions.size == 1)
+                if (matchesSession) {
+                    session.needsRedisplay = true
+                    if (session.dirtyViewportScrollViews.none { isSameObjcObject(it, sourceView) }) {
+                        session.dirtyViewportScrollViews.add(sourceView)
+                    }
+                }
+            } else {
+                session.needsRedisplay = true
+                session.hasNonViewportRedisplay = true
+            }
         }
         scheduleSessionFlush()
     }
@@ -2553,7 +2660,8 @@ object MacosNativeWindowHost {
         }
         val hasRedisplay = redisplayOnlyRequested || sessions.values.any { it.needsRedisplay }
         if (hasRedisplay) {
-            requestViewportRedisplay()
+            redisplayOnlyRequested = true
+            scheduleSessionFlush()
             return
         }
         val hasStage = stageRedrawRequested || sessions.values.any { it.needsStageOnlyRedisplay }
@@ -2590,9 +2698,38 @@ object MacosNativeWindowHost {
             if (impl != null && cur.interactiveSurfaceSpec == null) {
                 highestContainer = impl
             }
+            val isNonFloatLayered = cur.attributes["data-stacking-mode"] == "layered" &&
+                (cur.attributes["layerSizingMode"] as? String)?.equals("FLOAT", ignoreCase = true) != true &&
+                "gui-layer-float" !in cur.cachedAllClassTokens &&
+                cur.bounds.width > 0 &&
+                cur.bounds.height > 0
+            if (cur.isIsolatedStageSubtreeRoot || (impl != null && cur.interactiveSurfaceSpec == null && isNonFloatLayered)) {
+                break
+            }
             cur = cur.parentWidget
         }
         return highestContainer
+    }
+
+    internal fun drainPendingOverlayRelayoutRootsForWindow(
+        nsWindow: NSWindow
+    ): List<com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>> = withOverlayRelayoutLock {
+        if (pendingOverlayRelayoutRoots.isEmpty()) return emptyList()
+        val matched = ArrayList<com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>>()
+        val it = pendingOverlayRelayoutRoots.iterator()
+        while (it.hasNext()) {
+            val root = it.next()
+            if (root.isDisposed) {
+                it.remove()
+                continue
+            }
+            val rootWin = (root.nativeWidget as? MacosViewHandle)?.nsView?.window
+            if (rootWin == null || isSameNsWindow(rootWin, nsWindow)) {
+                matched.add(root)
+                it.remove()
+            }
+        }
+        matched
     }
 
     fun requestOverlayRelayout(widget: DesktopNativeWidget) {
@@ -2612,23 +2749,137 @@ object MacosNativeWindowHost {
         }
     }
 
-    private fun flushPendingOverlayRelayout() {
-        val roots = withOverlayRelayoutLock {
+    private fun computeOverlayHoverGeometryDigest(views: List<NSView>): Long {
+        var hash = 1469598103934665603L
+        fun mix(v: Long) {
+            hash = (hash xor v) * 1099511628211L
+        }
+        fun walk(v: NSView) {
+            if (v.isHidden()) {
+                mix(v.objcPtr().toLong())
+                mix(1L)
+                return
+            }
+            if (v !is NSTextField) {
+                mix(v.objcPtr().toLong())
+                mix(0L)
+                mix(if (v.alphaValue > 0.004) 1L else 0L)
+                v.frame.useContents {
+                    mix(origin.x.roundToInt().toLong())
+                    mix(origin.y.roundToInt().toLong())
+                    mix(size.width.roundToInt().toLong())
+                    mix(size.height.roundToInt().toLong())
+                }
+            }
+            for (sub in v.subviews) {
+                if (sub is NSView) walk(sub)
+            }
+        }
+        for (root in views) {
+            walk(root)
+        }
+        return hash
+    }
+
+    private fun flushPendingOverlayRelayout(
+        skipBackdropRefresh: Boolean = false,
+        skipSessionsPendingFullLayout: Boolean = false
+    ) {
+        val rawRoots = withOverlayRelayoutLock {
             if (pendingOverlayRelayoutRoots.isEmpty()) return
             pendingOverlayRelayoutRoots.toList().also {
                 pendingOverlayRelayoutRoots.clear()
             }
         }
-        for (overlayRoot in roots) {
-            if (overlayRoot.isDisposed) continue
-            val bounds = overlayRoot.nativeWidget.bounds
-            if (bounds.width > 0 && bounds.height > 0) {
-                overlayRoot.layoutChildrenInBounds(bounds.width.toFloat(), bounds.height.toFloat())
-                val view = (overlayRoot.nativeWidget as? MacosViewHandle)?.nsView
-                view?.layoutSubtreeIfNeeded()
-                view?.setNeedsDisplay(true)
-                view?.displayIfNeeded()
+        val roots = if (skipSessionsPendingFullLayout) {
+            val mutVer = DesktopNativeWidget.globalLayoutMutationVersion
+            val fullLayoutWindows = sessions.values.mapNotNull { s ->
+                if (!s.needsRelayout) {
+                    null
+                } else {
+                    val (cw, ch) = s.currentClientSize()
+                    val layoutUpToDate = s.lastLaidOutWidth == cw &&
+                        s.lastLaidOutHeight == ch &&
+                        s.lastMutationVersion == mutVer
+                    if (layoutUpToDate) null else s.nsWindow
+                }
             }
+            if (fullLayoutWindows.isEmpty()) {
+                rawRoots
+            } else {
+                rawRoots.filter { overlayRoot ->
+                    val win = (overlayRoot.nativeWidget as? MacosViewHandle)?.nsView?.window
+                    win == null || fullLayoutWindows.none { isSameNsWindow(win, it) }
+                }.also { filtered ->
+                    if (filtered.isEmpty()) return
+                }
+            }
+        } else {
+            rawRoots
+        }
+        var needsFullRelayout = false
+        val hasUninitializedSession = sessions.values.any { it.lastLaidOutWidth <= 0 || it.lastLaidOutHeight <= 0 }
+        val laidOutViews = ArrayList<NSView>(roots.size)
+        val displayPendingViews = ArrayList<NSView>(roots.size)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        try {
+            MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+                for (overlayRoot in roots) {
+                    if (overlayRoot.isDisposed) continue
+                    val view = (overlayRoot.nativeWidget as? MacosViewHandle)?.nsView
+                    val bounds = overlayRoot.nativeWidget.bounds
+                    if (bounds.width > 0 && bounds.height > 0) {
+                        overlayRoot.layoutChildrenInBounds(bounds.width.toFloat(), bounds.height.toFloat())
+                        if (view != null) {
+                            laidOutViews.add(view)
+                            displayPendingViews.add(view)
+                        }
+                    } else if (overlayRoot.nativeWidget.visible && hasUninitializedSession) {
+                        needsFullRelayout = true
+                    }
+                }
+            }
+        } finally {
+            CATransaction.commit()
+        }
+        if (displayPendingViews.isNotEmpty()) {
+            MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+                for (view in displayPendingViews) {
+                    view.layoutSubtreeIfNeeded()
+                    view.setNeedsDisplay(true)
+                    view.displayIfNeeded()
+                }
+            }
+        }
+        for (session in sessions.values.toList()) {
+            val hostWin = session.nsWindow as? MacosHostWindow
+            if (!session.isClosing &&
+                session.isShown &&
+                session.nsWindow.isVisible() &&
+                !session.nsWindow.inLiveResize &&
+                hostWin?.isPerformingNativeZoom != true &&
+                hostWin?.isTransitioningFullscreen != true &&
+                hostWin?.isAnimatingMaximize != true
+            ) {
+                val sessionOverlayViews = laidOutViews.filter { isSameNsWindow(it.window, session.nsWindow) }
+                if (sessionOverlayViews.isEmpty()) continue
+                if (!skipBackdropRefresh) {
+                    MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = false)
+                }
+                val nextHoverDigest = computeOverlayHoverGeometryDigest(sessionOverlayViews)
+                if (nextHoverDigest != session.lastOverlayHoverDigest) {
+                    session.lastOverlayHoverDigest = nextHoverDigest
+                    session.rootView.reconcileHoverAtLastKnownPoint()
+                }
+            }
+        }
+        if (needsFullRelayout) {
+            for (session in sessions.values) {
+                session.needsRelayout = true
+                session.needsRedisplay = true
+            }
+            scheduleSessionFlush()
         }
     }
 
@@ -2639,19 +2890,23 @@ object MacosNativeWindowHost {
             } else {
                 session.needsRelayout = true
                 session.needsRedisplay = true
+                session.hasNonViewportRedisplay = true
             }
         }
     }
 
     fun forceSynchronousPaint(stageOnly: Boolean = false) {
-        flushPendingOverlayRelayout()
+        flushPendingOverlayRelayout(
+            skipBackdropRefresh = !stageOnly,
+            skipSessionsPendingFullLayout = !stageOnly
+        )
         for (session in sessions.values) {
             flushSessionDisplayNow(session, stageOnly = stageOnly)
         }
     }
 
     fun flushPendingDisplay() {
-        flushPendingOverlayRelayout()
+        flushPendingOverlayRelayout(skipSessionsPendingFullLayout = true)
         for (session in sessions.values) {
             if (session.needsRelayout || session.needsRedisplay || session.needsStageOnlyRedisplay) {
                 flushSessionDisplayNow(
@@ -2676,11 +2931,42 @@ object MacosNativeWindowHost {
         }
 
         if (!session.needsRelayout) {
-            session.presentStageSurfaces(forceRefresh = false)
-            if (!session.nsWindow.inLiveResize && (session.nsWindow as? MacosHostWindow)?.isPerformingNativeZoom != true) {
-                MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = false)
+            val stageUpdated = session.presentStageSurfaces(forceRefresh = false, refreshBackdrops = false)
+            MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+                session.rootView.layoutSubtreeIfNeeded()
             }
-            session.rootView.displayIfNeeded()
+            val scrolledViews = if (session.dirtyViewportScrollViews.isEmpty()) {
+                emptyList()
+            } else {
+                session.dirtyViewportScrollViews.toList().also { session.dirtyViewportScrollViews.clear() }
+            }
+            val wasNonViewport = session.hasNonViewportRedisplay
+            session.hasNonViewportRedisplay = false
+            val nonViewportLayoutChanged =
+                session.lastBackdropLayoutMutationVer != DesktopNativeWidget.globalLayoutMutationVersion
+            if (!session.nsWindow.inLiveResize && (session.nsWindow as? MacosHostWindow)?.isPerformingNativeZoom != true) {
+                if (scrolledViews.isNotEmpty() && !wasNonViewport && !nonViewportLayoutChanged && !stageUpdated) {
+                    MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(
+                        window = session.nsWindow,
+                        force = false,
+                        onlyIntersectingViews = scrolledViews
+                    )
+                } else {
+                    MacosSurfaceLayerSupport.withBatchedBackdropRenders {
+                        if (stageUpdated) {
+                            MacosSurfaceLayerSupport.refreshBackdropForSurfaceFrameIfIntersecting(
+                                session.nsWindow,
+                                session.ensureStageViewsUpToDate()
+                            )
+                        }
+                        MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = false)
+                    }
+                    session.lastBackdropLayoutMutationVer = DesktopNativeWidget.globalLayoutMutationVersion
+                }
+            }
+            MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+                session.rootView.displayIfNeeded()
+            }
             session.needsRedisplay = false
             session.needsStageOnlyRedisplay = false
             val elapsedUs = start.elapsedNow().inWholeMicroseconds.coerceAtLeast(1L)
@@ -2696,14 +2982,30 @@ object MacosNativeWindowHost {
         if (layoutUpToDate) {
             session.needsRelayout = false
         } else {
-            session.layoutWindowTree(force = true)
+            session.layoutWindowTree(force = true, refreshBackdrops = false)
         }
-        session.presentStageSurfaces(forceRefresh = false)
+        val stageUpdated = session.presentStageSurfaces(forceRefresh = false, refreshBackdrops = false)
+        MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+            session.rootView.layoutSubtreeIfNeeded()
+        }
+        session.dirtyViewportScrollViews.clear()
+        session.hasNonViewportRedisplay = false
         if (!session.nsWindow.inLiveResize && (session.nsWindow as? MacosHostWindow)?.isPerformingNativeZoom != true) {
-            MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = false)
+            MacosSurfaceLayerSupport.withBatchedBackdropRenders {
+                if (stageUpdated) {
+                    MacosSurfaceLayerSupport.refreshBackdropForSurfaceFrameIfIntersecting(
+                        session.nsWindow,
+                        session.ensureStageViewsUpToDate()
+                    )
+                }
+                MacosSurfaceLayerSupport.refreshBackdropViewsForWindow(session.nsWindow, force = false)
+            }
+            session.lastBackdropLayoutMutationVer = DesktopNativeWidget.globalLayoutMutationVersion
         }
         session.rootView.setNeedsDisplay(true)
-        session.rootView.displayIfNeeded()
+        MacosSurfaceLayerSupport.withLayoutBackdropRefreshSuppressed {
+            session.rootView.displayIfNeeded()
+        }
         session.needsRelayout = false
         session.needsRedisplay = false
         session.needsStageOnlyRedisplay = false
@@ -2711,28 +3013,39 @@ object MacosNativeWindowHost {
         recordFullWindowPaint(elapsedUs)
     }
 
-    private fun recordStageOnlyPaint(us: Long) {
+    private fun appendPaintDurationLocked(us: Long) {
+        paintDurationsRing[paintDurationWriteCursor] = us
+        paintDurationWriteCursor = (paintDurationWriteCursor + 1) % PAINT_DURATION_RING_CAPACITY
+        if (paintDurationCount < PAINT_DURATION_RING_CAPACITY) {
+            paintDurationCount++
+        }
+    }
+
+    private fun recordStageOnlyPaint(us: Long) = paintDurationLock.withLock {
         totalPaintsCount++
         stageOnlyPaintsCount++
-        paintDurationsUs.add(us)
+        appendPaintDurationLocked(us)
     }
 
-    private fun recordFullWindowPaint(us: Long) {
+    private fun recordFullWindowPaint(us: Long) = paintDurationLock.withLock {
         totalPaintsCount++
         fullWindowPaintsCount++
-        paintDurationsUs.add(us)
+        appendPaintDurationLocked(us)
     }
 
-    fun resetFrameMetrics() {
+    fun resetFrameMetrics() = paintDurationLock.withLock {
         totalPaintsCount = 0L
         stageOnlyPaintsCount = 0L
         fullWindowPaintsCount = 0L
-        paintDurationsUs.clear()
+        paintDurationWriteCursor = 0
+        paintDurationCount = 0
+        paintDurationsRing.fill(0L)
     }
 
-    fun getFrameMetricsSnapshot(): MacosFrameMetricsSnapshot {
-        if (paintDurationsUs.isEmpty()) {
-            return MacosFrameMetricsSnapshot(
+    fun getFrameMetricsSnapshot(): MacosFrameMetricsSnapshot = paintDurationLock.withLock {
+        val count = paintDurationCount
+        if (count <= 0) {
+            return@withLock MacosFrameMetricsSnapshot(
                 totalPaints = totalPaintsCount,
                 stageOnlyPaints = stageOnlyPaintsCount,
                 fullWindowPaints = fullWindowPaintsCount,
@@ -2743,20 +3056,34 @@ object MacosNativeWindowHost {
                 avgPaintUs = 0L
             )
         }
-        val sorted = paintDurationsUs.sorted()
-        val p50 = sorted[((sorted.size - 1) * 0.50).roundToInt().coerceIn(0, sorted.lastIndex)]
-        val p95 = sorted[((sorted.size - 1) * 0.95).roundToInt().coerceIn(0, sorted.lastIndex)]
-        val maxV = sorted.last()
-        val avgV = sorted.sum() / sorted.size
-        return MacosFrameMetricsSnapshot(
+        val samples = LongArray(count)
+        if (count < PAINT_DURATION_RING_CAPACITY) {
+            for (i in 0 until count) {
+                samples[i] = paintDurationsRing[i]
+            }
+        } else {
+            val oldest = paintDurationWriteCursor
+            for (i in 0 until count) {
+                samples[i] = paintDurationsRing[(oldest + i) % PAINT_DURATION_RING_CAPACITY]
+            }
+        }
+        samples.sort()
+        val p50 = samples[((count - 1) * 0.50).roundToInt().coerceIn(0, count - 1)]
+        val p95 = samples[((count - 1) * 0.95).roundToInt().coerceIn(0, count - 1)]
+        val maxV = samples[count - 1]
+        var sumV = 0L
+        for (i in 0 until count) {
+            sumV += samples[i]
+        }
+        MacosFrameMetricsSnapshot(
             totalPaints = totalPaintsCount,
             stageOnlyPaints = stageOnlyPaintsCount,
             fullWindowPaints = fullWindowPaintsCount,
-            sampleCount = sorted.size,
+            sampleCount = count,
             p50PaintUs = p50,
             p95PaintUs = p95,
             maxPaintUs = maxV,
-            avgPaintUs = avgV
+            avgPaintUs = sumV / count
         )
     }
 
@@ -2771,72 +3098,98 @@ object MacosNativeWindowHost {
     }
 
     fun pumpVisualWindowEvents(durationMs: Long = 32L) {
-        val endMark = TimeSource.Monotonic.markNow()
-        val targetMs = durationMs.coerceAtLeast(1L)
-        GenericUiThreading.flushAllQueues()
-        var lastVBlankElapsedMs = -16L
-        do {
-            autoreleasepool {
-                val app = NSApplication.sharedApplication
-                while (true) {
-                    val ev = app.nextEventMatchingMask(
-                        mask = NSEventMaskAny,
-                        untilDate = null,
-                        inMode = NSDefaultRunLoopMode,
-                        dequeue = true
-                    ) ?: break
-                    if (visualTestMode) {
-                        val evType = ev.type
-                        if (evType == NSEventTypeMouseMoved ||
-                            evType == NSEventTypeMouseEntered ||
-                            evType == NSEventTypeMouseExited ||
-                            evType == NSEventTypeCursorUpdate
-                        ) {
-                            continue
+        val prevSuppressOsHover = suppressingOsHoverEventsDuringVisualPump
+        if (visualTestMode) {
+            suppressingOsHoverEventsDuringVisualPump = true
+        }
+        try {
+            val endMark = TimeSource.Monotonic.markNow()
+            val targetMs = durationMs.coerceAtLeast(1L)
+            GenericUiThreading.flushAllQueues()
+            var lastVBlankElapsedMs = -16L
+            do {
+                autoreleasepool {
+                    val app = NSApplication.sharedApplication
+                    while (true) {
+                        val ev = app.nextEventMatchingMask(
+                            mask = NSEventMaskAny,
+                            untilDate = null,
+                            inMode = NSDefaultRunLoopMode,
+                            dequeue = true
+                        ) ?: break
+                        if (visualTestMode) {
+                            val evType = ev.type
+                            if (evType == NSEventTypeMouseMoved ||
+                                evType == NSEventTypeMouseEntered ||
+                                evType == NSEventTypeMouseExited ||
+                                evType == NSEventTypeCursorUpdate
+                            ) {
+                                continue
+                            }
+                        }
+                        app.sendEvent(ev)
+                    }
+                    NSRunLoop.currentRunLoop.runMode(
+                        NSDefaultRunLoopMode,
+                        beforeDate = NSDate.dateWithTimeIntervalSinceNow(0.004)
+                    )
+                    GenericUiThreading.flushAllQueues()
+                    val elapsed = endMark.elapsedNow().inWholeMilliseconds
+                    if (elapsed - lastVBlankElapsedMs >= 16L) {
+                        lastVBlankElapsedMs = elapsed
+                        dispatchActiveVBlankWidgets()
+                        flushPendingOverlayRelayout()
+                        for (session in sessions.values.toList()) {
+                            session.presentStageSurfaces(forceRefresh = false)
                         }
                     }
-                    app.sendEvent(ev)
                 }
-                NSRunLoop.currentRunLoop.runMode(
-                    NSDefaultRunLoopMode,
-                    beforeDate = NSDate.dateWithTimeIntervalSinceNow(0.004)
-                )
-                GenericUiThreading.flushAllQueues()
-                val elapsed = endMark.elapsedNow().inWholeMilliseconds
-                if (elapsed - lastVBlankElapsedMs >= 16L) {
-                    lastVBlankElapsedMs = elapsed
-                    dispatchActiveVBlankWidgets()
-                    flushPendingOverlayRelayout()
-                    for (session in sessions.values.toList()) {
-                        session.presentStageSurfaces(forceRefresh = false)
-                    }
-                }
+            } while (endMark.elapsedNow().inWholeMilliseconds < targetMs)
+            dispatchActiveVBlankWidgets()
+            GenericUiThreading.flushAllQueues()
+            flushPendingOverlayRelayout()
+            for (session in sessions.values.toList()) {
+                session.presentStageSurfaces(forceRefresh = false)
             }
-        } while (endMark.elapsedNow().inWholeMilliseconds < targetMs)
-        dispatchActiveVBlankWidgets()
-        GenericUiThreading.flushAllQueues()
-        flushPendingOverlayRelayout()
-        syncAllNativeOverlayTitleBars()
-        for (session in sessions.values.toList()) {
-            session.presentStageSurfaces(forceRefresh = false)
+        } finally {
+            suppressingOsHoverEventsDuringVisualPump = prevSuppressOsHover
         }
     }
 
     fun closeAllVisualWindows() {
         for (session in sessions.values.toList()) {
             session.isClosing = true
+            session.rootView.clearAllHoveredViews()
             resetUndecoratedResizeState(session)
             (session.nsWindow as? MacosDialogPanel)?.detachForClose()
             (session.nsWindow as? MacosHostWindow)?.let { hostWin ->
                 hostWin.isClosingWindow = true
                 hostWin.onMaximizedStateChanged = null
             }
+            clearSessionRootViewCallbacks(session)
+            (session.windowImpl?.nativeWidget as? MacosViewHandle)?.let { handle ->
+                handle.nsWindow = null
+                handle.nsView = null
+                handle.hostInvalidateHook = null
+                handle.hostRelayoutHook = null
+            }
             session.nsWindow.setDelegate(null)
             session.nsWindow.orderOut(null)
             session.nsWindow.close()
+            session.stageViews.clear()
+            session.dirtyViewportScrollViews.clear()
+            session.lastRootOrderedViews = emptyList()
+            session.lastRootPinnedBack = emptyList()
+            session.lastHoverTargetView = null
+            MacosSurfaceLayerSupport.unregisterSupportsForWindow(session.nsWindow)
             session.isShown = false
         }
         sessions.clear()
+        withOverlayRelayoutLock {
+            pendingOverlayRelayoutRoots.clear()
+        }
+        MacosSurfaceLayerSupport.pruneDetachedSupports()
+        DesktopNativeWidget.pruneDisposedRegistries()
         activeKeyWindowId = null
         activeApplicationMenuImpl = null
         activeApplicationTitle = null
@@ -2860,14 +3213,14 @@ object MacosNativeWindowHost {
         val prev = session.lastHoverTargetView
         session.rootView.suppressCursorSync = true
         try {
-            if (prev !== hit) {
+            if (!isSameObjcObject(prev, hit)) {
                 fun chainToRoot(leaf: NSView?): List<NSView> {
                     if (leaf == null) return emptyList()
                     val chain = ArrayList<NSView>(12)
                     var cur: NSView? = leaf
                     while (cur != null) {
                         chain.add(cur)
-                        if (cur === session.rootView) break
+                        if (isSameObjcObject(cur, session.rootView)) break
                         cur = cur.superview
                     }
                     return chain
@@ -2883,9 +3236,19 @@ object MacosNativeWindowHost {
                     }
                 }
                 if (prevChain.isNotEmpty()) {
-                    synthesizeMouseEvent(NSEventTypeMouseMoved, winLoc, session.nsWindow.windowNumber, clickCount = 0)?.let { ev ->
+                    NSEvent.enterExitEventWithType(
+                        type = NSEventTypeMouseExited,
+                        location = winLoc,
+                        modifierFlags = 0uL,
+                        timestamp = 0.0,
+                        windowNumber = session.nsWindow.windowNumber,
+                        context = null,
+                        eventNumber = 0L,
+                        trackingNumber = 0L,
+                        userData = null
+                    )?.let { ev ->
                         for (v in prevChain) {
-                            if (v === lca) break
+                            if (isSameObjcObject(v, lca)) break
                             v.mouseExited(ev)
                         }
                     }
@@ -2893,11 +3256,21 @@ object MacosNativeWindowHost {
                 if (hitChain.isNotEmpty()) {
                     val enterList = ArrayList<NSView>(hitChain.size)
                     for (v in hitChain) {
-                        if (v === lca) break
+                        if (isSameObjcObject(v, lca)) break
                         enterList.add(v)
                     }
                     if (enterList.isNotEmpty()) {
-                        synthesizeMouseEvent(NSEventTypeMouseMoved, winLoc, session.nsWindow.windowNumber, clickCount = 0)?.let { ev ->
+                        NSEvent.enterExitEventWithType(
+                            type = NSEventTypeMouseEntered,
+                            location = winLoc,
+                            modifierFlags = 0uL,
+                            timestamp = 0.0,
+                            windowNumber = session.nsWindow.windowNumber,
+                            context = null,
+                            eventNumber = 0L,
+                            trackingNumber = 0L,
+                            userData = null
+                        )?.let { ev ->
                             for (i in enterList.indices.reversed()) {
                                 enterList[i].mouseEntered(ev)
                             }
@@ -2935,7 +3308,15 @@ object MacosNativeWindowHost {
             if (downEv != null) hit.rightMouseDown(downEv)
             if (upEv != null) hit.rightMouseUp(upEv)
         } else if (hit is NSButton && hit.isEnabled() && !hit.isHidden()) {
-            hit.performClick(null)
+            val prevSuppressOsHover = suppressingOsHoverEventsDuringVisualPump
+            if (visualTestMode) {
+                suppressingOsHoverEventsDuringVisualPump = true
+            }
+            try {
+                hit.performClick(null)
+            } finally {
+                suppressingOsHoverEventsDuringVisualPump = prevSuppressOsHover
+            }
         } else {
             if (downEv != null) hit.mouseDown(downEv)
             GenericUiThreading.flushAllQueues()
@@ -3062,6 +3443,7 @@ object MacosNativeWindowHost {
     }
 
     fun captureWindowScreenshot(winImpl: MacosWindowNativeImpl, width: Int = 0, height: Int = 0): ImageBuffer? {
+        flushPendingOverlayRelayout()
         val existing = sessions.values.firstOrNull { it.windowImpl === winImpl }
         val targetW = if (width > 0) width else winImpl.getWindowSize().width.toInt().coerceAtLeast(320)
         val targetH = if (height > 0) height else winImpl.getWindowSize().height.toInt().coerceAtLeast(240)
@@ -3092,7 +3474,7 @@ object MacosNativeWindowHost {
             }
         }
 
-        val tmpKey = --syntheticKeySeq
+        val tmpKey = syntheticKeySeq.fetchAndAdd(-1L) - 1L
         val offscreenWin = MacosOffscreenCaptureWindow(
             contentRect = NSMakeRect(0.0, 0.0, targetW.toDouble(), targetH.toDouble()),
             styleMask = MacosViewHandle.NSWindowStyleMaskBorderless.toULong(),
@@ -3134,6 +3516,62 @@ object MacosNativeWindowHost {
         }
     }
 
+    /**
+     * Captures the live Core Animation layer tree of [winImpl] (`rootView.layer?.renderInContext`)
+     * without forcing relayout, verifying actual GPU `CALayer.sublayers` + `zPosition` compositing.
+     */
+    internal fun captureWindowLayerCompositorScreenshot(
+        winImpl: MacosWindowNativeImpl,
+        width: Int = 0,
+        height: Int = 0
+    ): ImageBuffer? {
+        val existing = sessions.values.firstOrNull { it.windowImpl === winImpl } ?: return null
+        val (curW, curH) = existing.currentClientSize()
+        val targetW = if (width > 0) width else curW.coerceAtLeast(1)
+        val targetH = if (height > 0) height else curH.coerceAtLeast(1)
+        val rootView = existing.rootView
+        rootView.setWantsLayer(true)
+        rootView.layoutSubtreeIfNeeded()
+        val rootLayer = rootView.layer ?: return null
+
+        val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
+        val bitmapInfo = kCGBitmapByteOrder32Big or CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value
+        val ctx = CGBitmapContextCreate(
+            data = null,
+            width = targetW.toULong(),
+            height = targetH.toULong(),
+            bitsPerComponent = 8uL,
+            bytesPerRow = (targetW * 4).toULong(),
+            space = colorSpace,
+            bitmapInfo = bitmapInfo
+        )
+        CGColorSpaceRelease(colorSpace)
+        if (ctx == null) return null
+        return try {
+            CGContextClearRect(ctx, CGRectMake(0.0, 0.0, targetW.toDouble(), targetH.toDouble()))
+            CGContextSaveGState(ctx)
+            try {
+                if (rootLayer.isGeometryFlipped()) {
+                    CGContextTranslateCTM(ctx, 0.0, targetH.toDouble())
+                    CGContextScaleCTM(ctx, 1.0, -1.0)
+                }
+                rootLayer.renderInContext(ctx)
+            } finally {
+                CGContextRestoreGState(ctx)
+            }
+            val dataPtr = CGBitmapContextGetData(ctx)?.reinterpret<ByteVar>() ?: return null
+            val totalBytes = targetW * targetH * 4
+            val premul = ByteArray(totalBytes)
+            premul.usePinned { pinned ->
+                platform.posix.memcpy(pinned.addressOf(0), dataPtr, totalBytes.toULong())
+            }
+            val unpremul = unpremultiplyRgbaBytes(premul, targetW * targetH)
+            ImageBuffer(targetW, targetH, PixelFormat.RGBA_8888, ImageColorSpace.SRGB, unpremul)
+        } finally {
+            CGContextRelease(ctx)
+        }
+    }
+
     private fun captureRootViewWithBackdropFilters(
         rootView: MacosWindowRootView,
         width: Int,
@@ -3171,14 +3609,14 @@ object MacosNativeWindowHost {
                 support.backdropUnderlayView?.let { tempHide(it) }
                 // Preceding-paint-order isolation: hide siblings/branches painted AFTER `view`.
                 var cur: NSView = view
-                while (cur !== rootView) {
+                while (!isSameObjcObject(cur, rootView)) {
                     val parent = cur.superview ?: break
                     val subs = parent.subviews
                     val curIdx = subs.indexOf(cur)
                     val curZ = cur.layer?.zPosition ?: 0.0
                     for (i in subs.indices) {
                         val sib = subs[i] as? NSView ?: continue
-                        if (sib === cur) continue
+                        if (isSameObjcObject(sib, cur)) continue
                         val sibZ = sib.layer?.zPosition ?: 0.0
                         if (sibZ > curZ || (sibZ == curZ && i > curIdx)) {
                             tempHide(sib)
@@ -3312,45 +3750,65 @@ object MacosNativeWindowHost {
     }
 
     private fun renderViewToPremulRgba(view: NSView, width: Int, height: Int): ByteArray? {
-        val tempStageBlits = ArrayList<MacosSnapshotStageBlitView>()
+        val tempStageBlits = ArrayList<Pair<MacosInteractiveSurfaceView, MacosSnapshotStageBlitView>>()
+        val ownedNativeSnapshots = ArrayList<platform.CoreGraphics.CGImageRef>()
         fun injectStageBlits(node: NSView) {
             if (node.isHidden() || node.alphaValue <= 0.004) return
             if (node is MacosInteractiveSurfaceView) {
+                val cg = node.currentCgImage() ?: node.captureNativeSnapshotCgImage()?.also { ownedNativeSnapshots.add(it) }
                 val blit = MacosSnapshotStageBlitView(
-                    cgImage = node.currentCgImage(),
+                    cgImage = cg,
                     spec = node.currentSpec(),
                     frameRect = node.bounds
                 )
                 val firstSub = node.subviews.firstOrNull() as? NSView
-                if (firstSub != null) {
-                    node.addSubview(blit, positioned = platform.AppKit.NSWindowBelow, relativeTo = firstSub)
-                } else {
-                    node.addSubview(blit)
+                val prevSuppress = node.suppressEmbeddedSubviewTracking
+                node.suppressEmbeddedSubviewTracking = true
+                try {
+                    if (firstSub != null) {
+                        node.addSubview(blit, positioned = platform.AppKit.NSWindowBelow, relativeTo = firstSub)
+                    } else {
+                        node.addSubview(blit)
+                    }
+                } finally {
+                    node.suppressEmbeddedSubviewTracking = prevSuppress
                 }
-                tempStageBlits.add(blit)
+                tempStageBlits.add(node to blit)
                 return
             }
             for (sub in node.subviews) {
                 if (sub is NSView) injectStageBlits(sub)
             }
         }
+        fun cleanupStageBlits() {
+            for ((stage, blit) in tempStageBlits) {
+                val prevSuppress = stage.suppressEmbeddedSubviewTracking
+                stage.suppressEmbeddedSubviewTracking = true
+                try {
+                    blit.removeFromSuperview()
+                } finally {
+                    stage.suppressEmbeddedSubviewTracking = prevSuppress
+                }
+            }
+            for (img in ownedNativeSnapshots) platform.CoreGraphics.CGImageRelease(img)
+        }
         injectStageBlits(view)
         val captureBounds = NSMakeRect(0.0, 0.0, width.toDouble(), height.toDouble())
         val rep = view.bitmapImageRepForCachingDisplayInRect(captureBounds)
         if (rep == null) {
-            for (blit in tempStageBlits) blit.removeFromSuperview()
+            cleanupStageBlits()
             return null
         }
         view.cacheDisplayInRect(captureBounds, toBitmapImageRep = rep)
         val cgImg = rep.CGImage
         if (cgImg == null) {
-            for (blit in tempStageBlits) blit.removeFromSuperview()
+            cleanupStageBlits()
             return null
         }
 
         val colorSpace = CGColorSpaceCreateDeviceRGB()
         if (colorSpace == null) {
-            for (blit in tempStageBlits) blit.removeFromSuperview()
+            cleanupStageBlits()
             return null
         }
         val bitmapInfo = kCGBitmapByteOrder32Big or CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value
@@ -3365,7 +3823,7 @@ object MacosNativeWindowHost {
         )
         CGColorSpaceRelease(colorSpace)
         if (ctx == null) {
-            for (blit in tempStageBlits) blit.removeFromSuperview()
+            cleanupStageBlits()
             return null
         }
         return try {
@@ -3379,7 +3837,7 @@ object MacosNativeWindowHost {
             }
             out
         } finally {
-            for (blit in tempStageBlits) blit.removeFromSuperview()
+            cleanupStageBlits()
             CGContextRelease(ctx)
         }
     }
@@ -3692,8 +4150,39 @@ object MacosNativeWindowHost {
             }
             refreshDeferredBackdropUnderlays(rv)
             session.layoutWindowTree(force = false)
+            session.nsWindow.setAcceptsMouseMovedEvents(true)
+            rv.refreshSubtreeTrackingAreas()
         }
         session.nsWindow.invalidateCursorRectsForView(rv)
+    }
+
+    private fun clearStaleInteractionLocks(
+        session: MacosWindowSession,
+        cancelActivePointerDrag: Boolean,
+        clearHover: Boolean = true,
+        clearLastKnownPoint: Boolean = clearHover
+    ) {
+        if (clearLastKnownPoint) {
+            session.rootView.clearLastKnownClientPoint()
+        }
+        if (clearHover) {
+            session.rootView.clearAllHoveredViews()
+            session.lastHoverTargetView = null
+        }
+        resetUndecoratedResizeState(session)
+        if (session.rootView.isInNativeLiveResize && !session.nsWindow.inLiveResize) {
+            session.rootView.isInNativeLiveResize = false
+            session.rootView.lockedResizeCursor = null
+            if (!session.rootView.isCursorLockedNow()) {
+                session.nsWindow.enableCursorRects()
+            }
+        }
+        if (cancelActivePointerDrag && PointerDragManager.isDragging) {
+            PointerDragManager.cancelActiveDrag()
+        }
+        if (!PointerDragManager.isCursorLocked && session.rootView.lockedDragCursor != null) {
+            session.rootView.applyDragCursorLock(false, null)
+        }
     }
 
     private fun resetUndecoratedResizeState(session: MacosWindowSession) {
@@ -3918,37 +4407,64 @@ object MacosNativeWindowHost {
         return true
     }
 
-    private fun dispatchWindowKeyEvent(session: MacosWindowSession, event: NSEvent, isDown: Boolean): Boolean {
-        val chars = event.charactersIgnoringModifiers ?: event.characters ?: ""
-        val keyStr = when (event.keyCode.toInt()) {
-            36, 76 -> "Enter"
-            48 -> "Tab"
-            49 -> " "
-            51 -> "Backspace"
-            53 -> "Escape"
-            123 -> "ArrowLeft"
-            124 -> "ArrowRight"
-            125 -> "ArrowDown"
-            126 -> "ArrowUp"
-            else -> chars.ifEmpty { "Unidentified" }
-        }
-        val mod = event.modifierFlags
-        val ke = KeyEvent(
-            key = keyStr,
-            code = keyStr,
-            keyCode = event.keyCode.toInt(),
-            shiftKey = (mod and NSEventModifierFlagShift) != 0uL,
-            ctrlKey = (mod and NSEventModifierFlagControl) != 0uL,
-            altKey = (mod and NSEventModifierFlagOption) != 0uL,
-            metaKey = (mod and NSEventModifierFlagCommand) != 0uL,
-            isRepeat = event.isARepeat()
-        )
-        if (isDown && !ke.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
+    private fun dispatchWindowShortcutOnly(session: MacosWindowSession, event: NSEvent): Boolean {
+        val win = session.windowImpl ?: return false
+        val isTextInput = MacosKeyTranslator.isEditableTextResponder(session.nsWindow.firstResponder)
+        val ke = MacosKeyTranslator.toKeyEvent(event, isTargetTextInput = isTextInput)
+        if (!ke.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
             return true
         }
-        val win = session.windowImpl ?: return false
-        if (isDown) win.dispatchKeyDown(ke) else win.dispatchKeyUp(ke)
-        return true
+        return win.dispatchShortcutKeyDown(ke)
+    }
+
+    private fun dispatchWindowKeyEvent(session: MacosWindowSession, event: NSEvent, isDown: Boolean): Boolean {
+        val prevActive = if (isDown) session.activeKeyDownDispatchEvent else session.activeKeyUpDispatchEvent
+        if (isSameObjcObject(prevActive, event)) return false
+        if (isDown) {
+            session.activeKeyDownDispatchEvent = event
+        } else {
+            session.activeKeyUpDispatchEvent = event
+        }
+        try {
+            val win = session.windowImpl ?: return false
+            val isTextInput = MacosKeyTranslator.isEditableTextResponder(session.nsWindow.firstResponder)
+            val ke = MacosKeyTranslator.toKeyEvent(event, isTargetTextInput = isTextInput)
+            if (isDown) {
+                if (!ke.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
+                    return true
+                }
+                if (win.dispatchShortcutKeyDown(ke)) {
+                    return true
+                }
+            }
+            if (isTextInput) {
+                return false
+            }
+            val frView = session.nsWindow.firstResponder as? NSView
+            val frHandle = if (frView != null && !isSameObjcObject(frView, session.rootView)) {
+                MacosFocusSupport.findOwningHandle(frView)
+            } else {
+                null
+            }
+            val focusedImpl = (frHandle?.attributes?.get("nativeImpl") as? DesktopBaseNativeImpl<*>)
+                ?.takeIf { it !== win && it.nativeWidget.enabled && it.nativeWidget.visible && !it.nativeWidget.disposed }
+            if (focusedImpl != null) {
+                if (isDown) {
+                    DesktopEventBubbler.dispatchKeyDown(focusedImpl, ke)
+                } else {
+                    DesktopEventBubbler.dispatchKeyUp(focusedImpl, ke)
+                }
+                return true
+            }
+            if (isDown) win.dispatchKeyDown(ke) else win.dispatchKeyUp(ke)
+            return true
+        } finally {
+            if (isDown) {
+                session.activeKeyDownDispatchEvent = prevActive
+            } else {
+                session.activeKeyUpDispatchEvent = prevActive
+            }
+        }
     }
 
     private fun syncFocusedWindowMenuBarIfNeeded() {

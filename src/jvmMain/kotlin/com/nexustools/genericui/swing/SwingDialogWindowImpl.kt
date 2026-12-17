@@ -30,7 +30,7 @@ import javax.swing.WindowConstants
 /**
  * Java Swing `JDialog` implementation of [DialogWindowNativeImpl].
  */
-class SwingDialogWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "dialogwindow"), DialogWindowNativeImpl<JComponent> {
+internal class SwingDialogWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "dialogwindow"), DialogWindowNativeImpl<JComponent> {
     private val bodyLayout = SwingFlexLayoutManager(
         defaultDisplay = CssDisplay.FLEX,
         defaultFlexDirection = FlexDirection.COLUMN,

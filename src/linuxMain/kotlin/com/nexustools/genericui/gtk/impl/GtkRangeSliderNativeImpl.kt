@@ -21,7 +21,7 @@ import kotlinx.cinterop.staticCFunction
 /**
  * Retained GTK4 slider mounting a live `GtkScale` wired to `"value-changed"`.
  */
-class GtkRangeSliderNativeImpl(
+internal class GtkRangeSliderNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkScale"),
     classPrefix: String = "range"
 ) : DesktopRangeSliderNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -116,6 +116,8 @@ class GtkRangeSliderNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {

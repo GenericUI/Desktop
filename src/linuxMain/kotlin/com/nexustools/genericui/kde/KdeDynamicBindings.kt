@@ -2,8 +2,11 @@
 
 package com.nexustools.genericui.kde
 
+import com.nexustools.genericui.kde.abi.kde_abi_validate
 import com.nexustools.genericui.kde.abi.kde_invoke_qmetaobject_connect
 import com.nexustools.genericui.kde.abi.kde_invoke_sret24_1
+import com.nexustools.genericui.kde.abi.kde_invoke_sret24_1_i
+import com.nexustools.genericui.kde.abi.kde_qarraydata_deref
 import com.nexustools.genericui.linux.LinuxDynamicLibraryLoader
 import com.nexustools.genericui.linux.LinuxPosixPaths
 import com.nexustools.genericui.linux.LinuxReentrantLock
@@ -40,10 +43,7 @@ import platform.posix.calloc
 import platform.posix.fprintf
 import platform.posix.free
 import platform.posix.getenv
-import platform.posix.getuid
 import platform.posix.memcpy
-import platform.posix.mkdir
-import platform.posix.setenv
 import platform.posix.stderr
 
 /**
@@ -195,6 +195,8 @@ internal object KdeDynamicBindings {
     private var qAppArgcPtr: CPointer<IntVar>? = null
     private var qAppArgvPtr: CPointer<COpaquePointerVar>? = null
     private var qAppArg0Ptr: CPointer<ByteVar>? = null
+    private var qAppArg1Ptr: CPointer<ByteVar>? = null
+    private var qAppArg2Ptr: CPointer<ByteVar>? = null
 
     private var hCore: COpaquePointer? = null
     private var hGui: COpaquePointer? = null
@@ -220,6 +222,7 @@ internal object KdeDynamicBindings {
         private set
 
     // --- Core QString / QArrayData / QObject / QMetaObject / QTimer / QApplication ---
+    private var fnQVersion: CPointer<CFunction<() -> CPointer<ByteVar>?>>? = null
     private var fnQStringCtorUtf16: CPointer<CFunction<(COpaquePointer, COpaquePointer?, Long) -> Unit>>? = null
     private var fnQArrayDataDealloc: CPointer<CFunction<(COpaquePointer, Long, Long) -> Unit>>? = null
 
@@ -296,6 +299,12 @@ internal object KdeDynamicBindings {
     private var fnQEventCtor: CPointer<CFunction<(COpaquePointer, Int) -> Unit>>? = null
     private var fnQGuiSetOverrideCursor: CPointer<CFunction<(COpaquePointer) -> Unit>>? = null
     private var fnQGuiRestoreOverrideCursor: CPointer<CFunction<() -> Unit>>? = null
+    private var fnQGuiClipboard: CPointer<CFunction<() -> COpaquePointer?>>? = null
+    private var fnQClipboardSetText: CPointer<CFunction<(COpaquePointer, COpaquePointer, Int) -> Unit>>? = null
+    private var fnQClipboardText: COpaquePointer? = null
+    private var fnQClipboardClear: CPointer<CFunction<(COpaquePointer, Int) -> Unit>>? = null
+    private var fnQClipboardMimeData: CPointer<CFunction<(COpaquePointer, Int) -> COpaquePointer?>>? = null
+    private var fnQMimeDataHasText: CPointer<CFunction<(COpaquePointer) -> Byte>>? = null
 
     // --- QTimer ---
     private var fnQTimerCtor: CPointer<CFunction<(COpaquePointer, COpaquePointer?) -> Unit>>? = null
@@ -360,7 +369,7 @@ internal object KdeDynamicBindings {
     private var fnQWidgetPos: CPointer<CFunction<(COpaquePointer) -> Long>>? = null
     private var fnQWidgetMapToGlobalPt: CPointer<CFunction<(COpaquePointer, COpaquePointer) -> Long>>? = null
     private var fnQWidgetMapFromGlobalPt: CPointer<CFunction<(COpaquePointer, COpaquePointer) -> Long>>? = null
-    private var fnQPaintDeviceMetric: CPointer<CFunction<(COpaquePointer, Int) -> Int>>? = null
+    private var fnQWidgetMetric: CPointer<CFunction<(COpaquePointer, Int) -> Int>>? = null
 
     // --- QImage / QPixmap / QIcon / QCursor / QColor / QFont / QFontMetricsF / QPalette / QRegion ---
     private var fnQImageCtorEmpty: CPointer<CFunction<(COpaquePointer, Int, Int, Int) -> Unit>>? = null
@@ -785,10 +794,17 @@ internal object KdeDynamicBindings {
 
     fun ensureLoaded(): Boolean = lock.withLock {
         if (coreLoaded) return true
+        check(kde_abi_validate() != 0) { "KDE backend requires 64-bit LP64 ABI." }
         LinuxDynamicLibraryLoader.ensureNoSigPipe()
 
         hCore = LinuxDynamicLibraryLoader.openFirst("libQt6Core.so.6", "libQt6Core.so", global = true)
             ?: throw IllegalStateException("KDE backend requires libQt6Core.so.6, which could not be loaded.")
+        val qVerFn: CPointer<CFunction<() -> CPointer<ByteVar>?>> = requireSym(hCore, "qVersion").reinterpret()
+        fnQVersion = qVerFn
+        val qtVersion = qVerFn.invoke()?.toKString().orEmpty()
+        check(qtVersion.startsWith("6.")) {
+            "KDE backend requires Qt 6.x runtime, but libQt6Core reported qVersion()='$qtVersion'."
+        }
         hGui = LinuxDynamicLibraryLoader.openFirst("libQt6Gui.so.6", "libQt6Gui.so", global = true)
             ?: throw IllegalStateException("KDE backend requires libQt6Gui.so.6, which could not be loaded.")
         hWidgets = LinuxDynamicLibraryLoader.openFirst("libQt6Widgets.so.6", "libQt6Widgets.so", global = true)
@@ -874,6 +890,12 @@ internal object KdeDynamicBindings {
         fnQEventCtor = requireSym(hCore, "_ZN6QEventC1ENS_4TypeE").reinterpret()
         fnQGuiSetOverrideCursor = optSym(hGui, "_ZN15QGuiApplication16setOverrideCursorERK7QCursor")?.reinterpret()
         fnQGuiRestoreOverrideCursor = optSym(hGui, "_ZN15QGuiApplication20restoreOverrideCursorEv")?.reinterpret()
+        fnQGuiClipboard = optSym(hGui, "_ZN15QGuiApplication9clipboardEv")?.reinterpret()
+        fnQClipboardSetText = optSym(hGui, "_ZN10QClipboard7setTextERK7QStringNS_4ModeE")?.reinterpret()
+        fnQClipboardText = optSym(hGui, "_ZNK10QClipboard4textENS_4ModeE")
+        fnQClipboardClear = optSym(hGui, "_ZN10QClipboard5clearENS_4ModeE")?.reinterpret()
+        fnQClipboardMimeData = optSym(hGui, "_ZNK10QClipboard8mimeDataENS_4ModeE")?.reinterpret()
+        fnQMimeDataHasText = optSym(hCore, "_ZNK9QMimeData7hasTextEv")?.reinterpret()
 
         fnQTimerCtor = requireSym(hCore, "_ZN6QTimerC1EP7QObject").reinterpret()
         fnQTimerStart = requireSym(hCore, "_ZN6QTimer5startEi").reinterpret()
@@ -936,7 +958,7 @@ internal object KdeDynamicBindings {
         fnQWidgetPos = optSym(hWidgets, "_ZNK7QWidget3posEv")?.reinterpret()
         fnQWidgetMapToGlobalPt = optSym(hWidgets, "_ZNK7QWidget11mapToGlobalERK6QPoint")?.reinterpret()
         fnQWidgetMapFromGlobalPt = optSym(hWidgets, "_ZNK7QWidget13mapFromGlobalERK6QPoint")?.reinterpret()
-        fnQPaintDeviceMetric = requireSym(hGui, "_ZNK12QPaintDevice6metricENS_17PaintDeviceMetricE").reinterpret()
+        fnQWidgetMetric = requireSym(hWidgets, "_ZNK7QWidget6metricEN12QPaintDevice17PaintDeviceMetricE").reinterpret()
 
         // --- Drawing & Graphics ---
         fnQImageCtorEmpty = requireSym(hGui, "_ZN6QImageC1EiiNS_6FormatE").reinterpret()
@@ -1298,35 +1320,40 @@ internal object KdeDynamicBindings {
         true
     }
 
+    private fun allocCString(text: String): CPointer<ByteVar> {
+        val bytes = text.encodeToByteArray()
+        return nativeHeap.allocArray<ByteVar>(bytes.size + 1).apply {
+            for (i in bytes.indices) this[i] = bytes[i]
+            this[bytes.size] = 0
+        }
+    }
+
     fun ensureQApplication(darkTheme: Boolean = false): Boolean = lock.withLock {
         ensureLoaded()
         if (appCreated) return true
 
-        val display = getenv("DISPLAY")?.let { true } ?: false
-        val wayland = getenv("WAYLAND_DISPLAY")?.let { true } ?: false
-        if (!display && !wayland && getenv("QT_QPA_PLATFORM") == null) {
-            memScoped {
-                setenv("QT_QPA_PLATFORM".cstr.ptr, "offscreen".cstr.ptr, 0)
-            }
-        }
-        if (getenv("XDG_RUNTIME_DIR") == null) {
-            val dir = "/tmp/genericui-xdg-runtime-${getuid()}"
-            memScoped {
-                mkdir(dir.cstr.ptr, 448u) // 0700
-                setenv("XDG_RUNTIME_DIR".cstr.ptr, dir.cstr.ptr, 0)
-            }
-        }
+        val display = getenv("DISPLAY")?.toKString()?.isNotBlank() == true
+        val wayland = getenv("WAYLAND_DISPLAY")?.toKString()?.isNotBlank() == true
+        val hasExplicitPlatform = getenv("QT_QPA_PLATFORM")?.toKString()?.isNotBlank() == true
+        val passOffscreenArg = !display && !wayland && !hasExplicitPlatform
 
-        qAppArgcPtr = nativeHeap.alloc<IntVar>().apply { value = 1 }.ptr
-        val appName = "genericui-kde"
-        val nameBytes = appName.encodeToByteArray()
-        qAppArg0Ptr = nativeHeap.allocArray<ByteVar>(nameBytes.size + 1).apply {
-            for (i in nameBytes.indices) this[i] = nameBytes[i]
-            this[nameBytes.size] = 0
-        }
-        qAppArgvPtr = nativeHeap.allocArray<COpaquePointerVar>(2).apply {
-            this[0] = qAppArg0Ptr
-            this[1] = null
+        qAppArg0Ptr = allocCString("genericui-kde")
+        if (passOffscreenArg) {
+            qAppArg1Ptr = allocCString("-platform")
+            qAppArg2Ptr = allocCString("offscreen")
+            qAppArgcPtr = nativeHeap.alloc<IntVar>().apply { value = 3 }.ptr
+            qAppArgvPtr = nativeHeap.allocArray<COpaquePointerVar>(4).apply {
+                this[0] = qAppArg0Ptr
+                this[1] = qAppArg1Ptr
+                this[2] = qAppArg2Ptr
+                this[3] = null
+            }
+        } else {
+            qAppArgcPtr = nativeHeap.alloc<IntVar>().apply { value = 1 }.ptr
+            qAppArgvPtr = nativeHeap.allocArray<COpaquePointerVar>(2).apply {
+                this[0] = qAppArg0Ptr
+                this[1] = null
+            }
         }
         qAppStorage = allocRawObject(NATIVE_QOBJECT_ALLOC_BYTES)
         fnQAppCtor!!.invoke(qAppStorage!!, qAppArgcPtr!!, qAppArgvPtr!!, QT6_APPLICATION_FLAGS)
@@ -1517,15 +1544,11 @@ internal object KdeDynamicBindings {
     fun releaseOwnedQString(qStrPtr: COpaquePointer) {
         val slots = qStrPtr.reinterpret<LongVar>()
         val dPtrLong = slots[0]
-        if (dPtrLong == 0L) return
-        val dPtr = dPtrLong.toCPointer<IntVar>() ?: return
-        val refCount = dPtr.pointed.value
-        // ref == -1 indicates QTypedArrayData static literal/empty guard; never free!
-        if (refCount == -1) return
-        if (refCount > 1) {
-            dPtr.pointed.value = refCount - 1
-        } else {
-            fnQArrayDataDealloc?.invoke(dPtr, 2L, 8L)
+        if (dPtrLong != 0L) {
+            val dPtr = dPtrLong.toCPointer<IntVar>()
+            if (dPtr != null && kde_qarraydata_deref(dPtr) == 0) {
+                fnQArrayDataDealloc?.invoke(dPtr, 2L, 8L)
+            }
         }
         slots[0] = 0L
         slots[1] = 0L
@@ -1622,13 +1645,62 @@ internal object KdeDynamicBindings {
         return if (hz > 1.0 && hz.isFinite()) hz else 0.0
     }
 
-    fun processEvents(maxTimeMs: Int? = null) {
+    fun processEvents(maxTimeMs: Int? = null, waitForMoreEvents: Boolean = false) {
         if (!appCreated) return
+        val flags = if (waitForMoreEvents) 0x04 /* QEventLoop::WaitForMoreEvents */ else 0 /* QEventLoop::AllEvents */
         if (maxTimeMs != null && fnQAppProcessEventsMax != null) {
-            fnQAppProcessEventsMax!!.invoke(0 /*AllEvents*/, maxTimeMs.coerceAtLeast(1))
+            fnQAppProcessEventsMax!!.invoke(flags, maxTimeMs.coerceAtLeast(1))
         } else {
-            fnQAppProcessEvents?.invoke(0)
+            fnQAppProcessEvents?.invoke(flags)
         }
+    }
+
+    fun hasQClipboard(): Boolean {
+        if (!ensureQApplication()) return false
+        return fnQGuiClipboard?.invoke() != null &&
+            fnQClipboardSetText != null &&
+            fnQClipboardText != null &&
+            fnQClipboardClear != null
+    }
+
+    fun getQClipboardText(): String? {
+        if (!ensureQApplication()) return null
+        val cb = fnQGuiClipboard?.invoke() ?: return null
+        val fnText = fnQClipboardText ?: return null
+        val mimeFn = fnQClipboardMimeData
+        val hasTextFn = fnQMimeDataHasText
+        if (mimeFn != null && hasTextFn != null) {
+            val mime = mimeFn.invoke(cb, 0 /* QClipboard::Clipboard */) ?: return null
+            if (hasTextFn.invoke(mime) == 0.toByte()) return null
+        }
+        return memScoped {
+            val qStr = allocArray<ULongVar>(3)
+            qStr[0] = 0uL; qStr[1] = 0uL; qStr[2] = 0uL
+            kde_invoke_sret24_1_i(fnText, cb, 0 /* QClipboard::Clipboard */, qStr)
+            try {
+                readBorrowedQString(qStr)
+            } finally {
+                releaseOwnedQString(qStr)
+            }
+        }
+    }
+
+    fun setQClipboardText(text: String): Boolean {
+        if (!ensureQApplication()) return false
+        val cb = fnQGuiClipboard?.invoke() ?: return false
+        val fnSet = fnQClipboardSetText ?: return false
+        withTempQString(text) { qStr ->
+            fnSet.invoke(cb, qStr, 0 /* QClipboard::Clipboard */)
+        }
+        return true
+    }
+
+    fun clearQClipboard(): Boolean {
+        if (!ensureQApplication()) return false
+        val cb = fnQGuiClipboard?.invoke() ?: return false
+        val fnClear = fnQClipboardClear ?: return false
+        fnClear.invoke(cb, 0 /* QClipboard::Clipboard */)
+        return true
     }
 
     fun setOverrideCursorShape(shape: Int) {
@@ -1699,10 +1771,8 @@ internal object KdeDynamicBindings {
                 val dPtrLong = qba[0].toLong()
                 if (dPtrLong != 0L) {
                     val dPtr = dPtrLong.toCPointer<IntVar>()
-                    val ref = dPtr?.pointed?.value ?: -1
-                    if (dPtr != null && ref > 0) {
-                        if (ref > 1) dPtr.pointed.value = ref - 1
-                        else fnQArrayDataDealloc?.invoke(dPtr, 1L, 8L)
+                    if (dPtr != null && kde_qarraydata_deref(dPtr) == 0) {
+                        fnQArrayDataDealloc?.invoke(dPtr, 1L, 8L)
                     }
                 }
             }
@@ -2363,8 +2433,8 @@ internal object KdeDynamicBindings {
     }
     fun closeWidget(widget: COpaquePointer) { fnQWidgetClose?.invoke(widget) }
     fun getWidgetWinId(widget: COpaquePointer): ULong = fnQWidgetEffectiveWinId?.invoke(widget) ?: fnQWidgetWinId?.invoke(widget) ?: 0uL
-    fun getWidgetWidth(widget: COpaquePointer): Int = fnQPaintDeviceMetric?.invoke(paintDevicePtr(widget), PDM_WIDTH) ?: 0
-    fun getWidgetHeight(widget: COpaquePointer): Int = fnQPaintDeviceMetric?.invoke(paintDevicePtr(widget), PDM_HEIGHT) ?: 0
+    fun getWidgetWidth(widget: COpaquePointer): Int = fnQWidgetMetric?.invoke(widget, PDM_WIDTH) ?: 0
+    fun getWidgetHeight(widget: COpaquePointer): Int = fnQWidgetMetric?.invoke(widget, PDM_HEIGHT) ?: 0
     fun getWidgetX(widget: COpaquePointer): Int = fnQWidgetX?.invoke(widget) ?: 0
     fun getWidgetY(widget: COpaquePointer): Int = fnQWidgetY?.invoke(widget) ?: 0
     fun getWidgetPos(widget: COpaquePointer): Pair<Int, Int> {
@@ -3009,9 +3079,15 @@ internal object KdeDynamicBindings {
                         setRole(group, 0 /*WindowText*/, buttonFg)
                     }
                 }
-                if (disabledFg != null) {
-                    setRole(1 /*Disabled*/, 8 /*ButtonText*/, disabledFg)
+                val effectiveDisabledFg = disabledFg ?: buttonFg?.withAlpha(0.55f)
+                if (buttonBg != null) {
+                    setRole(1 /*Disabled*/, 1 /*Button*/, buttonBg)
                 }
+                if (effectiveDisabledFg != null) {
+                    setRole(1 /*Disabled*/, 8 /*ButtonText*/, effectiveDisabledFg)
+                    setRole(1 /*Disabled*/, 0 /*WindowText*/, effectiveDisabledFg)
+                }
+                setWidgetAutoFillBackground(widget, false)
                 fnQWidgetSetPalette?.invoke(widget, pal)
             } finally {
                 fnQPaletteDtor?.invoke(pal)

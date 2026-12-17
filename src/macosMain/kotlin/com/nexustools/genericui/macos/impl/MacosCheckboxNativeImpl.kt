@@ -84,7 +84,7 @@ internal class MacosSwitchLabeledView(
  * macOS AppKit retained `NSButton` (checkbox/radio) and `NSSwitch` implementation of
  * [DesktopCheckboxNativeImpl].
  */
-class MacosCheckboxNativeImpl(
+internal class MacosCheckboxNativeImpl(
     nativeWidget: MacosViewHandle,
     switchStyle: Boolean = false,
     radioStyle: Boolean = false
@@ -191,11 +191,17 @@ class MacosCheckboxNativeImpl(
         suppressCallbacksState(true)
         try {
             val stateVal = if (checkedState) NSControlStateValueOn else NSControlStateValueOff
+            val customStyle = isHostedInCustomStyleEngine()
+            val controlFont = if (customStyle) {
+                MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 13.0, false)
+            } else {
+                MacosAppKitAppearance.resolveFont(null, null, 13.0, false)
+            }
             buttonControl?.let { btn ->
                 btn.setTitle(labelText)
                 btn.setState(stateVal)
                 btn.setEnabled(nativeWidget.enabled)
-                btn.setFont(MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 13.0, false))
+                btn.setFont(controlFont)
             }
             switchControl?.let { sw ->
                 sw.setState(stateVal)
@@ -203,7 +209,7 @@ class MacosCheckboxNativeImpl(
             }
             switchLabeledView?.let { w ->
                 w.labelField.setStringValue(labelText)
-                w.labelField.setFont(MacosAppKitAppearance.resolveFont(lastComputedStyle, styleSnapshot, 13.0, false))
+                w.labelField.setFont(controlFont)
             }
             rootMountedView?.let { v ->
                 v.setHidden(!nativeWidget.visible)

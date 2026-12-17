@@ -17,6 +17,7 @@ import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerDragManager
 import com.nexustools.genericui.event.PointerEvent
@@ -31,20 +32,23 @@ import com.nexustools.genericui.gtk.widget.GtkSurfaceRenderHelper
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.PixelFormat
+import com.nexustools.genericui.linux.LinuxConditionSignal
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
+import com.nexustools.genericui.linux.LinuxReentrantLock
 import com.nexustools.genericui.linux.LinuxX11WindowHintsBridge
 import com.nexustools.genericui.linux.titlebar.LinuxOverlayTitleBarResolver
 import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.system.input.WindowInputHooks
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
-import platform.posix.usleep
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 /**
@@ -53,6 +57,8 @@ import kotlin.time.TimeSource
  * screenshot capturer with headless Cairo/GSK fallback.
  */
 object GtkNativeWindowHost {
+    private val stateLock = LinuxReentrantLock()
+    private val eventLoopWakeSignal = LinuxConditionSignal()
     private val sessions = LinkedHashMap<Long, GtkWindowSession>(8)
     private val lastObservedMinimizedByKey = HashMap<Long, Boolean>()
     private val vblankClockOrigin = TimeSource.Monotonic.markNow()
@@ -65,17 +71,20 @@ object GtkNativeWindowHost {
 
     var visualTestMode: Boolean = false
 
-    fun sessionCount(): Int = sessions.size
+    fun sessionCount(): Int = stateLock.withLock { sessions.size }
 
-    fun activeGtkWindowPtr(): COpaquePointer? = sessions.values.firstOrNull { !it.closed }?.gtkWindow
+    fun activeGtkWindowPtr(): COpaquePointer? = stateLock.withLock {
+        sessions.values.firstOrNull { !it.closed }?.gtkWindow
+    }
 
     internal fun activeTickWidgetPtr(): COpaquePointer? {
-        for (session in sessions.values) {
+        val snapshot = stateLock.withLock { sessions.values.toList() }
+        for (session in snapshot) {
             if (!session.closed && Gtk4DynamicBindings.gtkWidgetGetRealized(session.rootVBox)) {
                 return session.rootVBox
             }
         }
-        for (session in sessions.values) {
+        for (session in snapshot) {
             if (!session.closed && Gtk4DynamicBindings.gtkWidgetGetRealized(session.gtkWindow)) {
                 return session.gtkWindow
             }
@@ -83,16 +92,17 @@ object GtkNativeWindowHost {
         return null
     }
 
-    internal fun isLiveTickWidget(widget: COpaquePointer): Boolean =
+    internal fun isLiveTickWidget(widget: COpaquePointer): Boolean = stateLock.withLock {
         sessions.values.any {
             !it.closed && (it.rootVBox === widget || it.contentLayoutBox === widget || it.gtkWindow === widget)
         }
+    }
 
     internal fun sessionForWindow(windowImpl: GtkWindowNativeImpl): GtkWindowSession? =
-        sessions[windowImpl.nativeWidget.nativePointer]
+        stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] }
 
     internal fun windowX11Xid(windowKey: Long): ULong {
-        val session = sessions[windowKey] ?: return 0uL
+        val session = stateLock.withLock { sessions[windowKey] } ?: return 0uL
         if (session.closed) return 0uL
         return Gtk4DynamicBindings.gtkWindowX11Xid(session.gtkWindow)
     }
@@ -112,8 +122,10 @@ object GtkNativeWindowHost {
             return false
         }
         installGlobalHooks()
-        if (!appInitialized) {
-            appInitialized = true
+        stateLock.withLock {
+            if (!appInitialized) {
+                appInitialized = true
+            }
         }
         return true
     }
@@ -132,7 +144,7 @@ object GtkNativeWindowHost {
             scheduleSurfaceFrameWakeup()
         }
         DesktopNativeWidget.onCursorUpdated = {
-            if (appInitialized && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
+            if (stateLock.withLock { appInitialized } && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
                 if (GenericUiThreading.isOnUiThread()) {
                     syncCursorsOnUiThread()
                 } else {
@@ -140,10 +152,15 @@ object GtkNativeWindowHost {
                 }
             }
         }
-        if (!cursorLockListenerInstalled) {
-            cursorLockListenerInstalled = true
+        val shouldInstallCursorLock = stateLock.withLock {
+            if (cursorLockListenerInstalled) false else {
+                cursorLockListenerInstalled = true
+                true
+            }
+        }
+        if (shouldInstallCursorLock) {
             PointerDragManager.addCursorLockListener { _, _, _ ->
-                if (appInitialized && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
+                if (stateLock.withLock { appInitialized } && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
                     if (GenericUiThreading.isOnUiThread()) {
                         syncCursorsOnUiThread()
                     } else {
@@ -164,15 +181,15 @@ object GtkNativeWindowHost {
             }
         }
         DesktopDialogWindowNativeImpl.onTitleChangedHook = { dialogImpl, title ->
-            sessions[dialogImpl.nativeWidget.nativePointer]?.let { s ->
+            stateLock.withLock { sessions[dialogImpl.nativeWidget.nativePointer] }?.let { s ->
                 Gtk4DynamicBindings.gtkWindowSetTitle(s.gtkWindow, title)
             }
         }
     }
 
     fun requestRedraw() {
-        if (!appInitialized || !GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
-        if (sessions.values.none { !it.closed }) return
+        if (!stateLock.withLock { appInitialized } || !GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
+        if (stateLock.withLock { sessions.values.none { !it.closed } }) return
         if (GenericUiThreading.isOnUiThread()) {
             requestRedrawOnUiThread()
         } else {
@@ -181,8 +198,9 @@ object GtkNativeWindowHost {
     }
 
     internal fun requestRedrawOnUiThread() {
-        if (!appInitialized || !GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
-        for (session in sessions.values) {
+        if (!stateLock.withLock { appInitialized } || !GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
+        val snapshot = stateLock.withLock { sessions.values.toList() }
+        for (session in snapshot) {
             if (session.closed) continue
             session.surfaceBackgroundDa?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
             session.titleBarWidget?.queueDraw()
@@ -201,7 +219,8 @@ object GtkNativeWindowHost {
     }
 
     private fun syncCursorsOnUiThread() {
-        for (session in sessions.values) {
+        val snapshot = stateLock.withLock { sessions.values.toList() }
+        for (session in snapshot) {
             if (session.closed) continue
             val root = session.windowImpl?.nativeWidget ?: session.dialogImpl?.nativeWidget ?: continue
             GtkWidgetLifecycleBridge.syncSubtreeCursors(root)
@@ -221,19 +240,20 @@ object GtkNativeWindowHost {
             ThemeMode.AUTO -> Gtk4DynamicBindings.ADW_COLOR_SCHEME_DEFAULT
         }
         Gtk4DynamicBindings.adwStyleManagerSetColorScheme(scheme)
+        GtkButtonNativeImpl.ensureThemeButtonCssProvider()
         requestRedraw()
     }
 
     fun presentWindow(winImpl: GtkWindowNativeImpl) {
         if (!ensureAppInitialized()) return
         val key = winImpl.nativeWidget.nativePointer
-        val existing = sessions[key]
+        val (existing, isSecondaryWindow) = stateLock.withLock {
+            sessions[key] to sessions.values.any { !it.closed && it.windowImpl != null }
+        }
         if (existing != null && !existing.closed) {
             restoreWindowModeAndPresent(existing, winImpl)
             return
         }
-
-        val isSecondaryWindow = sessions.values.any { !it.closed && it.windowImpl != null }
         val undecorated = winImpl.isUndecorated()
         val useCustomLinuxTitleBar = shouldUseCustomLinuxTitleBar(winImpl)
         val winSize = winImpl.getWindowSize()
@@ -269,7 +289,7 @@ object GtkNativeWindowHost {
 
         Gtk4DynamicBindings.gtkWindowSetTitlebar(gtkWin, null)
         Gtk4DynamicBindings.gtkWindowSetDecorated(gtkWin, !undecorated && !useCustomLinuxTitleBar)
-        Gtk4DynamicBindings.gtkWindowSetUndecoratedRectClass(gtkWin, undecorated)
+        Gtk4DynamicBindings.gtkWindowSetUndecoratedRectClass(gtkWin, undecorated && !winImpl.isFullscreen())
         if (isSecondaryWindow || undecorated) {
             Gtk4DynamicBindings.gtkWindowSetHideOnClose(gtkWin, true)
         }
@@ -289,8 +309,10 @@ object GtkNativeWindowHost {
         ).apply {
             usesCustomLinuxTitleBar = useCustomLinuxTitleBar
         }
-        sessions[key] = session
-        lastObservedMinimizedByKey[key] = false
+        stateLock.withLock {
+            sessions[key] = session
+            lastObservedMinimizedByKey[key] = false
+        }
 
         val controller = winImpl.nativeWidget.customLayoutController
             ?: DesktopContainerLayoutController(
@@ -316,7 +338,7 @@ object GtkNativeWindowHost {
 
         val ownerImpl = winImpl.ownerWindow as? GtkWindowNativeImpl
         if (ownerImpl != null && !undecorated) {
-            sessions[ownerImpl.nativeWidget.nativePointer]?.let { ownerSession ->
+            stateLock.withLock { sessions[ownerImpl.nativeWidget.nativePointer] }?.let { ownerSession ->
                 Gtk4DynamicBindings.gtkWindowSetTransientFor(gtkWin, ownerSession.gtkWindow)
             }
         }
@@ -324,6 +346,7 @@ object GtkNativeWindowHost {
         applyRequestedModeForShow(session, winImpl)
         activateWindowSessionFocus(session)
         Gtk4DynamicBindings.gtkWindowPresent(gtkWin)
+        attachToplevelStateObserver(session)
         syncSessionX11Hints(session)
         titleBarWidget.syncVisibilityAndHeight(initW)
         GtkCustomLayoutManager.requestRelayout(contentLayoutBox)
@@ -377,7 +400,8 @@ object GtkNativeWindowHost {
     }
 
     private fun activateWindowSessionFocus(activeSession: GtkWindowSession) {
-        for (other in sessions.values) {
+        val snapshot = stateLock.withLock { sessions.values.toList() }
+        for (other in snapshot) {
             if (other.closed) continue
             val otherWin = other.windowImpl ?: continue
             val shouldFocus = other.windowKey == activeSession.windowKey
@@ -425,6 +449,7 @@ object GtkNativeWindowHost {
         activateWindowSessionFocus(session)
         Gtk4DynamicBindings.gtkWidgetSetVisible(session.gtkWindow, true)
         Gtk4DynamicBindings.gtkWindowPresent(session.gtkWindow)
+        attachToplevelStateObserver(session)
         syncSessionX11Hints(session)
         GtkCustomLayoutManager.requestRelayout(session.contentLayoutBox)
         requestRedrawOnUiThread()
@@ -436,21 +461,21 @@ object GtkNativeWindowHost {
     ) {
         if (!ensureAppInitialized()) return
         val key = dialogImpl.nativeWidget.nativePointer
-        val existing = sessions[key]
+        val (existing, ownerSession) = stateLock.withLock {
+            sessions[key] to (ownerWindow as? GtkWindowNativeImpl)
+                ?.let { sessions[it.nativeWidget.nativePointer] }
+                ?.takeIf {
+                    val w = it.windowImpl
+                    !it.closed && w != null && !w.isDisposed && w.isVisible() &&
+                        Gtk4DynamicBindings.gtkWidgetGetVisible(it.gtkWindow)
+                }
+        }
         if (existing != null && !existing.closed) {
             Gtk4DynamicBindings.gtkWindowSetTitle(existing.gtkWindow, dialogImpl.getTitle())
             Gtk4DynamicBindings.gtkWindowPresent(existing.gtkWindow)
             GtkCustomLayoutManager.requestRelayout(existing.contentLayoutBox)
             return
         }
-
-        val ownerSession = (ownerWindow as? GtkWindowNativeImpl)
-            ?.let { sessions[it.nativeWidget.nativePointer] }
-            ?.takeIf {
-                val w = it.windowImpl
-                !it.closed && w != null && !w.isDisposed && w.isVisible() &&
-                    Gtk4DynamicBindings.gtkWidgetGetVisible(it.gtkWindow)
-            }
         val maxW = ownerSession?.lastPaintedWidth?.takeIf { it > 100 } ?: 860
         val maxH = ownerSession?.lastPaintedHeight?.takeIf { it > 100 } ?: 680
         val intrinsic = dialogImpl.measureIntrinsicSize(maxW.toFloat(), maxH.toFloat())
@@ -505,7 +530,7 @@ object GtkNativeWindowHost {
             dialogImpl = dialogImpl,
             ownerWindowKey = ownerSession?.windowKey
         )
-        sessions[key] = session
+        stateLock.withLock { sessions[key] = session }
 
         @Suppress("UNCHECKED_CAST")
         val typedDlg = dialogImpl as DesktopBaseContainerNativeImpl<GtkWidgetHandle>
@@ -552,6 +577,7 @@ object GtkNativeWindowHost {
 
         val mapCb = staticCFunction { _: COpaquePointer?, userData: COpaquePointer? ->
             userData?.asStableRef<GtkWindowSession>()?.get()?.let { s ->
+                attachToplevelStateObserver(s)
                 syncSessionX11Hints(s)
                 GtkAnimationNativeImpl.activeInstance?.onHostSessionMappedChanged()
             }
@@ -646,20 +672,34 @@ object GtkNativeWindowHost {
         if (keyCtrl != null) {
             val keyPressCb = staticCFunction { _: COpaquePointer?, keyval: UInt, keycode: UInt, state: UInt, userData: COpaquePointer? ->
                 val s = userData?.asStableRef<GtkWindowSession>()?.get() ?: return@staticCFunction 0
-                val ev = translateKeyEvent(keyval, keycode, state)
-                GenericUiThreading.runOnLogic {
-                    s.windowImpl?.dispatchKeyDown(ev)
-                    (s.dialogImpl as? DesktopBaseNativeImpl<*>)?.dispatchKeyDown(ev)
+                val isTextInput = GtkKeyTranslator.isWindowFocusTextInput(s.gtkWindow) ||
+                    InputFocusManager.isTypingInTextInput
+                val ev = GtkKeyTranslator.translate(keyval, keycode, state, isTargetTextInput = isTextInput)
+                val winImpl = s.windowImpl
+                if (winImpl != null) {
+                    if (winImpl.nativeWidget.enabled && winImpl.dispatchShortcutKeyDown(ev)) {
+                        return@staticCFunction 1
+                    }
+                    if (winImpl.nativeWidget.enabled && !ev.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(ev)) {
+                        return@staticCFunction 1
+                    }
+                    winImpl.invokeDirectKeyDown(ev)
+                    return@staticCFunction if (ev.isPropagationStopped || ev.isDefaultPrevented) 1 else 0
+                }
+                val dlgImpl = s.dialogImpl as? DesktopBaseNativeImpl<*>
+                if (dlgImpl != null) {
+                    dlgImpl.invokeDirectKeyDown(ev)
+                    return@staticCFunction if (ev.isPropagationStopped || ev.isDefaultPrevented) 1 else 0
                 }
                 0
             }
             val keyReleaseCb = staticCFunction { _: COpaquePointer?, keyval: UInt, keycode: UInt, state: UInt, userData: COpaquePointer? ->
                 val s = userData?.asStableRef<GtkWindowSession>()?.get() ?: return@staticCFunction
-                val ev = translateKeyEvent(keyval, keycode, state)
-                GenericUiThreading.runOnLogic {
-                    s.windowImpl?.dispatchKeyUp(ev)
-                    (s.dialogImpl as? DesktopBaseNativeImpl<*>)?.dispatchKeyUp(ev)
-                }
+                val isTextInput = GtkKeyTranslator.isWindowFocusTextInput(s.gtkWindow) ||
+                    InputFocusManager.isTypingInTextInput
+                val ev = GtkKeyTranslator.translate(keyval, keycode, state, isTargetTextInput = isTextInput)
+                s.windowImpl?.invokeDirectKeyUp(ev)
+                (s.dialogImpl as? DesktopBaseNativeImpl<*>)?.invokeDirectKeyUp(ev)
             }
             LinuxGlibGioBindings.signalConnect(keyCtrl, "key-pressed", keyPressCb, refPtr)
             LinuxGlibGioBindings.signalConnect(keyCtrl, "key-released", keyReleaseCb, refPtr)
@@ -793,7 +833,7 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowChromeBars(winImpl: GtkWindowNativeImpl) {
-        val session = sessions[winImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[winImpl.nativeWidget.nativePointer] } ?: return
         if (session.closed) return
 
         // Detach previously mounted root-vbox chrome bars safely before re-inserting in order.
@@ -852,14 +892,14 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowProperties(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         val undecorated = windowImpl.isUndecorated()
         val useCustomLinuxTitleBar = shouldUseCustomLinuxTitleBar(windowImpl)
         session.usesCustomLinuxTitleBar = useCustomLinuxTitleBar
         Gtk4DynamicBindings.gtkWindowSetTitle(session.gtkWindow, windowImpl.getTitle().ifBlank { "GenericUI" })
         Gtk4DynamicBindings.gtkWindowSetTitlebar(session.gtkWindow, null)
         Gtk4DynamicBindings.gtkWindowSetDecorated(session.gtkWindow, !undecorated && !useCustomLinuxTitleBar)
-        Gtk4DynamicBindings.gtkWindowSetUndecoratedRectClass(session.gtkWindow, undecorated)
+        Gtk4DynamicBindings.gtkWindowSetUndecoratedRectClass(session.gtkWindow, undecorated && !windowImpl.isFullscreen())
 
         val effMin = resolveEffectiveMinSize(windowImpl)
         if (effMin != null) {
@@ -877,13 +917,13 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowTitle(windowImpl: GtkWindowNativeImpl, title: String) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         Gtk4DynamicBindings.gtkWindowSetTitle(session.gtkWindow, title)
         session.titleBarWidget?.queueDraw()
     }
 
     fun syncWindowSize(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         val size = windowImpl.getWindowSize()
         session.lastClampUnclampedInput = null
         session.lastClampTargetSize = size.width to size.height
@@ -893,7 +933,7 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowPosition(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         if (windowImpl.isFullscreen() || windowImpl.getWindowState() != WindowState.NORMAL) return
         val xid = Gtk4DynamicBindings.gtkWindowX11Xid(session.gtkWindow)
         if (xid != 0uL && windowImpl.hasExplicitWindowPosition()) {
@@ -908,7 +948,7 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowAlwaysOnTop(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         val xid = Gtk4DynamicBindings.gtkWindowX11Xid(session.gtkWindow)
         if (xid != 0uL) {
             LinuxX11WindowHintsBridge.setAlwaysOnTop(xid, windowImpl.isAlwaysOnTop())
@@ -916,7 +956,7 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowAspectRatio(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         syncSessionX11Hints(session)
     }
 
@@ -925,7 +965,7 @@ object GtkNativeWindowHost {
         unclampedSize: Size,
         targetSize: Size
     ) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         val unclampedPair = unclampedSize.width to unclampedSize.height
         val targetPair = targetSize.width to targetSize.height
         if (session.lastClampUnclampedInput == unclampedPair && session.lastClampTargetSize == targetPair) {
@@ -942,7 +982,7 @@ object GtkNativeWindowHost {
     }
 
     fun startSystemMove(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         if (session.closed) return
         Gtk4DynamicBindings.gtkWindowBeginMove(
             win = session.gtkWindow,
@@ -957,7 +997,7 @@ object GtkNativeWindowHost {
         screenX: Int = 0,
         screenY: Int = 0
     ): Boolean {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return false
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return false
         if (session.closed) return false
         if (gdkEvent != null && Gtk4DynamicBindings.gtkWindowShowWindowMenu(session.gtkWindow, gdkEvent)) {
             return true
@@ -970,7 +1010,7 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowState(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         val xid = Gtk4DynamicBindings.gtkWindowX11Xid(session.gtkWindow)
         when (windowImpl.getWindowState()) {
             WindowState.MINIMIZED -> Gtk4DynamicBindings.gtkWindowMinimize(session.gtkWindow)
@@ -999,13 +1039,14 @@ object GtkNativeWindowHost {
     }
 
     fun syncFullscreen(windowImpl: GtkWindowNativeImpl, fullscreen: Boolean) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         val xid = Gtk4DynamicBindings.gtkWindowX11Xid(session.gtkWindow)
         val undecorated = windowImpl.isUndecorated()
         val useCustomLinuxTitleBar = !fullscreen && shouldUseCustomLinuxTitleBar(windowImpl)
         session.usesCustomLinuxTitleBar = useCustomLinuxTitleBar
         Gtk4DynamicBindings.gtkWindowSetTitlebar(session.gtkWindow, null)
         Gtk4DynamicBindings.gtkWindowSetDecorated(session.gtkWindow, !undecorated && !useCustomLinuxTitleBar)
+        Gtk4DynamicBindings.gtkWindowSetUndecoratedRectClass(session.gtkWindow, undecorated && !fullscreen)
         if (fullscreen) {
             if (xid != 0uL) LinuxX11WindowHintsBridge.setAspectRatioHint(xid, null)
             session.pendingTargetFullscreen = true
@@ -1025,7 +1066,7 @@ object GtkNativeWindowHost {
     }
 
     fun syncWindowVisibility(windowImpl: GtkWindowNativeImpl, visible: Boolean) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer]
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] }
         if (visible) {
             if (session == null || session.closed) presentWindow(windowImpl)
             else restoreWindowModeAndPresent(session, windowImpl)
@@ -1040,7 +1081,7 @@ object GtkNativeWindowHost {
     }
 
     fun bringWindowToFront(windowImpl: GtkWindowNativeImpl) {
-        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return
+        val session = stateLock.withLock { sessions[windowImpl.nativeWidget.nativePointer] } ?: return
         Gtk4DynamicBindings.gtkWindowPresent(session.gtkWindow)
     }
 
@@ -1092,18 +1133,22 @@ object GtkNativeWindowHost {
     }
 
     private fun hasActiveEventLoopTargets(): Boolean =
-        sessions.values.any { !it.closed } ||
+        stateLock.withLock { sessions.values.any { !it.closed } } ||
             GtkWindowNativeImpl.activeWindows.any { !it.isDisposed && it.isVisible() } ||
             GtkSystemTrayNativeImpl.hasActiveTrayIconsInProcess()
 
     fun runEventLoop() {
         if (!ensureAppInitialized()) return
-        if (eventLoopRunning) return
-        eventLoopRunning = true
-        stopRequested = false
+        val started = stateLock.withLock {
+            if (eventLoopRunning) false else {
+                eventLoopRunning = true
+                stopRequested = false
+                true
+            }
+        }
+        if (!started) return
         GtkSystemTrayNativeImpl.ensureAllRegisteredIfInteractive()
         val ctx = LinuxGlibGioBindings.mainContextDefault()
-        var statePollTimerId = 0u
 
         try {
             if (visualTestMode) {
@@ -1111,42 +1156,29 @@ object GtkNativeWindowHost {
                 return
             }
 
-            if (ctx != null) {
-                val statePollCb = staticCFunction { _: COpaquePointer? ->
-                    if (!eventLoopRunning || stopRequested) 0 else {
-                        pollWindowStateTransitions()
-                        1
-                    }
-                }
-                statePollTimerId = LinuxGlibGioBindings.timeoutAdd(250u, statePollCb, null)
-            }
             syncHostVBlankDemand()
 
-            while (eventLoopRunning && !stopRequested && hasActiveEventLoopTargets()) {
+            while (stateLock.withLock { eventLoopRunning && !stopRequested } && hasActiveEventLoopTargets()) {
                 if (ctx != null) {
                     var spins = 0
                     while (spins < 32 && LinuxGlibGioBindings.mainContextIteration(ctx, false)) {
                         spins++
                     }
-                    if (!eventLoopRunning || stopRequested || !hasActiveEventLoopTargets()) break
+                    if (!stateLock.withLock { eventLoopRunning && !stopRequested } || !hasActiveEventLoopTargets()) break
                     LinuxGlibGioBindings.mainContextIteration(ctx, true)
                 } else {
                     pollWindowStateTransitions()
                     if (DesktopNativeWidget.activeVBlankWidgetsSnapshot().isNotEmpty()) {
                         dispatchActiveVBlankWidgets(currentVBlankTimestampMs())
                     }
-                    val intervalUs = (1_000_000.0 / Animator.getRefreshRateHz().coerceAtLeast(1.0))
+                    val intervalMs = (1_000.0 / Animator.getRefreshRateHz().coerceAtLeast(1.0))
                         .toLong()
-                        .coerceAtLeast(1_000L)
-                        .toUInt()
-                    usleep(intervalUs)
+                        .coerceAtLeast(1L)
+                    eventLoopWakeSignal.awaitOnce(intervalMs)
                 }
             }
         } finally {
-            if (statePollTimerId != 0u) {
-                LinuxGlibGioBindings.sourceRemove(statePollTimerId)
-            }
-            eventLoopRunning = false
+            stateLock.withLock { eventLoopRunning = false }
         }
     }
 
@@ -1185,7 +1217,7 @@ object GtkNativeWindowHost {
     }
 
     private fun scheduleSurfaceFrameWakeup() {
-        if (!appInitialized || !GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
+        if (!stateLock.withLock { appInitialized } || !GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
         if (!surfaceFrameWakeScheduled.compareAndSet(0, 1)) return
         val deliver = {
             surfaceFrameWakeScheduled.value = 0
@@ -1228,34 +1260,70 @@ object GtkNativeWindowHost {
             dispatchActiveVBlankWidgets()
             pollWindowStateTransitions()
             steps++
-            if (sleepMsPerStep > 0) {
-                usleep((sleepMsPerStep * 1000).toUInt())
+            if (sleepMsPerStep > 0 && i + 1 < maxIterations) {
+                eventLoopWakeSignal.awaitOnce(sleepMsPerStep.toLong())
             }
         }
         return steps
     }
 
-    private fun pollWindowStateTransitions() {
-        for (session in sessions.values.toList()) {
-            if (session.closed) continue
-            val winImpl = session.windowImpl ?: continue
-            val key = session.windowKey
-            val minNow = Gtk4DynamicBindings.gtkWindowIsMinimized(session.gtkWindow)
-            val prevMin = lastObservedMinimizedByKey[key]
-            if (prevMin != null && prevMin != minNow) {
-                val maxNow = Gtk4DynamicBindings.gtkWindowIsMaximized(session.gtkWindow)
-                val fsNow = Gtk4DynamicBindings.gtkWindowIsFullscreen(session.gtkWindow)
-                GenericUiThreading.runOnLogic {
-                    winImpl.notifyHostMinimizedFromOs(minNow, maxNow, fsNow)
-                }
+    private fun attachToplevelStateObserver(session: GtkWindowSession) {
+        if (session.closed) return
+        val surface = Gtk4DynamicBindings.gtkWindowSurface(session.gtkWindow) ?: return
+        if (!Gtk4DynamicBindings.isGdkToplevel(surface)) return
+        if (session.toplevelSurfacePtr === surface && session.toplevelStateHandlerId != 0uL) return
+        if (session.toplevelStateHandlerId != 0uL && session.toplevelSurfacePtr != null) {
+            LinuxGlibGioBindings.signalHandlerDisconnect(session.toplevelSurfacePtr, session.toplevelStateHandlerId)
+            session.toplevelStateHandlerId = 0uL
+            session.toplevelSurfacePtr = null
+        }
+        val refPtr = session.sessionRef?.asCPointer() ?: return
+        val stateNotifyCb = staticCFunction { _: COpaquePointer?, _: COpaquePointer?, userData: COpaquePointer? ->
+            userData?.asStableRef<GtkWindowSession>()?.get()?.let { s ->
+                syncSessionToplevelState(s)
             }
+            Unit
+        }
+        val handlerId = LinuxGlibGioBindings.signalConnect(surface, "notify::state", stateNotifyCb, refPtr)
+        if (handlerId != 0uL) {
+            session.toplevelSurfacePtr = surface
+            session.toplevelStateHandlerId = handlerId
+            syncSessionToplevelState(session)
+        }
+    }
+
+    private fun syncSessionToplevelState(session: GtkWindowSession) {
+        if (session.closed) return
+        val winImpl = session.windowImpl ?: return
+        val key = session.windowKey
+        val minNow = Gtk4DynamicBindings.gtkWindowIsMinimized(session.gtkWindow)
+        val prevMin = stateLock.withLock {
+            val prev = lastObservedMinimizedByKey[key]
             lastObservedMinimizedByKey[key] = minNow
+            prev
+        }
+        if (prevMin != null && prevMin != minNow) {
+            val maxNow = Gtk4DynamicBindings.gtkWindowIsMaximized(session.gtkWindow)
+            val fsNow = Gtk4DynamicBindings.gtkWindowIsFullscreen(session.gtkWindow)
+            GenericUiThreading.runOnLogic {
+                winImpl.notifyHostMinimizedFromOs(minNow, maxNow, fsNow)
+            }
+        }
+    }
+
+    private fun pollWindowStateTransitions() {
+        val snapshot = stateLock.withLock { sessions.values.toList() }
+        for (session in snapshot) {
+            syncSessionToplevelState(session)
         }
     }
 
     fun terminateEventLoop() {
-        stopRequested = true
-        eventLoopRunning = false
+        stateLock.withLock {
+            stopRequested = true
+            eventLoopRunning = false
+        }
+        eventLoopWakeSignal.signalAll()
         surfaceFrameWakeScheduled.value = 0
         val prevId = hostFallbackWatcherId.value
         if (prevId > 0 && hostFallbackWatcherId.compareAndSet(prevId, -1)) {
@@ -1263,9 +1331,12 @@ object GtkNativeWindowHost {
         }
         (Animator.activeScheduler as? GtkAnimationNativeImpl)?.setHostSurfaceDemand(false, null)
         val cleanupUi = {
-            val toClose = sessions.values.toList()
-            sessions.clear()
-            lastObservedMinimizedByKey.clear()
+            val toClose = stateLock.withLock {
+                val list = sessions.values.toList()
+                sessions.clear()
+                lastObservedMinimizedByKey.clear()
+                list
+            }
             for (session in toClose) {
                 destroySession(session)
             }
@@ -1280,10 +1351,12 @@ object GtkNativeWindowHost {
     }
 
     private fun hasRemainingVisibleMainWindow(excludingWindow: GtkWindowNativeImpl? = null): Boolean {
-        val visibleInSessions = sessions.values.any { session ->
-            val w = session.windowImpl
-            !session.closed && w != null && w !== excludingWindow &&
-                !w.isDisposed && w.isVisible() && !w.isToolModalWindow
+        val visibleInSessions = stateLock.withLock {
+            sessions.values.any { session ->
+                val w = session.windowImpl
+                !session.closed && w != null && w !== excludingWindow &&
+                    !w.isDisposed && w.isVisible() && !w.isToolModalWindow
+            }
         }
         if (visibleInSessions) return true
         return GtkWindowNativeImpl.activeWindows.any { w ->
@@ -1292,10 +1365,12 @@ object GtkNativeWindowHost {
     }
 
     private fun hasRemainingVisibleDialogSession(excludingDialog: DesktopDialogWindowNativeImpl<*>? = null): Boolean =
-        sessions.values.any { session ->
-            val dlg = session.dialogImpl
-            !session.closed && dlg != null && dlg !== excludingDialog &&
-                dlg.nativeWidget.visible && !dlg.nativeWidget.disposed
+        stateLock.withLock {
+            sessions.values.any { session ->
+                val dlg = session.dialogImpl
+                !session.closed && dlg != null && dlg !== excludingDialog &&
+                    dlg.nativeWidget.visible && !dlg.nativeWidget.disposed
+            }
         }
 
     private fun hasAnyRemainingVisiblePresentationWindow(
@@ -1313,7 +1388,7 @@ object GtkNativeWindowHost {
             excludingWindow = excludingWindow,
             excludingDialog = excludingDialog
         )
-        if (!hasRemaining && allowExitLoop && eventLoopRunning && !visualTestMode) {
+        if (!hasRemaining && allowExitLoop && stateLock.withLock { eventLoopRunning } && !visualTestMode) {
             if (!GtkSystemTrayNativeImpl.hasActiveTrayIconsInProcess()) {
                 val app = Application.current
                 if (app != null) {
@@ -1330,7 +1405,7 @@ object GtkNativeWindowHost {
 
     internal fun onTrayDisposed(hasRemainingActiveTrays: Boolean) {
         if (!GtkApplicationNativeImpl.interactiveGtkGuiEnabled) return
-        if (!hasRemainingActiveTrays && !hasAnyRemainingVisiblePresentationWindow() && eventLoopRunning && !visualTestMode) {
+        if (!hasRemainingActiveTrays && !hasAnyRemainingVisiblePresentationWindow() && stateLock.withLock { eventLoopRunning } && !visualTestMode) {
             val app = Application.current
             if (app != null) {
                 GenericUiThreading.runOnLogic {
@@ -1348,7 +1423,7 @@ object GtkNativeWindowHost {
             GenericUiThreading.runOnUi { onWindowClosed(windowImpl) }
             return
         }
-        val session = sessions.remove(windowImpl.nativeWidget.nativePointer) ?: return
+        val session = stateLock.withLock { sessions.remove(windowImpl.nativeWidget.nativePointer) } ?: return
         destroySession(session)
         evaluateRemainingWindowsAfterClose(
             excludingWindow = windowImpl,
@@ -1361,16 +1436,21 @@ object GtkNativeWindowHost {
             GenericUiThreading.runOnUi { closeDialogSession(dialogImpl) }
             return
         }
-        val session = sessions.remove(dialogImpl.nativeWidget.nativePointer) ?: return
+        val session = stateLock.withLock { sessions.remove(dialogImpl.nativeWidget.nativePointer) } ?: return
         destroySession(session)
         evaluateRemainingWindowsAfterClose(excludingDialog = dialogImpl)
     }
 
     private fun destroySession(session: GtkWindowSession) {
-        lastObservedMinimizedByKey.remove(session.windowKey)
+        stateLock.withLock { lastObservedMinimizedByKey.remove(session.windowKey) }
         GtkWindowTitleBarController.clearWindowState(session.windowKey)
         if (session.closed) return
         session.closed = true
+        if (session.toplevelStateHandlerId != 0uL && session.toplevelSurfacePtr != null) {
+            LinuxGlibGioBindings.signalHandlerDisconnect(session.toplevelSurfacePtr, session.toplevelStateHandlerId)
+            session.toplevelStateHandlerId = 0uL
+            session.toplevelSurfacePtr = null
+        }
         session.titleBarWidget?.dispose()
         session.windowImpl?.nativeWidget?.apply {
             onBeforeLayoutAllocate = null
@@ -1405,7 +1485,7 @@ object GtkNativeWindowHost {
                 dlgImpl.closeDialog()
             }
         } else {
-            sessions.remove(session.windowKey)
+            stateLock.withLock { sessions.remove(session.windowKey) }
             destroySession(session)
         }
     }
@@ -1441,7 +1521,9 @@ object GtkNativeWindowHost {
             GtkWindowTitleBarController.computeAndApplySlotLayout(winImpl, width)
         }
 
-        val liveSession = sessions[winImpl.nativeWidget.nativePointer]?.takeIf { !it.closed }
+        val liveSession = stateLock.withLock {
+            sessions[winImpl.nativeWidget.nativePointer]?.takeIf { !it.closed }
+        }
         if (liveSession != null && Gtk4DynamicBindings.ensureGtkInitialized()) {
             liveSession.titleBarWidget?.syncVisibilityAndHeight(width)
             Gtk4DynamicBindings.gtkWidgetSizeAllocate(liveSession.rootVBox, 0, 0, width, height, -1)
@@ -1667,34 +1749,5 @@ object GtkNativeWindowHost {
             }
         }
         return out
-    }
-
-    private fun translateKeyEvent(keyval: UInt, keycode: UInt, state: UInt): KeyEvent {
-        val rawName = Gtk4DynamicBindings.gdkKeyvalName(keyval) ?: ""
-        val keyName = when (rawName) {
-            "Return", "KP_Enter" -> "Enter"
-            "BackSpace" -> "Backspace"
-            "Left" -> "ArrowLeft"
-            "Right" -> "ArrowRight"
-            "Up" -> "ArrowUp"
-            "Down" -> "ArrowDown"
-            "Escape" -> "Escape"
-            "Tab", "ISO_Left_Tab" -> "Tab"
-            "space" -> " "
-            else -> {
-                val uni = Gtk4DynamicBindings.gdkKeyvalToUnicode(keyval).toInt()
-                if (uni in 0x20..0x7E) uni.toChar().toString() else rawName
-            }
-        }
-        return KeyEvent(
-            key = keyName,
-            code = rawName,
-            keyCode = keycode.toInt(),
-            shiftKey = (state and Gtk4DynamicBindings.GDK_SHIFT_MASK) != 0u,
-            ctrlKey = (state and Gtk4DynamicBindings.GDK_CONTROL_MASK) != 0u,
-            altKey = (state and Gtk4DynamicBindings.GDK_ALT_MASK) != 0u,
-            metaKey = (state and Gtk4DynamicBindings.GDK_SUPER_MASK) != 0u,
-            isTargetTextInput = false
-        )
     }
 }

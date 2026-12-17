@@ -9,7 +9,7 @@ import com.nexustools.genericui.windows.Win32HwndHandle
  * Retained Win32 `MENUITEMINFOW` item descriptor used inside [WindowsMenuNativeImpl] and
  * [WindowsContextMenuNativeImpl].
  */
-class WindowsMenuItemNativeImpl(
+internal class WindowsMenuItemNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Win32MenuItem"),
     checkable: Boolean = false,
     radio: Boolean = false

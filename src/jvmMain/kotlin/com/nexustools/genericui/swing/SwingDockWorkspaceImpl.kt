@@ -19,7 +19,7 @@ import javax.swing.JSplitPane
  * Maintains proportional initial/resize divider locations, minimal child minimums so split panes
  * never crush or lock, and clean non-opaque theme compositing.
  */
-class SwingDockWorkspaceImpl : SwingBaseContainerNativeImpl(
+internal class SwingDockWorkspaceImpl : SwingBaseContainerNativeImpl(
     JPanel(BorderLayout()).apply { isOpaque = false },
     "dock-workspace"
 ), DockWorkspaceNativeImpl<JComponent> {

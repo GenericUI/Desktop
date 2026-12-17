@@ -3,6 +3,7 @@
 package com.nexustools.genericui.gtk.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopSelectNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -25,7 +26,7 @@ import kotlin.math.max
  * Retained GTK4 selector implementation mounting `GtkDropDown` for standard `Select` and an
  * editable linked `[GtkEntry + GtkMenuButton(GtkPopover + GtkListBox)]` for `ComboBox`.
  */
-class GtkSelectNativeImpl(
+internal class GtkSelectNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkDropDown"),
     classPrefix: String = "select"
 ) : DesktopSelectNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -255,14 +256,18 @@ class GtkSelectNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused && isComboBoxVariant(), this)
         GtkWidgetLifecycleBridge.syncNativeFocus(this, isFocusedState())
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         signalRef?.dispose()
         signalRef = null
         super.dispose()

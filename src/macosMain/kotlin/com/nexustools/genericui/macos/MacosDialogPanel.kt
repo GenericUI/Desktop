@@ -4,12 +4,14 @@ package com.nexustools.genericui.macos
 
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ObjCAction
+import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSBackingStoreType
 import platform.AppKit.NSEvent
 import platform.AppKit.NSEventTypeLeftMouseDown
 import platform.AppKit.NSEventTypeLeftMouseUp
 import platform.AppKit.NSPanel
+import platform.AppKit.NSResponder
 import platform.AppKit.NSWindow
 import platform.AppKit.NSWindowAbove
 import platform.AppKit.NSWindowDidEndLiveResizeNotification
@@ -21,14 +23,18 @@ import platform.Foundation.NSNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSRect
 import platform.Foundation.NSSelectorFromString
-import platform.darwin.DISPATCH_TIME_NOW
 import platform.darwin.NSObject
-import platform.darwin.dispatch_after
+import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
-import platform.darwin.dispatch_time
 
 internal fun isSameNsWindow(a: NSWindow?, b: NSWindow?): Boolean =
     a != null && b != null && (a === b || a == b || (a.windowNumber > 0L && a.windowNumber == b.windowNumber))
+
+internal fun isSameObjcObject(a: NSObject?, b: NSObject?): Boolean {
+    if (a === b) return true
+    if (a == null || b == null) return false
+    return a.objcPtr() == b.objcPtr()
+}
 
 private class MacosDialogPanelObserver(
     private val onWillMove: () -> Unit,
@@ -150,7 +156,7 @@ internal class MacosDialogPanel(
 
     private fun scheduleReattachAfterSettle() {
         val gen = ++settleGeneration
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40_000_000L), dispatch_get_main_queue()) {
+        dispatch_async(dispatch_get_main_queue()) {
             if (gen == settleGeneration && !isClosingPanel && !inLiveResize && NSEvent.pressedMouseButtons == 0uL) {
                 reattachOwnerIfSettled()
             }
@@ -197,6 +203,15 @@ internal class MacosDialogPanel(
             owner.removeChildWindow(this)
         }
         attachedOwnerWindow = null
+    }
+
+    override fun makeFirstResponder(aResponder: NSResponder?): Boolean {
+        if (aResponder != null && MacosFocusSupport.isResponderInNonFocusableSubtree(aResponder)) {
+            return false
+        }
+        return MacosFocusSupport.withResponderTransition {
+            super.makeFirstResponder(aResponder)
+        }
     }
 
     override fun close() {

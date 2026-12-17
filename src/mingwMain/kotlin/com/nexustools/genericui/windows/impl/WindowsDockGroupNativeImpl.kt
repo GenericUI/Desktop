@@ -23,7 +23,7 @@ import platform.windows.InvalidateRect
  * Retained Win32 dock panel group (`"GenericUIDockGroupW"`) hosting tabbed or split
  * [WindowsDockPanelNativeImpl] children inside a [WindowsDockAreaNativeImpl].
  */
-class WindowsDockGroupNativeImpl(
+internal class WindowsDockGroupNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIDockGroupW")
 ) : DesktopDockGroupNativeImpl<Win32HwndHandle>(widget) {
 

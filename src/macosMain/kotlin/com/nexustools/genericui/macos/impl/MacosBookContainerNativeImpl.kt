@@ -45,7 +45,7 @@ internal class MacosBookRootView(
  * macOS AppKit retained document [NSView] and `NSPrintOperation` implementation of
  * [DesktopBookContainerNativeImpl].
  */
-class MacosBookContainerNativeImpl(
+internal class MacosBookContainerNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopBookContainerNativeImpl<MacosViewHandle>(nativeWidget) {
 

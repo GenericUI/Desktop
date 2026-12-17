@@ -42,6 +42,16 @@ open class KdeWidgetHandle(
         savedFocusPolicy = null
         if (ptr != null) {
             KdeVTableBridge.registerWidgetFocusableCheck(ptr) { isEffectivelyFocusable() }
+            KdeVTableBridge.attachWidgetHooks(ptr, KdeVTableBridge.HOOK_LIFECYCLE) {
+                addOnNativeDestroyed {
+                    if (qWidgetPtr === ptr) {
+                        qWidgetPtr = null
+                        desiredParentPtr = null
+                        savedFocusPolicy = null
+                        kdeDestroyed = true
+                    }
+                }
+            }
         }
         if (ptr != null && !isTopLevelWindow) {
             if (desiredParentPtr != null) {
@@ -81,7 +91,8 @@ open class KdeWidgetHandle(
 
     fun syncChildParentAndVisibility(parentHandle: KdeWidgetHandle?) {
         val ptr = qWidgetPtr ?: return
-        val parentPtr = parentHandle?.qWidgetPtr
+        if (!KdeVTableBridge.isPeerAlive(ptr)) return
+        val parentPtr = parentHandle?.qWidgetPtr?.takeIf { KdeVTableBridge.isPeerAlive(it) }
         desiredParentPtr = parentPtr
         KdeDynamicBindings.setWidgetParent(ptr, parentPtr)
         if (parentPtr != null) {

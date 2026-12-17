@@ -1,10 +1,9 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.desktop.system
 
 import com.nexustools.genericui.nativeimpl.system.UserDirectoryNativeImpl
+import com.nexustools.genericui.system.SystemKNodeBootstrap
 import com.nexustools.genericui.util.UserDirectory
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * Shared Desktop (`:desktop:windows`, `:desktop:macos`, `:desktop:gtk`, `:desktop:kde`) implementation
@@ -26,38 +25,16 @@ open class DesktopUserDirectoryNativeImpl(
     override var isDisposed: Boolean = false
         protected set
 
-    private val lockState = AtomicInt(0)
-    private val memoryCache = LinkedHashMap<String, ByteArray>()
-    private val diskBackedFiles = LinkedHashSet<String>()
+    private val lock = KNodePlatformLock()
 
     init {
+        SystemKNodeBootstrap.ensureDefaultModulesRegistered()
         ensureDirectoryExists()
     }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        while (!lockState.compareAndSet(0, 1)) {
-            // Short spin for thread-safe access across coroutine worker threads
-        }
-        try {
-            return block()
-        } finally {
-            lockState.store(0)
-        }
-    }
-
-    private fun putMemoryCacheUnlocked(cleanName: String, bytes: ByteArray) {
-        if (memoryCache.size >= MAX_MEMORY_CACHE_ENTRIES && !memoryCache.containsKey(cleanName)) {
-            val oldest = memoryCache.keys.firstOrNull()
-            if (oldest != null) {
-                memoryCache.remove(oldest)
-            }
-        }
-        memoryCache[cleanName] = bytes
-    }
-
-    override fun ensureDirectoryExists(): Boolean {
-        if (isDisposed) return false
-        return DesktopConfigDirectoryHelper.ensureDirectoryExists(directoryPath)
+    override fun ensureDirectoryExists(): Boolean = lock.withLock {
+        if (isDisposed) return@withLock false
+        DesktopConfigDirectoryHelper.ensureDirectoryExists(directoryPath)
     }
 
     override fun resolveFilePath(fileName: String): String {
@@ -69,84 +46,52 @@ open class DesktopUserDirectoryNativeImpl(
     override fun writeBytes(fileName: String, bytes: ByteArray): Boolean {
         if (isDisposed) return false
         val cleanName = sanitizeFileName(fileName)
-        ensureDirectoryExists()
         val copy = bytes.copyOf()
-        val fullPath = resolveFilePath(cleanName)
-        val written = DesktopConfigDirectoryHelper.writeBytesToFile(fullPath, copy)
-        return withLock {
-            putMemoryCacheUnlocked(cleanName, copy)
-            if (written) {
-                diskBackedFiles.add(cleanName)
-            } else {
-                diskBackedFiles.remove(cleanName)
+        return lock.withLock {
+            if (isDisposed) return@withLock false
+            if (!DesktopConfigDirectoryHelper.ensureDirectoryExists(directoryPath)) {
+                return@withLock false
             }
-            written || memoryCache.containsKey(cleanName)
+            DesktopConfigDirectoryHelper.writeBytesToFile(resolveFilePath(cleanName), copy)
         }
     }
 
     override fun readBytes(fileName: String): ByteArray? {
         if (isDisposed) return null
         val cleanName = sanitizeFileName(fileName)
-        val diskBytes = DesktopConfigDirectoryHelper.readBytesFromFile(resolveFilePath(cleanName))
-        if (diskBytes != null) {
-            withLock {
-                diskBackedFiles.add(cleanName)
-                putMemoryCacheUnlocked(cleanName, diskBytes)
-            }
-            return diskBytes
-        }
-        return withLock {
-            if (cleanName in diskBackedFiles) {
-                diskBackedFiles.remove(cleanName)
-                memoryCache.remove(cleanName)
-                null
-            } else {
-                memoryCache[cleanName]?.copyOf()
-            }
+        return lock.withLock {
+            if (isDisposed) return@withLock null
+            DesktopConfigDirectoryHelper.readBytesFromFile(resolveFilePath(cleanName))
         }
     }
 
     override fun exists(fileName: String): Boolean {
         if (isDisposed) return false
         val cleanName = sanitizeFileName(fileName)
-        val onDisk = DesktopConfigDirectoryHelper.fileExists(resolveFilePath(cleanName))
-        if (onDisk) {
-            withLock {
-                diskBackedFiles.add(cleanName)
-            }
-            return true
-        }
-        return withLock {
-            if (cleanName in diskBackedFiles) {
-                diskBackedFiles.remove(cleanName)
-                memoryCache.remove(cleanName)
-                false
-            } else {
-                memoryCache.containsKey(cleanName)
-            }
+        return lock.withLock {
+            !isDisposed && DesktopConfigDirectoryHelper.fileExists(resolveFilePath(cleanName))
         }
     }
 
     override fun fileSize(fileName: String): Long {
         if (isDisposed) return 0L
         val cleanName = sanitizeFileName(fileName)
-        val fullPath = resolveFilePath(cleanName)
-        if (DesktopConfigDirectoryHelper.fileExists(fullPath)) {
-            return DesktopConfigDirectoryHelper.fileSize(fullPath)
-        }
-        return withLock {
-            if (cleanName in diskBackedFiles) 0L else (memoryCache[cleanName]?.size?.toLong() ?: 0L)
+        return lock.withLock {
+            if (isDisposed) return@withLock 0L
+            val fullPath = resolveFilePath(cleanName)
+            if (DesktopConfigDirectoryHelper.fileExists(fullPath)) {
+                DesktopConfigDirectoryHelper.fileSize(fullPath)
+            } else {
+                0L
+            }
         }
     }
 
     override fun delete(fileName: String): Boolean {
         if (isDisposed) return false
         val cleanName = sanitizeFileName(fileName)
-        val deletedOnDisk = DesktopConfigDirectoryHelper.deleteFile(resolveFilePath(cleanName))
-        return withLock {
-            val hadInDisk = diskBackedFiles.remove(cleanName)
-            val hadInMemory = memoryCache.remove(cleanName) != null
-            hadInDisk || hadInMemory || deletedOnDisk
+        return lock.withLock {
+            !isDisposed && DesktopConfigDirectoryHelper.deleteFile(resolveFilePath(cleanName))
         }
     }
 
@@ -154,93 +99,59 @@ open class DesktopUserDirectoryNativeImpl(
         if (isDisposed) return false
         val fromClean = sanitizeFileName(fromFileName)
         val toClean = sanitizeFileName(toFileName)
-        if (fromClean == toClean) return exists(fromClean)
-        ensureDirectoryExists()
-        val fromPath = resolveFilePath(fromClean)
-        val toPath = resolveFilePath(toClean)
-        val diskRenamed = DesktopConfigDirectoryHelper.renameFile(fromPath, toPath)
-        return withLock {
-            val cached = memoryCache.remove(fromClean)
-            val wasDisk = diskBackedFiles.remove(fromClean)
-            if (!diskRenamed && cached == null) {
+        return lock.withLock {
+            if (isDisposed) return@withLock false
+            if (fromClean == toClean) {
+                return@withLock DesktopConfigDirectoryHelper.fileExists(resolveFilePath(fromClean))
+            }
+            if (!DesktopConfigDirectoryHelper.ensureDirectoryExists(directoryPath)) {
                 return@withLock false
             }
-            if (cached != null) {
-                putMemoryCacheUnlocked(toClean, cached)
-            }
-            if (diskRenamed || wasDisk) {
-                diskBackedFiles.add(toClean)
-            }
-            true
+            DesktopConfigDirectoryHelper.renameFile(
+                resolveFilePath(fromClean),
+                resolveFilePath(toClean)
+            )
         }
     }
 
-    override fun listFiles(): List<String> = withLock {
+    override fun listFiles(): List<String> = lock.withLock {
         if (isDisposed) return@withLock emptyList()
-        val diskEntries = DesktopConfigDirectoryHelper.listDirectoryFiles(directoryPath)
+        DesktopConfigDirectoryHelper.listDirectoryFiles(directoryPath)
             .filter { !it.startsWith(".") }
-        val diskSet = diskEntries.toHashSet()
-        for (name in diskEntries) {
-            diskBackedFiles.add(name)
-        }
-        val staleDisk = diskBackedFiles.filter { it !in diskSet }
-        for (stale in staleDisk) {
-            diskBackedFiles.remove(stale)
-            memoryCache.remove(stale)
-        }
-        val combined = LinkedHashSet<String>(diskEntries)
-        for (memName in memoryCache.keys) {
-            if (!memName.startsWith(".") && memName !in diskBackedFiles) {
-                combined.add(memName)
-            }
-        }
-        combined.sorted()
+            .sorted()
     }
 
     override fun clearAll(): Int {
         if (isDisposed) return 0
-        val diskEntries = DesktopConfigDirectoryHelper.listDirectoryFiles(directoryPath)
-            .filter { !it.startsWith(".") }
-        return withLock {
-            val allNames = LinkedHashSet<String>(diskEntries)
-            allNames.addAll(memoryCache.keys)
+        return lock.withLock {
+            if (isDisposed) return@withLock 0
+            val diskEntries = DesktopConfigDirectoryHelper.listDirectoryFiles(directoryPath)
             var removedCount = 0
-            for (name in allNames) {
+            for (name in diskEntries) {
                 if (name.startsWith(".")) continue
-                val fullPath = resolveFilePath(name)
-                val diskRemoved = DesktopConfigDirectoryHelper.deleteFile(fullPath)
-                val memRemoved = memoryCache.remove(name) != null
-                diskBackedFiles.remove(name)
-                if (diskRemoved || memRemoved) {
+                if (DesktopConfigDirectoryHelper.deleteFile(resolveFilePath(name))) {
                     removedCount++
                 }
             }
-            memoryCache.clear()
-            diskBackedFiles.clear()
             val baseDir = directoryPath.trimEnd('\\', '/')
             DesktopConfigDirectoryHelper.deleteFile("$baseDir$fileSeparator.user_dir_manifest")
             removedCount
         }
     }
 
-    override fun totalByteSize(): Long {
-        if (isDisposed) return 0L
+    override fun totalByteSize(): Long = lock.withLock {
+        if (isDisposed) return@withLock 0L
         var total = 0L
         for (name in listFiles()) {
             total += fileSize(name)
         }
-        return total
+        total
     }
 
-    override fun dispose() = withLock {
+    override fun dispose() = lock.withLock {
         isDisposed = true
-        memoryCache.clear()
     }
 
     private fun sanitizeFileName(raw: String): String =
-        UserDirectory.sanitizeFileName(raw)
-
-    companion object {
-        private const val MAX_MEMORY_CACHE_ENTRIES = 64
-    }
+        UserDirectory.sanitizeFileName(raw).replace("..", "_").ifEmpty { "unnamed" }
 }

@@ -22,7 +22,9 @@ import platform.posix.getenv
  * environment flags, and POSIX storage access (`R_OK` / `W_OK`), while honoring explicit
  * [setPermissionOverride] entries.
  */
-class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
+internal class LinuxPermissionManagerNativeImpl(
+    private val backendName: String = BackendTarget.Gtk.id
+) : DesktopPermissionManagerNativeImpl(
     backendToolkit = "XDG Desktop Portal PermissionStore"
 ) {
     private val lock = LinuxReentrantLock()
@@ -31,8 +33,10 @@ class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
     var runtimePermissionHandler: ((PermissionId, (PermissionStatus) -> Unit) -> Unit)? = null
 
     override fun checkPermission(permission: PermissionId): PermissionStatus {
-        check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
-        permissionStates[permission]?.let { return it }
+        lock.withLock {
+            check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
+            permissionStates[permission]?.let { return it }
+        }
 
         return when (permission) {
             PermissionId.SYSTEM_TRAY -> checkSystemTrayStatus()
@@ -45,7 +49,7 @@ class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
                 "location" -> checkPortalPermission(table = "location", id = "location")
                 else -> throw UnsupportedBackendCapabilityException(
                     capability = "permission.${permission.id}",
-                    backendName = BackendTarget.Gtk.id,
+                    backendName = backendName,
                     message = "$backendToolkit does not support permission check for '${permission.id}'."
                 )
             }
@@ -53,16 +57,23 @@ class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
     }
 
     override fun requestPermission(permission: PermissionId, onResult: (PermissionStatus) -> Unit) {
-        check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
-        permissionStates[permission]?.let {
-            onResult(it)
+        val override = lock.withLock {
+            check(!isDisposed) { "$backendToolkit permission manager has been disposed." }
+            permissionStates[permission]
+        }
+        if (override != null) {
+            onResult(override)
             return
         }
 
         val handler = runtimePermissionHandler
         if (handler != null) {
             handler(permission) { resolved ->
-                permissionStates[permission] = resolved
+                lock.withLock {
+                    if (!isDisposed) {
+                        permissionStates[permission] = resolved
+                    }
+                }
                 onResult(resolved)
             }
             return
@@ -76,12 +87,12 @@ class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
         val bus = lock.withLock {
             val existing = sessionBus
             sessionBus = null
+            super.dispose()
             existing
         }
         if (bus != null) {
             LinuxGlibGioBindings.objectUnref(bus)
         }
-        super.dispose()
     }
 
     private fun checkSystemTrayStatus(): PermissionStatus {
@@ -114,7 +125,7 @@ class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
                 return PermissionStatus.PROMPT_REQUIRED
             }
         }
-        return if (hasSessionBusEnvironment()) PermissionStatus.PROMPT_REQUIRED else PermissionStatus.NOT_APPLICABLE
+        return PermissionStatus.NOT_APPLICABLE
     }
 
     private fun checkPortalPermission(table: String, id: String): PermissionStatus {
@@ -124,11 +135,7 @@ class LinuxPermissionManagerNativeImpl : DesktopPermissionManagerNativeImpl(
             return PermissionStatus.PROMPT_REQUIRED
         }
         val sandboxed = !envString("FLATPAK_ID").isNullOrBlank() || !envString("SNAP").isNullOrBlank()
-        return when {
-            sandboxed -> PermissionStatus.PROMPT_REQUIRED
-            hasSessionBusEnvironment() -> PermissionStatus.PROMPT_REQUIRED
-            else -> PermissionStatus.NOT_APPLICABLE
-        }
+        return if (sandboxed) PermissionStatus.PROMPT_REQUIRED else PermissionStatus.NOT_APPLICABLE
     }
 
     private fun queryPortalPermissionStore(table: String, id: String): PermissionStatus? {

@@ -27,12 +27,9 @@ import java.awt.Component
 import java.awt.image.BufferedImage
 import java.awt.print.PageFormat
 import java.awt.print.Printable
+import java.awt.print.PrinterException
 import java.awt.print.PrinterJob
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
 import java.nio.file.Files
 import javax.swing.JComponent
 import javax.swing.JFileChooser
@@ -159,20 +156,6 @@ private class FakeJnaNativeLibrary(private val libName: String) {
     }
 }
 
-private class FakeCaffeinateProcess(private val throwOnDestroy: Boolean = false) : Process() {
-    var destroyCalled: Boolean = false
-
-    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
-    override fun getInputStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-    override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-    override fun waitFor(): Int = 0
-    override fun exitValue(): Int = 0
-    override fun destroy() {
-        destroyCalled = true
-        if (throwOnDestroy) throw RuntimeException("destroy failed")
-    }
-}
-
 private fun fakeJnaLoader(name: String): Class<*>? = when (name) {
     "com.sun.jna.NativeLibrary" -> FakeJnaNativeLibrary::class.java
     "com.sun.jna.Function" -> FakeJnaFunction::class.java
@@ -186,7 +169,7 @@ private fun fakeJnaLoader(name: String): Class<*>? = when (name) {
 @JestSuite
 val wave9SwingServicesAndDialogsSuite: JestSuiteNode = jestSuite("Wave9SwingServicesAndDialogsTest") {
 
-    it("covers SwingScreenWakeLockNativeImpl Windows, Linux, and macOS native JNA & caffeinate branches") {
+    it("covers SwingScreenWakeLockNativeImpl Windows, Linux, and macOS native JNA branches without shell-outs") {
         // 1. Windows JNA keeper thread path + exception resilience
         FakeJnaState.reset()
         val winLock = SwingScreenWakeLockNativeImpl(
@@ -238,13 +221,11 @@ val wave9SwingServicesAndDialogsSuite: JestSuiteNode = jestSuite("Wave9SwingServ
             expect(FakeJnaState.invokedFunctions.any { it == "X11.XCloseDisplay" }).toBe(true)
         }
 
-        // 3. macOS IOKit assertion success & error/caffeinate fallback
+        // 3. macOS IOKit assertion success & resilience without runtime caffeinate CLI shell-out
         FakeJnaState.reset()
-        val spawnedProcs = mutableListOf<FakeCaffeinateProcess>()
         val macLock = SwingScreenWakeLockNativeImpl(
             osNameProvider = { "Mac OS X" },
-            jnaClassLoader = ::fakeJnaLoader,
-            processStarter = { _ -> FakeCaffeinateProcess().also { spawnedProcs.add(it) } }
+            jnaClassLoader = ::fakeJnaLoader
         )
         try {
             macLock.acquire("Mac IOKit", WakeLockKind.SCREEN_BRIGHT)
@@ -253,41 +234,28 @@ val wave9SwingServicesAndDialogsSuite: JestSuiteNode = jestSuite("Wave9SwingServ
             macLock.release()
             expect(FakeJnaState.invokedFunctions.any { it == "IOKit.IOPMAssertionRelease" }).toBe(true)
 
-            // Non-zero kr falls back to caffeinate processStarter
             FakeJnaState.iopmCreateStatus = 1
-            macLock.acquire("Mac Caffeinate Display", WakeLockKind.SCREEN_BRIGHT)
-            expect(spawnedProcs.size).toEqual(1)
-            macLock.acquire("Mac Caffeinate CPU", WakeLockKind.PARTIAL_CPU)
-            expect(spawnedProcs[0].destroyCalled).toBe(true)
-            expect(spawnedProcs.size).toEqual(2)
+            macLock.acquire("Mac IOKit NonZero", WakeLockKind.SCREEN_BRIGHT)
+            expect(macLock.isHeld).toBe(true)
+            macLock.acquire("Mac CPU Only", WakeLockKind.PARTIAL_CPU)
+            expect(macLock.isHeld).toBe(true)
             FakeJnaState.returnNullCfStringForReason = true
             FakeJnaState.throwOnMacRelease = true
             macLock.release()
-            expect(spawnedProcs[1].destroyCalled).toBe(true)
+            expect(macLock.isHeld).toBe(false)
         } finally {
             macLock.dispose()
         }
 
-        // 4. macOS caffeinate failure + destroy throwing resilience
-        val macErrLock = SwingScreenWakeLockNativeImpl(
+        // 4. macOS headless/no-JNA state tracking resilience
+        val macNoJnaLock = SwingScreenWakeLockNativeImpl(
             osNameProvider = { "Darwin" },
-            jnaClassLoader = { null },
-            processStarter = { throw RuntimeException("no caffeinate") }
+            jnaClassLoader = { null }
         )
-        macErrLock.acquire("Fallback", WakeLockKind.PARTIAL_CPU)
-        expect(macErrLock.isHeld).toBe(true)
-        macErrLock.dispose()
-
-        val procDestroyThrows = FakeCaffeinateProcess(throwOnDestroy = true)
-        val macDestroyErrLock = SwingScreenWakeLockNativeImpl(
-            osNameProvider = { "Mac OS X" },
-            jnaClassLoader = { null },
-            processStarter = { procDestroyThrows }
-        )
-        macDestroyErrLock.acquire("DestroyErr", WakeLockKind.SCREEN_BRIGHT)
-        macDestroyErrLock.release()
-        expect(procDestroyThrows.destroyCalled).toBe(true)
-        macDestroyErrLock.dispose()
+        macNoJnaLock.acquire("Fallback", WakeLockKind.PARTIAL_CPU)
+        expect(macNoJnaLock.isHeld).toBe(true)
+        macNoJnaLock.dispose()
+        expect(macNoJnaLock.isDisposed).toBe(true)
     }
 
     it("covers SwingStandardDialogsImpl headless errors and all Swing dialog host branches") {
@@ -496,7 +464,7 @@ val wave9SwingServicesAndDialogsSuite: JestSuiteNode = jestSuite("Wave9SwingServ
             val printHost = object : SwingBookPrintHost {
                 override fun canPrint(component: JComponent): Boolean = true
                 override fun createPrinterJob(): PrinterJob {
-                    if (throwOnCreateJob) throw RuntimeException("no printer")
+                    if (throwOnCreateJob) throw PrinterException("no printer")
                     return PrinterJob.getPrinterJob()
                 }
                 override fun setPrintable(job: PrinterJob, printable: Printable, pageFormat: PageFormat) {

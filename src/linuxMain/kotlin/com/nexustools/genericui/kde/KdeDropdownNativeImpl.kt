@@ -15,7 +15,7 @@ import kotlinx.cinterop.COpaquePointer
  * **`KActionMenu`** (with `POPUP_MENU_BUTTON` split mode dispatching [dispatchPrimaryAction] on
  * primary button click, and `POPUP_INSTANT` menu popup for standard dropdowns).
  */
-open class KdeDropdownNativeImpl(
+internal open class KdeDropdownNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QToolButton")
 ) : DesktopDropdownNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

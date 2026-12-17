@@ -16,6 +16,9 @@ import com.nexustools.genericui.macos.MacosAppKitAppearance
 import com.nexustools.genericui.macos.MacosAppKitDispatch
 import com.nexustools.genericui.macos.MacosViewHandle
 import com.nexustools.genericui.macos.MacosViewInteractionController
+import com.nexustools.genericui.macos.MacosWindowRootView
+import com.nexustools.genericui.macos.handleOverlayTitleBarMouseDown
+import com.nexustools.genericui.macos.isWithinOverlayTitleBarNonControlArea
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.color.ImageTintMode
 import com.nexustools.genericui.style.color.RgbaColor
@@ -54,7 +57,9 @@ internal class MacosImageView(
     frameRect: CValue<NSRect> = NSMakeRect(0.0, 0.0, 0.0, 0.0)
 ) : NSView(frameRect) {
 
-    private val interactionController = MacosViewInteractionController(owner, this)
+    private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
     private var cachedCgImage: CGImageRef? = null
     private var cachedBufferRef: ImageBuffer? = null
     private var cachedTintColor: RgbaColor? = null
@@ -69,6 +74,8 @@ internal class MacosImageView(
 
     override fun acceptsFirstMouse(event: NSEvent?): Boolean = true
 
+    override fun mouseDownCanMoveWindow(): Boolean = isWithinOverlayTitleBarNonControlArea(this)
+
     override fun hitTest(point: CValue<CGPoint>): NSView? {
         if (isHidden() || alphaValue <= 0.004 || owner.nativeWidget.isSelfPointerEventsNone()) return null
         val ptInSelf = superview?.let { convertPoint(point, fromView = it) } ?: point
@@ -82,7 +89,11 @@ internal class MacosImageView(
 
     override fun updateTrackingAreas() {
         super.updateTrackingAreas()
-        if (owner.hasClickListener()) interactionController.refreshTrackingAreas()
+        if (window?.contentView is MacosWindowRootView) {
+            interactionController.clearTrackingArea()
+        } else {
+            interactionController.refreshTrackingAreas()
+        }
     }
 
     override fun resetCursorRects() {
@@ -94,23 +105,40 @@ internal class MacosImageView(
     }
 
     override fun mouseEntered(event: NSEvent) {
-        if (owner.hasClickListener()) interactionController.handleMouseEntered(event) else super.mouseEntered(event)
+        interactionController.handleMouseEntered(event)
     }
 
     override fun mouseExited(event: NSEvent) {
-        if (owner.hasClickListener()) interactionController.handleMouseExited(event) else super.mouseExited(event)
+        interactionController.handleMouseExited(event)
     }
 
     override fun mouseMoved(event: NSEvent) {
-        if (owner.hasClickListener()) interactionController.handleMouseMoved(event) else super.mouseMoved(event)
+        interactionController.handleMouseMoved(event)
     }
 
     override fun mouseDown(event: NSEvent) {
-        if (owner.hasClickListener()) interactionController.handleMouseDown(event) else super.mouseDown(event)
+        if (handleOverlayTitleBarMouseDown(this, event)) {
+            return
+        }
+        interactionController.handleMouseDown(event, buttonIndex = 0)
+    }
+
+    override fun mouseDragged(event: NSEvent) {
+        interactionController.handleMouseDragged(event, buttonIndex = 0)
     }
 
     override fun mouseUp(event: NSEvent) {
-        if (owner.hasClickListener()) interactionController.handleMouseUp(event) else super.mouseUp(event)
+        interactionController.handleMouseUp(event, buttonIndex = 0)
+    }
+
+    override fun rightMouseDown(event: NSEvent) {
+        interactionController.handleRightMouseDown(event)
+    }
+
+    override fun scrollWheel(event: NSEvent) {
+        if (!interactionController.handleScrollWheel(event)) {
+            super.scrollWheel(event)
+        }
     }
 
     fun invalidateImageCache() {
@@ -237,11 +265,15 @@ internal class MacosImageView(
 /**
  * macOS AppKit retained [NSView] CoreGraphics/CoreImage implementation of [DesktopImageNativeImpl].
  */
-class MacosImageNativeImpl(
+internal class MacosImageNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopImageNativeImpl<MacosViewHandle>(nativeWidget) {
 
+    internal fun hasWheelListener(): Boolean = onWheelListener != null
+
     private var imageView: MacosImageView? = null
+    private var lastImageBoundsW: Int = -1
+    private var lastImageBoundsH: Int = -1
 
     init {
         nativeWidget.viewMaterializer = { ensureImageView() }
@@ -428,8 +460,18 @@ class MacosImageNativeImpl(
             return
         }
         val v = ensureImageView()
-        MacosAppKitDispatch.applyFrameAndTransform(v, rect, nativeWidget.cssTransform, useAlignmentRectExpansion = false)
-        v.setNeedsDisplay(true)
+        MacosAppKitDispatch.applyFrameAndTransform(
+            v,
+            rect,
+            nativeWidget.cssTransform,
+            useAlignmentRectExpansion = false,
+            knownHandle = nativeWidget
+        )
+        if (rect.width != lastImageBoundsW || rect.height != lastImageBoundsH) {
+            lastImageBoundsW = rect.width
+            lastImageBoundsH = rect.height
+            v.setNeedsDisplay(true)
+        }
     }
 
     override fun onNativeVisibilityChanged(visible: Boolean) {

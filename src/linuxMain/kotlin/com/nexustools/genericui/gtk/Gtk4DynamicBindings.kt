@@ -14,9 +14,12 @@ import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.DoubleVar
 import kotlinx.cinterop.FloatVar
 import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.get
@@ -26,16 +29,21 @@ import kotlinx.cinterop.plus
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
+import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.posix.F_OK
 import platform.posix.access
+import platform.posix.free
 import platform.posix.getenv
+import platform.posix.posix_memalign
 import platform.posix.setenv
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 internal object Gtk4DynamicBindings {
     const val CAIRO_FORMAT_ARGB32 = 0
@@ -131,6 +139,9 @@ internal object Gtk4DynamicBindings {
     const val CAIRO_OPERATOR_SOURCE = 1
     const val CAIRO_OPERATOR_OVER = 2
 
+    const val UNDECORATED_RECT_CSS =
+        "window.genericui-undecorated-rect, window.genericui-undecorated-rect.background, window.genericui-undecorated-rect decoration { border-radius: 0px; }"
+
     private val lock = LinuxReentrantLock()
     private var librariesLoaded = false
     private var gtkLibrariesAvailable = false
@@ -171,6 +182,15 @@ internal object Gtk4DynamicBindings {
     private var fnGtkWindowSetResizable: CPointer<CFunction<(COpaquePointer?, Int) -> Unit>>? = null
     private var fnGtkWindowSetDecorated: CPointer<CFunction<(COpaquePointer?, Int) -> Unit>>? = null
     private var fnGtkWindowSetHideOnClose: CPointer<CFunction<(COpaquePointer?, Int) -> Unit>>? = null
+    private var fnGtkWindowGetFocus: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>? = null
+    private var fnGtkTextGetType: CPointer<CFunction<() -> ULong>>? = null
+    private var fnGtkEntryGetType: CPointer<CFunction<() -> ULong>>? = null
+    private var fnGtkTextViewGetType: CPointer<CFunction<() -> ULong>>? = null
+    private var fnGtkSearchEntryGetType: CPointer<CFunction<() -> ULong>>? = null
+    private var fnGtkPasswordEntryGetType: CPointer<CFunction<() -> ULong>>? = null
+    private var fnGtkEditableGetType: CPointer<CFunction<() -> ULong>>? = null
+    private var fnGtkEditableGetEditable: CPointer<CFunction<(COpaquePointer?) -> Int>>? = null
+    private var fnGtkTextViewGetEditable: CPointer<CFunction<(COpaquePointer?) -> Int>>? = null
     private var fnGtkWidgetGetRealized: CPointer<CFunction<(COpaquePointer?) -> Int>>? = null
     private var fnGtkWidgetGetNative: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>? = null
     private var fnGtkNativeGetSurface: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>? = null
@@ -306,6 +326,7 @@ internal object Gtk4DynamicBindings {
     private var fnGdkMonitorGetGeometry: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = null
     private var fnGdkMonitorGetRefreshRate: CPointer<CFunction<(COpaquePointer?) -> Int>>? = null
     private var fnGdkClipboardSetText: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?) -> Unit>>? = null
+    private var fnGdkClipboardSetContent: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Int>>? = null
     private var fnGdkClipboardReadTextAsync: CPointer<CFunction<(COpaquePointer?, COpaquePointer?, COpaquePointer?, COpaquePointer?) -> Unit>>? = null
     private var fnGdkClipboardReadTextFinish: CPointer<CFunction<(COpaquePointer?, COpaquePointer?, CPointer<COpaquePointerVar>?) -> CPointer<ByteVar>?>>? = null
     private var fnGdkRgbaFree: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
@@ -608,12 +629,18 @@ internal object Gtk4DynamicBindings {
     private var fnGDateTimeUnref: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
     private var fnGMenuNew: CPointer<CFunction<() -> COpaquePointer?>>? = null
     private var fnGMenuAppend: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, CPointer<ByteVar>?) -> Unit>>? = null
+    private var fnGMenuAppendSection: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, COpaquePointer?) -> Unit>>? = null
     private var fnGMenuAppendSubmenu: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, COpaquePointer?) -> Unit>>? = null
+    private var fnGMenuModelGetNItems: CPointer<CFunction<(COpaquePointer?) -> Int>>? = null
     private var fnGMenuRemoveAll: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
     private var fnGSimpleActionGroupNew: CPointer<CFunction<() -> COpaquePointer?>>? = null
     private var fnGSimpleActionNew: CPointer<CFunction<(CPointer<ByteVar>?, COpaquePointer?) -> COpaquePointer?>>? = null
     private var fnGActionMapAddAction: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = null
+    private var fnGrapheneMatrixAlloc: CPointer<CFunction<() -> COpaquePointer?>>? = null
+    private var fnGrapheneMatrixFree: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
     private var fnGrapheneMatrixInitFromFloat: CPointer<CFunction<(COpaquePointer?, CPointer<FloatVar>?) -> COpaquePointer?>>? = null
+    private var fnGrapheneVec4Alloc: CPointer<CFunction<() -> COpaquePointer?>>? = null
+    private var fnGrapheneVec4Free: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
     private var fnGrapheneVec4Init: CPointer<CFunction<(COpaquePointer?, Float, Float, Float, Float) -> COpaquePointer?>>? = null
     private var fnCairoClipPreserve: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
     private var fnCairoSetDash: CPointer<CFunction<(COpaquePointer?, CPointer<DoubleVar>?, Int, Double) -> Unit>>? = null
@@ -684,6 +711,15 @@ internal object Gtk4DynamicBindings {
             fnGtkWindowSetResizable = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_window_set_resizable")?.reinterpret()
             fnGtkWindowSetDecorated = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_window_set_decorated")?.reinterpret()
             fnGtkWindowSetHideOnClose = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_window_set_hide_on_close")?.reinterpret()
+            fnGtkWindowGetFocus = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_window_get_focus")?.reinterpret()
+            fnGtkTextGetType = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_text_get_type")?.reinterpret()
+            fnGtkEntryGetType = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_entry_get_type")?.reinterpret()
+            fnGtkTextViewGetType = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_text_view_get_type")?.reinterpret()
+            fnGtkSearchEntryGetType = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_search_entry_get_type")?.reinterpret()
+            fnGtkPasswordEntryGetType = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_password_entry_get_type")?.reinterpret()
+            fnGtkEditableGetType = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_editable_get_type")?.reinterpret()
+            fnGtkEditableGetEditable = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_editable_get_editable")?.reinterpret()
+            fnGtkTextViewGetEditable = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_text_view_get_editable")?.reinterpret()
             fnGtkWidgetGetRealized = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_widget_get_realized")?.reinterpret()
             fnGtkWidgetGetNative = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_widget_get_native")?.reinterpret()
             fnGtkNativeGetSurface = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_native_get_surface")?.reinterpret()
@@ -816,6 +852,7 @@ internal object Gtk4DynamicBindings {
             fnGdkMonitorGetGeometry = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_monitor_get_geometry")?.reinterpret()
             fnGdkMonitorGetRefreshRate = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_monitor_get_refresh_rate")?.reinterpret()
             fnGdkClipboardSetText = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_clipboard_set_text")?.reinterpret()
+            fnGdkClipboardSetContent = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_clipboard_set_content")?.reinterpret()
             fnGdkClipboardReadTextAsync = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_clipboard_read_text_async")?.reinterpret()
             fnGdkClipboardReadTextFinish = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_clipboard_read_text_finish")?.reinterpret()
             fnGdkRgbaFree = LinuxDynamicLibraryLoader.symbol(gtk, "gdk_rgba_free")?.reinterpret()
@@ -1137,7 +1174,9 @@ internal object Gtk4DynamicBindings {
         if (gio != null) {
             fnGMenuNew = LinuxDynamicLibraryLoader.symbol(gio, "g_menu_new")?.reinterpret()
             fnGMenuAppend = LinuxDynamicLibraryLoader.symbol(gio, "g_menu_append")?.reinterpret()
+            fnGMenuAppendSection = LinuxDynamicLibraryLoader.symbol(gio, "g_menu_append_section")?.reinterpret()
             fnGMenuAppendSubmenu = LinuxDynamicLibraryLoader.symbol(gio, "g_menu_append_submenu")?.reinterpret()
+            fnGMenuModelGetNItems = LinuxDynamicLibraryLoader.symbol(gio, "g_menu_model_get_n_items")?.reinterpret()
             fnGMenuRemoveAll = LinuxDynamicLibraryLoader.symbol(gio, "g_menu_remove_all")?.reinterpret()
             fnGSimpleActionGroupNew = LinuxDynamicLibraryLoader.symbol(gio, "g_simple_action_group_new")?.reinterpret()
             fnGSimpleActionNew = LinuxDynamicLibraryLoader.symbol(gio, "g_simple_action_new")?.reinterpret()
@@ -1145,7 +1184,11 @@ internal object Gtk4DynamicBindings {
         }
 
         if (graphene != null) {
+            fnGrapheneMatrixAlloc = LinuxDynamicLibraryLoader.symbol(graphene, "graphene_matrix_alloc")?.reinterpret()
+            fnGrapheneMatrixFree = LinuxDynamicLibraryLoader.symbol(graphene, "graphene_matrix_free")?.reinterpret()
             fnGrapheneMatrixInitFromFloat = LinuxDynamicLibraryLoader.symbol(graphene, "graphene_matrix_init_from_float")?.reinterpret()
+            fnGrapheneVec4Alloc = LinuxDynamicLibraryLoader.symbol(graphene, "graphene_vec4_alloc")?.reinterpret()
+            fnGrapheneVec4Free = LinuxDynamicLibraryLoader.symbol(graphene, "graphene_vec4_free")?.reinterpret()
             fnGrapheneVec4Init = LinuxDynamicLibraryLoader.symbol(graphene, "graphene_vec4_init")?.reinterpret()
         }
 
@@ -1262,6 +1305,16 @@ internal object Gtk4DynamicBindings {
     fun gtkWindowIsFullscreen(win: COpaquePointer): Boolean = (fnGtkWindowIsFullscreen?.invoke(win) ?: 0) != 0
     fun gtkWindowIsMaximized(win: COpaquePointer): Boolean = (fnGtkWindowIsMaximized?.invoke(win) ?: 0) != 0
     fun gtkWindowIsActive(win: COpaquePointer): Boolean = (fnGtkWindowIsActive?.invoke(win) ?: 0) != 0
+    fun gtkWindowGetFocus(win: COpaquePointer): COpaquePointer? = fnGtkWindowGetFocus?.invoke(win)
+    fun gtkTextGetType(): ULong = fnGtkTextGetType?.invoke() ?: 0uL
+    fun gtkEntryGetType(): ULong = fnGtkEntryGetType?.invoke() ?: 0uL
+    fun gtkTextViewGetType(): ULong = fnGtkTextViewGetType?.invoke() ?: 0uL
+    fun gtkSearchEntryGetType(): ULong = fnGtkSearchEntryGetType?.invoke() ?: 0uL
+    fun gtkPasswordEntryGetType(): ULong = fnGtkPasswordEntryGetType?.invoke() ?: 0uL
+    fun gtkEditableGetType(): ULong = fnGtkEditableGetType?.invoke() ?: 0uL
+    fun gtkEditableGetEditable(editable: COpaquePointer): Boolean = (fnGtkEditableGetEditable?.invoke(editable) ?: 1) != 0
+    fun gtkTextViewGetEditable(textView: COpaquePointer): Boolean = (fnGtkTextViewGetEditable?.invoke(textView) ?: 1) != 0
+
     fun gtkEventControllerGetCurrentEvent(controller: COpaquePointer?): COpaquePointer? =
         controller?.let { fnGtkEventControllerGetCurrentEvent?.invoke(it) }
     fun gtkWindowShowWindowMenu(win: COpaquePointer, gdkEvent: COpaquePointer?): Boolean {
@@ -1271,6 +1324,12 @@ internal object Gtk4DynamicBindings {
         if (toplevelType == 0uL || !LinuxGlibGioBindings.typeCheckInstanceIsA(surface, toplevelType)) return false
         return (fnGdkToplevelShowWindowMenu?.invoke(surface, ev) ?: 0) != 0
     }
+    fun isGdkToplevel(surface: COpaquePointer?): Boolean {
+        if (surface == null) return false
+        val toplevelType = fnGdkToplevelGetType?.invoke() ?: 0uL
+        return toplevelType != 0uL && LinuxGlibGioBindings.typeCheckInstanceIsA(surface, toplevelType)
+    }
+
     fun gtkWindowSurface(win: COpaquePointer): COpaquePointer? {
         if ((fnGtkWidgetGetRealized?.invoke(win) ?: 0) == 0) return null
         val native = fnGtkWidgetGetNative?.invoke(win) ?: win
@@ -1331,7 +1390,7 @@ internal object Gtk4DynamicBindings {
             val display = fnGtkWidgetGetDisplay?.invoke(win) ?: fnGdkDisplayGetDefault?.invoke()
             val provider = fnGtkCssProviderNew?.invoke()
             if (display != null && provider != null && fnGtkCssProviderLoadFromData != null && fnGtkStyleContextAddProviderForDisplay != null) {
-                val css = "window.genericui-undecorated-rect, window.genericui-undecorated-rect decoration { border-radius: 0px; }"
+                val css = UNDECORATED_RECT_CSS
                 fnGtkCssProviderLoadFromData?.invoke(provider, css.cstr.ptr, -1L)
                 fnGtkStyleContextAddProviderForDisplay?.invoke(display, provider, GTK_STYLE_PROVIDER_PRIORITY_USER)
                 LinuxGlibGioBindings.objectUnref(provider)
@@ -1503,14 +1562,67 @@ internal object Gtk4DynamicBindings {
             LinuxGlibGioBindings.objectUnref(mon)
         }
     }
+    private class ClipboardReadState {
+        var done: Boolean = false
+        var text: String? = null
+    }
+
+    fun hasActiveClipboardDisplay(): Boolean {
+        if (!ensureGtkInitialized()) return false
+        val dpy = fnGdkDisplayGetDefault?.invoke() ?: return false
+        return gdkDisplayGetClipboard(dpy) != null
+    }
+
     fun gdkClipboardSetText(clipboard: COpaquePointer, text: String) = memScoped { fnGdkClipboardSetText?.invoke(clipboard, text.cstr.ptr) }
 
-    fun trySetDefaultClipboardText(text: String) {
-        if (!ensureGtkInitialized()) return
-        val dpy = fnGdkDisplayGetDefault?.invoke() ?: return
-        val clipboard = gdkDisplayGetClipboard(dpy) ?: return
+    fun trySetDefaultClipboardText(text: String): Boolean {
+        if (!ensureGtkInitialized()) return false
+        val dpy = fnGdkDisplayGetDefault?.invoke() ?: return false
+        val clipboard = gdkDisplayGetClipboard(dpy) ?: return false
         gdkClipboardSetText(clipboard, text)
+        return fnGdkClipboardSetText != null
     }
+
+    fun clearDefaultClipboard(): Boolean {
+        if (!ensureGtkInitialized()) return false
+        val dpy = fnGdkDisplayGetDefault?.invoke() ?: return false
+        val clipboard = gdkDisplayGetClipboard(dpy) ?: return false
+        return (fnGdkClipboardSetContent?.invoke(clipboard, null) ?: 0) != 0
+    }
+
+    fun readDefaultClipboardText(timeoutMs: Long = 1000L): String? {
+        if (!ensureGtkInitialized()) return null
+        val dpy = fnGdkDisplayGetDefault?.invoke() ?: return null
+        val clipboard = gdkDisplayGetClipboard(dpy) ?: return null
+        if (fnGdkClipboardReadTextAsync == null || fnGdkClipboardReadTextFinish == null) return null
+        val state = ClipboardReadState()
+        val ref = StableRef.create(state)
+        val cb = staticCFunction { src: COpaquePointer?, res: COpaquePointer?, userData: COpaquePointer? ->
+            val r = userData?.asStableRef<ClipboardReadState>() ?: return@staticCFunction
+            val s = r.get()
+            try {
+                if (src != null && res != null) {
+                    s.text = gdkClipboardReadTextFinish(src, res)
+                }
+            } finally {
+                s.done = true
+                r.dispose()
+                LinuxGlibGioBindings.mainContextWakeup(LinuxGlibGioBindings.mainContextDefault())
+            }
+        }
+        gdkClipboardReadTextAsync(clipboard, cb, ref.asCPointer())
+        val ctx = LinuxGlibGioBindings.mainContextDefault()
+        val deadline = TimeSource.Monotonic.markNow() + timeoutMs.coerceAtLeast(10L).milliseconds
+        while (!state.done && !deadline.hasPassedNow()) {
+            if (ctx != null) {
+                LinuxGlibGioBindings.mainContextIteration(ctx, false)
+            } else {
+                break
+            }
+        }
+        return state.text
+    }
+
     fun gdkClipboardReadTextAsync(clipboard: COpaquePointer, callback: COpaquePointer, userData: COpaquePointer?) {
         fnGdkClipboardReadTextAsync?.invoke(clipboard, null, callback, userData)
     }
@@ -2439,8 +2551,9 @@ internal object Gtk4DynamicBindings {
         val getStart = fnGtkTextBufferGetStartIter ?: return@memScoped ""
         val getEnd = fnGtkTextBufferGetEndIter ?: return@memScoped ""
         val getText = fnGtkTextBufferGetText ?: return@memScoped ""
-        val startIter = allocArray<ByteVar>(128)
-        val endIter = allocArray<ByteVar>(128)
+        // GtkTextIter is opaque (>= 80 bytes with pointer-aligned fields); use LongVar for 8-byte alignment.
+        val startIter = allocArray<LongVar>(16)
+        val endIter = allocArray<LongVar>(16)
         getStart.invoke(buf, startIter)
         getEnd.invoke(buf, endIter)
         val raw = getText.invoke(buf, startIter, endIter, 1) ?: return@memScoped ""
@@ -2762,9 +2875,16 @@ internal object Gtk4DynamicBindings {
         fnGMenuAppend?.invoke(menu, label?.cstr?.ptr, detailedAction?.cstr?.ptr)
     }
 
+    fun gMenuAppendSection(menu: COpaquePointer, label: String?, section: COpaquePointer) = memScoped {
+        fnGMenuAppendSection?.invoke(menu, label?.cstr?.ptr, section)
+    }
+
     fun gMenuAppendSubmenu(menu: COpaquePointer, label: String?, submenu: COpaquePointer) = memScoped {
         fnGMenuAppendSubmenu?.invoke(menu, label?.cstr?.ptr, submenu)
     }
+
+    fun gMenuModelGetNItems(menuModel: COpaquePointer?): Int =
+        if (menuModel != null) fnGMenuModelGetNItems?.invoke(menuModel) ?: 0 else 0
 
     fun gMenuRemoveAll(menu: COpaquePointer) {
         fnGMenuRemoveAll?.invoke(menu)
@@ -2843,13 +2963,30 @@ internal object Gtk4DynamicBindings {
         fnGtkSnapshotPushRoundedClip?.invoke(snapshot, rect)
     }
 
+    private fun allocAligned16(sizeBytes: ULong): COpaquePointer? = memScoped {
+        val out = alloc<COpaquePointerVar>()
+        if (posix_memalign(out.ptr, 16uL, sizeBytes) == 0) out.value else null
+    }
+
     fun gtkSnapshotPushColorMatrix(snapshot: COpaquePointer, matrix4x5: FloatArray): Boolean {
         if (matrix4x5.size < 20) return false
         val fnPush = fnGtkSnapshotPushColorMatrix ?: return false
-        val matMem = LinuxGlibGioBindings.malloc0(64uL) ?: return false
-        val vecMem = LinuxGlibGioBindings.malloc0(16uL)
+        val fnMatFree = fnGrapheneMatrixFree
+        val fnVecFree = fnGrapheneVec4Free
+        val allocatedMatWithGraphene = fnGrapheneMatrixAlloc != null && fnMatFree != null
+        val allocatedVecWithGraphene = fnGrapheneVec4Alloc != null && fnVecFree != null
+        val matMem = if (allocatedMatWithGraphene) {
+            fnGrapheneMatrixAlloc!!.invoke()
+        } else {
+            allocAligned16(64uL)
+        } ?: return false
+        val vecMem = if (allocatedVecWithGraphene) {
+            fnGrapheneVec4Alloc!!.invoke()
+        } else {
+            allocAligned16(16uL)
+        }
         if (vecMem == null) {
-            LinuxGlibGioBindings.free(matMem)
+            if (allocatedMatWithGraphene) fnMatFree!!.invoke(matMem) else free(matMem)
             return false
         }
         return try {
@@ -2881,8 +3018,8 @@ internal object Gtk4DynamicBindings {
             fnPush.invoke(snapshot, matMem, vecMem)
             true
         } finally {
-            LinuxGlibGioBindings.free(matMem)
-            LinuxGlibGioBindings.free(vecMem)
+            if (allocatedMatWithGraphene) fnMatFree!!.invoke(matMem) else free(matMem)
+            if (allocatedVecWithGraphene) fnVecFree!!.invoke(vecMem) else free(vecMem)
         }
     }
 

@@ -4,6 +4,7 @@ package com.nexustools.genericui.macos
 
 import com.nexustools.genericui.apple.AppleDataBridge
 import com.nexustools.genericui.apple.AppleSvgCoreGraphicsRasterizer
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopContextMenuNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopMenuItemNativeImpl
@@ -13,6 +14,7 @@ import com.nexustools.genericui.desktop.system.DesktopSystemTraySilhouetteTransf
 import com.nexustools.genericui.desktop.system.DesktopSystemTrayTemplateAnalysis
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.codec.LibPngCodec
@@ -20,6 +22,9 @@ import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.net.GenericUiHttpClient
 import com.nexustools.genericui.net.RemoteImageRequiresAsyncLoadException
+import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceID
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.coroutines.Job
 import kotlinx.cinterop.ObjCAction
@@ -54,7 +59,7 @@ import kotlin.math.roundToInt
  * macOS menu bar status item implementation using `NSStatusBar.systemStatusBar`, [NSStatusItem],
  * and [MacosMenuBarBridge].
  */
-class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
+internal class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     isSupported = true,
     defaultIconPath = "tray_icon.png"
 ) {
@@ -323,118 +328,197 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         }
     }
 
-    private fun resolveTrayNsImageAndTemplate(
+    internal fun resolveTrayNsImageAndTemplate(
         pathOrUrl: String?,
         autoTransformToSilhouette: Boolean
     ): Pair<NSImage, Boolean>? {
         val raw = pathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: "tray_icon.png"
+        val isExplicitMacosIcon = explicitMacosIconPath != null && raw == explicitMacosIconPath
+        val forceTemplate = autoTransformToSilhouette || explicitMacosIconPath != null
 
         val isRemoteOrFileUrl = raw.startsWith("http://", ignoreCase = true) ||
             raw.startsWith("https://", ignoreCase = true) ||
             raw.startsWith("file://", ignoreCase = true)
 
-        if (!isRemoteOrFileUrl) {
-            val cleanRel = raw
-                .replace('\\', '/')
-                .trimStart('/')
-                .removePrefix("app/")
-                .removePrefix("gui/")
-                .removePrefix("res/")
-            val exactKey = cleanRel
-                .replace('/', '_')
-                .replace('-', '_')
-                .replace('.', '_')
-                .replace(Regex("_+"), "_")
-                .trim('_')
-
-            val candidateKeys = buildList {
-                if (cleanRel.equals("tray_icon.png", ignoreCase = true) ||
-                    cleanRel.equals("icon.png", ignoreCase = true)
-                ) {
-                    add("tray_icon_svg")
-                    if (exactKey.isNotEmpty()) add(exactKey)
-                    add("tray_icon_png")
-                } else {
-                    if (exactKey.isNotEmpty()) add(exactKey)
-                    if (!cleanRel.contains('/')) {
-                        add("drawable_${exactKey}")
+        val createdFactoryResolver = if (!isRemoteOrFileUrl) GenericUI.activeFactory?.createResourceResolver() else null
+        val factoryResolver = createdFactoryResolver as? MacosResourceResolverImpl
+        val resolver = factoryResolver ?: resourceResolver
+        try {
+            if (!isRemoteOrFileUrl) {
+                val parsedEmbedded = resolver.parseEmbeddedResourceKey(raw)
+                if (parsedEmbedded != null) {
+                    val (group, key) = parsedEmbedded
+                    val embeddedBytes = resolver.lookupEmbeddedResourceBytes(group, key)
+                        ?: resolver.lookupEmbeddedAppBytes(raw)
+                        ?: resolveRegisteredTableBytes(raw, key, resolver)
+                    if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
+                        val isSvg = key.endsWith("_svg", ignoreCase = true) ||
+                            key.endsWith(".svg", ignoreCase = true) ||
+                            isLikelySvgBytes(embeddedBytes)
+                        val decoded = decodeBytesToBuffer(embeddedBytes, isSvg)
+                        if (decoded != null) {
+                            convertBufferToTrayPair(decoded, autoTransformToSilhouette, forceTemplate)?.let { return it }
+                        }
                     }
                 }
-            }.distinct()
 
-            for (key in candidateKeys) {
-                val embeddedBytes = resourceResolver.lookupEmbeddedAppBytes(key) ?: continue
-                if (embeddedBytes.isEmpty()) continue
-                val isSvg = key.endsWith("_svg", ignoreCase = true) || isLikelySvgBytes(embeddedBytes)
-                val decoded = decodeBytesToBuffer(embeddedBytes, isSvg)
-                if (decoded != null) {
-                    convertBufferToTrayPair(decoded, autoTransformToSilhouette)?.let { return it }
+                val cleanRel = raw
+                    .replace('\\', '/')
+                    .trimStart('/')
+                    .removePrefix("app/")
+                    .removePrefix("gui/")
+                    .removePrefix("res/")
+                val strippedSourceRel = cleanRel
+                    .replaceFirst(Regex("^src/[^/]+/resources/"), "")
+                    .trimStart('/')
+                fun toFlatKey(rel: String): String = rel
+                    .replace('/', '_')
+                    .replace('-', '_')
+                    .replace('.', '_')
+                    .replace(Regex("_+"), "_")
+                    .trim('_')
+
+                val exactKey = toFlatKey(cleanRel)
+                val strippedKey = toFlatKey(strippedSourceRel)
+
+                val candidateKeys = buildList {
+                    if (cleanRel.equals("tray_icon.png", ignoreCase = true) ||
+                        cleanRel.equals("icon.png", ignoreCase = true)
+                    ) {
+                        if (explicitMacosIconPath == null) {
+                            add("macos_tray_icon_svg")
+                            add("macos_tray_icon_png")
+                        }
+                        add("tray_icon_svg")
+                        if (cleanRel.equals("icon.png", ignoreCase = true)) {
+                            add("icon_svg")
+                        }
+                        if (exactKey.isNotEmpty()) add(exactKey)
+                        add("tray_icon_png")
+                    } else {
+                        if (exactKey.isNotEmpty()) add(exactKey)
+                        if (strippedKey.isNotEmpty()) add(strippedKey)
+                        if (!strippedSourceRel.contains('/') && strippedKey.isNotEmpty()) {
+                            add("drawable_${strippedKey}")
+                        }
+                    }
+                }.distinct()
+
+                for (key in candidateKeys) {
+                    val embeddedBytes = resolver.lookupEmbeddedAppBytes(key) ?: continue
+                    if (embeddedBytes.isEmpty()) continue
+                    val isSvg = key.endsWith("_svg", ignoreCase = true) || isLikelySvgBytes(embeddedBytes)
+                    val decoded = decodeBytesToBuffer(embeddedBytes, isSvg)
+                    if (decoded != null) {
+                        val isPrebuiltSilhouette = key == "macos_tray_icon_svg" || key == "macos_tray_icon_png"
+                        convertBufferToTrayPair(
+                            buffer = decoded,
+                            autoTransformToSilhouette = if (isPrebuiltSilhouette) false else autoTransformToSilhouette,
+                            forceTemplate = if (isPrebuiltSilhouette) true else forceTemplate
+                        )?.let { return it }
+                    }
                 }
             }
-        }
 
-        val bundlePath = NSBundle.mainBundle.pathForResource(
-            raw.substringBeforeLast('.'),
-            ofType = raw.substringAfterLast('.', "")
-        )
-        val diskCandidate = when {
-            bundlePath != null && NSFileManager.defaultManager.fileExistsAtPath(bundlePath) -> bundlePath
-            NSFileManager.defaultManager.fileExistsAtPath(raw) -> raw
-            raw.startsWith("file://", ignoreCase = true) -> {
-                raw.removePrefix("file://").takeIf { NSFileManager.defaultManager.fileExistsAtPath(it) }
+            val bundlePath = NSBundle.mainBundle.pathForResource(
+                raw.substringBeforeLast('.'),
+                ofType = raw.substringAfterLast('.', "")
+            )
+            val diskCandidate = when {
+                bundlePath != null && NSFileManager.defaultManager.fileExistsAtPath(bundlePath) -> bundlePath
+                NSFileManager.defaultManager.fileExistsAtPath(raw) -> raw
+                raw.startsWith("file://", ignoreCase = true) -> {
+                    raw.removePrefix("file://").takeIf { NSFileManager.defaultManager.fileExistsAtPath(it) }
+                }
+                else -> null
             }
-            else -> null
-        }
 
-        val decodedBuffer: ImageBuffer? = when {
-            diskCandidate != null -> {
-                val nsData = NSData.dataWithContentsOfFile(diskCandidate)
-                val bytes = nsData?.let { AppleDataBridge.nsDataToByteArray(it) }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val isSvg = diskCandidate.lowercase().endsWith(".svg") || isLikelySvgBytes(bytes)
-                    decodeBytesToBuffer(bytes, isSvg)
-                } else {
-                    null
+            val decodedBuffer: ImageBuffer? = when {
+                diskCandidate != null -> {
+                    val nsData = NSData.dataWithContentsOfFile(diskCandidate)
+                    val bytes = nsData?.let { AppleDataBridge.nsDataToByteArray(it) }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val isSvg = diskCandidate.lowercase().endsWith(".svg") || isLikelySvgBytes(bytes)
+                        decodeBytesToBuffer(bytes, isSvg)
+                    } else {
+                        null
+                    }
                 }
-            }
-            else -> {
-                val source = when {
-                    isRemoteOrFileUrl -> ImageSource.fromUrl(raw)
-                    else -> ImageSource.fromResource(raw)
-                }
-                try {
-                    ImageLoader.activeNativeCodec?.decode(
-                        source,
-                        ImageDecodeOptions(
-                            targetWidth = TRAY_SUPERSAMPLE_SIZE,
-                            targetHeight = TRAY_SUPERSAMPLE_SIZE,
-                            antialiasing = true
+                else -> {
+                    val source = when {
+                        isRemoteOrFileUrl -> ImageSource.fromUrl(raw)
+                        else -> ImageSource.fromResource(raw)
+                    }
+                    try {
+                        ImageLoader.activeNativeCodec?.decode(
+                            source,
+                            ImageDecodeOptions(
+                                targetWidth = TRAY_SUPERSAMPLE_SIZE,
+                                targetHeight = TRAY_SUPERSAMPLE_SIZE,
+                                antialiasing = true
+                            )
                         )
-                    )
-                } catch (_: RemoteImageRequiresAsyncLoadException) {
-                    null
+                    } catch (_: RemoteImageRequiresAsyncLoadException) {
+                        null
+                    }
                 }
             }
-        }
 
-        if (decodedBuffer != null) {
-            return convertBufferToTrayPair(decodedBuffer, autoTransformToSilhouette)
-        }
+            if (decodedBuffer != null) {
+                return convertBufferToTrayPair(decodedBuffer, autoTransformToSilhouette, forceTemplate)
+            }
 
-        if (diskCandidate != null) {
-            NSImage(contentsOfFile = diskCandidate)?.let { return it to false }
+            if (diskCandidate != null) {
+                NSImage(contentsOfFile = diskCandidate)?.let { return it to forceTemplate }
+            }
+
+            if (isExplicitMacosIcon) {
+                for (fallbackKey in listOf("macos_tray_icon_svg", "macos_tray_icon_png")) {
+                    val fallbackBytes = resolver.lookupEmbeddedAppBytes(fallbackKey) ?: continue
+                    if (fallbackBytes.isEmpty()) continue
+                    val isSvg = fallbackKey.endsWith("_svg", ignoreCase = true) || isLikelySvgBytes(fallbackBytes)
+                    val decoded = decodeBytesToBuffer(fallbackBytes, isSvg) ?: continue
+                    convertBufferToTrayPair(
+                        buffer = decoded,
+                        autoTransformToSilhouette = false,
+                        forceTemplate = true
+                    )?.let { return it }
+                }
+            }
+            return null
+        } finally {
+            createdFactoryResolver?.dispose()
         }
-        return null
+    }
+
+    private fun resolveRegisteredTableBytes(
+        raw: String,
+        key: String,
+        resolver: MacosResourceResolverImpl
+    ): ByteArray? {
+        val table = Resources.activeTable
+        val matchedId = table.findResourceId(raw)
+            ?: table.findResourceId(key)
+            ?: table.allDrawables().firstOrNull { d ->
+                val id = d.resId
+                id.nativeResourceKey.equals(key, ignoreCase = true) ||
+                    id.flatName.equals(key, ignoreCase = true) ||
+                    id.canonicalStem.equals(key, ignoreCase = true)
+            }?.resId
+            ?: return null
+        return ResourceResolver.getBytes(matchedId)?.takeIf { it.isNotEmpty() }
+            ?: resolver.resolveBytes(matchedId)?.takeIf { it.isNotEmpty() }
     }
 
     private fun convertBufferToTrayPair(
         buffer: ImageBuffer,
-        autoTransformToSilhouette: Boolean
+        autoTransformToSilhouette: Boolean,
+        forceTemplate: Boolean = autoTransformToSilhouette || explicitMacosIconPath != null
     ): Pair<NSImage, Boolean>? {
-        val processed = if (autoTransformToSilhouette) {
-            DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(buffer)
-        } else {
-            buffer
+        val processed = when {
+            autoTransformToSilhouette -> DesktopSystemTraySilhouetteTransformer.toMacosTemplateSilhouette(buffer)
+            forceTemplate -> MacosAppKitAppearance.toMonochromeAlphaMask(buffer)
+            else -> buffer
         }
         val (w2x, h2x) = aspectFitDimensions(processed.width, processed.height, TRAY_RETINA_2X_SIZE)
         val (w1x, h1x) = aspectFitDimensions(processed.width, processed.height, TRAY_POINT_SIZE)
@@ -454,7 +538,7 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             imageBufferToNsImage(buf2x)
         } ?: return null
 
-        val isTemplate = if (autoTransformToSilhouette) {
+        val isTemplate = if (forceTemplate) {
             true
         } else {
             DesktopSystemTrayTemplateAnalysis.shouldTreatAsTemplateImage(buf2x)
@@ -485,10 +569,9 @@ class MacosSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         return ImageLoader.activeNativeCodec?.decode(
             ImageSource.fromBytes(bytes),
             ImageDecodeOptions(antialiasing = true)
-        ) ?: try {
-            LibPngCodec.decode(bytes)
-        } catch (_: Throwable) {
-            null
+        ) ?: when (ImageFormat.detectFromHeader(bytes)) {
+            ImageFormat.PNG -> LibPngCodec.decode(bytes)
+            else -> null
         }
     }
 

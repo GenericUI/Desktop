@@ -4,26 +4,21 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
 import com.nexustools.genericui.system.WakeLockKind
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.wcstr
-import platform.windows.CRITICAL_SECTION
 import platform.windows.CloseHandle
 import platform.windows.CreateEventW
 import platform.windows.CreateThread
 import platform.windows.ES_CONTINUOUS
 import platform.windows.ES_DISPLAY_REQUIRED
 import platform.windows.ES_SYSTEM_REQUIRED
-import platform.windows.EnterCriticalSection
 import platform.windows.HANDLE
 import platform.windows.INVALID_HANDLE_VALUE
-import platform.windows.InitializeCriticalSection
-import platform.windows.LeaveCriticalSection
 import platform.windows.POWER_REQUEST_CONTEXT_SIMPLE_STRING
 import platform.windows.POWER_REQUEST_CONTEXT_VERSION
 import platform.windows.PowerClearRequest
@@ -72,9 +67,7 @@ private val win32SystemWakeKeeperProc = staticCFunction { param: COpaquePointer?
  */
 internal class WindowsScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
 
-    private val lockPtr: CPointer<CRITICAL_SECTION> = nativeHeap.alloc<CRITICAL_SECTION>().also {
-        InitializeCriticalSection(it.ptr)
-    }.ptr
+    private val lock = KNodePlatformLock()
 
     private var powerRequestHandle: HANDLE? = null
     private var displayRequestActive: Boolean = false
@@ -205,12 +198,5 @@ internal class WindowsScreenWakeLockNativeImpl : ScreenWakeLockNativeImpl {
         }
     }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        EnterCriticalSection(lockPtr)
-        try {
-            return block()
-        } finally {
-            LeaveCriticalSection(lockPtr)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }

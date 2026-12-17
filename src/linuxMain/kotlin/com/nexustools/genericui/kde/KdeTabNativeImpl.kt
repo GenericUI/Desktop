@@ -15,7 +15,7 @@ import kotlinx.coroutines.Job
  * Retained KDE tab item descriptor syncing title, icon, closable, dirty, pinned, badge, selection,
  * and custom tab header components with its owning [KdeTabContainerNativeImpl].
  */
-open class KdeTabNativeImpl(
+internal open class KdeTabNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QTabBar_Tab"),
     closable: Boolean = false
 ) : DesktopTabNativeImpl<KdeWidgetHandle>(nativeWidget, closable) {

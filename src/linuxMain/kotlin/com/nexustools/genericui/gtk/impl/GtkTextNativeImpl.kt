@@ -17,6 +17,7 @@ import com.nexustools.genericui.gtk.widget.GtkSurfaceRenderHelper
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
 import com.nexustools.genericui.linux.style.LinuxStyledSurfaceHelper
 import com.nexustools.genericui.style.css.CssCursorValue
+import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.CssTransform
 import kotlinx.cinterop.COpaquePointer
 import kotlin.math.ceil
@@ -27,7 +28,7 @@ import kotlin.math.roundToInt
  * Retained GTK4 text/typography node mounting a `GtkLabel` with Pango typography/ellipsize/wrap,
  * or swapping seamlessly to a custom-painted pill/rounded [GtkBadgeWidget] when [isBadgeRole] holds.
  */
-class GtkTextNativeImpl(
+internal class GtkTextNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkLabel"),
     tagName: String = "span",
     classPrefix: String = ""
@@ -103,7 +104,7 @@ class GtkTextNativeImpl(
         }
         val computed = getComputedStyle()
         val maxLines = getMaxLines()
-        val overflow = getTextOverflow() ?: computed?.textOverflow
+        val overflow = styleSnapshot.textOverflow ?: computed?.textOverflow
         val singleLine = maxLines == 1 || overflow == TextOverflow.ELLIPSIS
         Gtk4DynamicBindings.gtkLabelSetWrap(ptr, !singleLine)
         Gtk4DynamicBindings.gtkLabelSetWrapMode(ptr, Gtk4DynamicBindings.PANGO_WRAP_WORD_CHAR)
@@ -113,11 +114,10 @@ class GtkTextNativeImpl(
             else Gtk4DynamicBindings.PANGO_ELLIPSIZE_NONE
         )
 
-        val alignToken = computed?.textAlign?.trim()?.lowercase()
-        val align = getTextAlignment()
-        val xAlign = when {
-            align == TextAlignment.CENTER || alignToken == "center" -> 0.5f
-            align == TextAlignment.END || alignToken == "right" || alignToken == "end" -> 1f
+        val align = styleSnapshot.textAlignment ?: computed?.textAlign
+        val xAlign = when (align) {
+            TextAlignment.CENTER -> 0.5f
+            TextAlignment.END -> 1f
             else -> 0f
         }
         Gtk4DynamicBindings.gtkLabelSetXalign(ptr, xAlign)
@@ -154,8 +154,14 @@ class GtkTextNativeImpl(
     }
 
     private fun resolvedFontSizePx(): Float? {
-        val attrSize = nativeWidget.attributes["fontSizePx"] as? Float
-        if (attrSize != null && attrSize > 0f) return attrSize
+        if (acceptsTypographyStyles()) {
+            val (vpW, vpH) = resolveViewportSizePx()
+            val vpCtx = CssResolveContext(viewportWidthPx = vpW, viewportHeightPx = vpH)
+            lastComponentStyle?.fontSize?.takeIf { it.dependsOnViewport() }?.resolvePx(vpCtx)?.takeIf { it > 0f }?.let { return it }
+            getComputedStyle()?.fontSize?.takeIf { it.dependsOnViewport() }?.resolvePx(vpCtx)?.takeIf { it > 0f }?.let { return it }
+            val attrSize = nativeWidget.attributes["fontSizePx"] as? Float
+            if (attrSize != null && attrSize > 0f) return attrSize
+        }
         val tag = (nativeWidget.attributes["tagName"] as? String)?.lowercase()
         return when (tag) {
             "h1" -> 32f
@@ -170,11 +176,13 @@ class GtkTextNativeImpl(
     }
 
     private fun resolvedFontWeight(): Int {
-        (nativeWidget.attributes["fontWeight"] as? Int)?.let { return it }
-        getComputedStyle()?.fontWeightNumeric?.let { return it }
-        val strW = (nativeWidget.attributes["fontWeight"] as? String)?.trim()?.uppercase()
-        if (strW == "BOLD" || strW == "700") return 700
-        if (strW == "SEMIBOLD" || strW == "SEMI_BOLD" || strW == "600") return 600
+        if (acceptsTypographyStyles()) {
+            (nativeWidget.attributes["fontWeight"] as? Int)?.let { return it }
+            getComputedStyle()?.fontWeightNumeric?.let { return it }
+            val strW = (nativeWidget.attributes["fontWeight"] as? String)?.trim()?.uppercase()
+            if (strW == "BOLD" || strW == "700") return 700
+            if (strW == "SEMIBOLD" || strW == "SEMI_BOLD" || strW == "600") return 600
+        }
         val tag = (nativeWidget.attributes["tagName"] as? String)?.lowercase()
         return when (tag) {
             "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b" -> 700
@@ -224,6 +232,8 @@ class GtkTextNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         checkRoleSwapAndRefresh()
         GtkWidgetLifecycleBridge.onStyleSynced(this)

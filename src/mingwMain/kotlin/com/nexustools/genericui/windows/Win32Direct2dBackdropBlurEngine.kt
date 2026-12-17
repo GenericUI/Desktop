@@ -1,13 +1,11 @@
-@file:OptIn(
-    kotlinx.cinterop.ExperimentalForeignApi::class,
-    kotlin.concurrent.atomics.ExperimentalAtomicApi::class
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssFilterColorMatrix
 import com.nexustools.genericui.style.css.FastBackdropBlurKernel
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -38,8 +36,6 @@ import platform.windows.GetModuleHandleW
 import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryW
-import platform.windows.SwitchToThread
-import kotlin.concurrent.atomics.AtomicInt
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -59,17 +55,8 @@ import kotlin.math.sqrt
  */
 object Win32Direct2dBackdropBlurEngine {
 
-    private val lockState = AtomicInt(0)
-    private inline fun <T> withEngineLock(block: () -> T): T {
-        while (!lockState.compareAndSet(0, 1)) {
-            SwitchToThread()
-        }
-        try {
-            return block()
-        } finally {
-            lockState.store(0)
-        }
-    }
+    private val engineLock = KNodePlatformLock()
+    private inline fun <T> withEngineLock(block: () -> T): T = engineLock.withLock(block)
     private var initAttempted = false
     private var gpuAvailable = false
 
@@ -822,35 +809,28 @@ object Win32Direct2dBackdropBlurEngine {
             val srcRow = (py - capY0) * capW
             for (px in x0 until x1) {
                 val filteredWord = subArgb[srcRow + (px - capX0)]
-                val rawFa = (filteredWord ushr 24) and 0xFF
-                val fa = if (effOp255 >= 255) rawFa else ((rawFa * effOp255 + 127) / 255)
-                if (fa >= 255) {
+                if (effOp255 >= 255) {
                     wordsPtr[dstRow + px] = filteredWord.toUInt()
-                } else if (fa > 0) {
+                } else {
                     val orig = wordsPtr[dstRow + px].toInt()
-                    val da = (orig ushr 24) and 0xFF
-                    if (da <= 0) {
-                        wordsPtr[dstRow + px] = ((fa shl 24) or (filteredWord and 0x00FFFFFF)).toUInt()
-                    } else {
-                        val or = (orig ushr 16) and 0xFF
-                        val og = (orig ushr 8) and 0xFF
-                        val ob = orig and 0xFF
-                        val fr = (filteredWord ushr 16) and 0xFF
-                        val fg = (filteredWord ushr 8) and 0xFF
-                        val fb = filteredWord and 0xFF
-                        val invA = 255 - fa
-                        val outA = (fa + (da * invA + 127) / 255).coerceIn(1, 255)
-                        val outR = (fr * fa + (or * da * invA + 127) / 255 + outA / 2) / outA
-                        val outG = (fg * fa + (og * da * invA + 127) / 255 + outA / 2) / outA
-                        val outB = (fb * fa + (ob * da * invA + 127) / 255 + outA / 2) / outA
-                        wordsPtr[dstRow + px] =
-                            (outA.coerceIn(0, 255).toUInt() shl 24) or
-                                (outR.coerceIn(0, 255).toUInt() shl 16) or
-                                (outG.coerceIn(0, 255).toUInt() shl 8) or
-                                outB.coerceIn(0, 255).toUInt()
-                    }
-                } else if (effOp255 >= 255) {
-                    wordsPtr[dstRow + px] = 0u
+                    val oa = (orig ushr 24) and 0xFF
+                    val or = (orig ushr 16) and 0xFF
+                    val og = (orig ushr 8) and 0xFF
+                    val ob = orig and 0xFF
+                    val fa = (filteredWord ushr 24) and 0xFF
+                    val fr = (filteredWord ushr 16) and 0xFF
+                    val fg = (filteredWord ushr 8) and 0xFF
+                    val fb = filteredWord and 0xFF
+                    val invOp = 255 - effOp255
+                    val outA = (fa * effOp255 + oa * invOp + 127) / 255
+                    val outR = (fr * effOp255 + or * invOp + 127) / 255
+                    val outG = (fg * effOp255 + og * invOp + 127) / 255
+                    val outB = (fb * effOp255 + ob * invOp + 127) / 255
+                    wordsPtr[dstRow + px] =
+                        (outA.coerceIn(0, 255).toUInt() shl 24) or
+                            (outR.coerceIn(0, 255).toUInt() shl 16) or
+                            (outG.coerceIn(0, 255).toUInt() shl 8) or
+                            outB.coerceIn(0, 255).toUInt()
                 }
             }
         }

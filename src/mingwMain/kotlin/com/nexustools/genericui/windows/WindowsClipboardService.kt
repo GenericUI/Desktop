@@ -3,30 +3,24 @@
 package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.system.ClipboardService
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
-import kotlinx.cinterop.nativeHeap
-import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKStringFromUtf16
 import kotlinx.cinterop.usePinned
 import platform.posix.memcpy
 import platform.windows.CF_UNICODETEXT
-import platform.windows.CRITICAL_SECTION
 import platform.windows.CloseClipboard
 import platform.windows.EmptyClipboard
-import platform.windows.EnterCriticalSection
 import platform.windows.GMEM_MOVEABLE
 import platform.windows.GetClipboardData
 import platform.windows.GlobalAlloc
 import platform.windows.GlobalFree
 import platform.windows.GlobalLock
 import platform.windows.GlobalUnlock
-import platform.windows.InitializeCriticalSection
-import platform.windows.LeaveCriticalSection
 import platform.windows.OpenClipboard
 import platform.windows.SetClipboardData
 import platform.windows.Sleep
@@ -38,9 +32,7 @@ import platform.windows.Sleep
  */
 internal class WindowsClipboardService : ClipboardService {
 
-    private val lockPtr: CPointer<CRITICAL_SECTION> = nativeHeap.alloc<CRITICAL_SECTION>().also {
-        InitializeCriticalSection(it.ptr)
-    }.ptr
+    private val lock = KNodePlatformLock()
 
     private var fallbackBuffer: String? = null
     private var lastWriteSyncedToWin32: Boolean = true
@@ -138,12 +130,5 @@ internal class WindowsClipboardService : ClipboardService {
         return false
     }
 
-    private inline fun <T> withLock(block: () -> T): T {
-        EnterCriticalSection(lockPtr)
-        try {
-            return block()
-        } finally {
-            LeaveCriticalSection(lockPtr)
-        }
-    }
+    private inline fun <T> withLock(block: () -> T): T = lock.withLock(block)
 }

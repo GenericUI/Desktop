@@ -149,7 +149,7 @@ class MacosNativeFactory : NativeFactory {
     }
 
     init {
-        DesktopImageCodecHooks.install(backendName)
+        DesktopImageCodecHooks.installLocalResourceReader()
         ImageLoader.activeNativeCodec = imageCodec
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
             createInteractiveSurfaceDescriptor(role)
@@ -195,10 +195,20 @@ class MacosNativeFactory : NativeFactory {
         MacosToolPaletteNativeImpl(MacosViewHandle("NSView_ToolPalette"))
 
     override fun createContainer(classPrefix: String): ContainerNativeImpl<*> =
-        MacosContainerNativeImpl(MacosViewHandle("NSView_Container"), classPrefix, "div")
+        createContainer(classPrefix, "div")
 
     override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> =
-        MacosContainerNativeImpl(MacosViewHandle("NSView_Container"), classPrefix, tagName)
+        if (isCardContainer(classPrefix, tagName)) {
+            MacosCardNativeImpl(MacosViewHandle("NSGlassEffectView_Card"), classPrefix, tagName)
+        } else {
+            MacosContainerNativeImpl(MacosViewHandle("NSView_Container"), classPrefix, tagName)
+        }
+
+    private fun isCardContainer(classPrefix: String, tagName: String): Boolean {
+        val normalizedTag = tagName.trim().lowercase()
+        if (normalizedTag == "genericui:card" || normalizedTag == "card") return true
+        return classPrefix.trim().lowercase().split(' ', '\t', '\n', '\r').any { it == "card" }
+    }
 
     override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =
         MacosStyledContainerNativeImpl(MacosViewHandle("NSView_StyledContainer"), classPrefix, tagName)

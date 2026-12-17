@@ -23,7 +23,7 @@ import kotlinx.cinterop.staticCFunction
 /**
  * Retained GTK4 dock group mounting a `GtkNotebook` for tabbed panels and switching pages cleanly.
  */
-class GtkDockGroupNativeImpl(
+internal class GtkDockGroupNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkNotebook_DockGroup")
 ) : DesktopDockGroupNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -128,6 +128,8 @@ class GtkDockGroupNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun dispose() {

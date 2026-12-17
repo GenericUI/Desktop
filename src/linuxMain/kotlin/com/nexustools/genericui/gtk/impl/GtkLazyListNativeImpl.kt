@@ -30,7 +30,7 @@ import kotlin.math.roundToInt
  * Retained GTK4 virtualized list mounting a `GtkScrolledWindow` over an inner virtual-extent
  * `GtkBox`, attaching and recycling ONLY visible-window item `GtkWidget*`s on scroll.
  */
-class GtkLazyListNativeImpl(
+internal class GtkLazyListNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkListView")
 ) : DesktopLazyListNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -167,6 +167,8 @@ class GtkLazyListNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun dispose() {

@@ -98,6 +98,29 @@ class MacosOverflowScrollSupport(
     private var documentView: MacosOverflowDocumentView? = null
     private var boundsObserver: MacosOverflowClipObserver? = null
     private var suppressClipSync: Boolean = false
+    private var lastConfiguredHostView: NSView? = null
+    private var lastConfiguredClip: Boolean? = null
+    private var lastSvRef: NSScrollView? = null
+    private var lastSvViewW: Double = -1.0
+    private var lastSvViewH: Double = -1.0
+    private var lastSvDocW: Double = -1.0
+    private var lastSvDocH: Double = -1.0
+    private var lastSvNeedV: Boolean? = null
+    private var lastSvNeedH: Boolean? = null
+    private var lastSvAutohide: Boolean? = null
+    private var scrollDirty: Boolean = true
+
+    private fun resetScrollViewCache() {
+        lastSvRef = null
+        lastSvViewW = -1.0
+        lastSvViewH = -1.0
+        lastSvDocW = -1.0
+        lastSvDocH = -1.0
+        lastSvNeedV = null
+        lastSvNeedH = null
+        lastSvAutohide = null
+        scrollDirty = true
+    }
 
     fun clipsOverflow(): Boolean =
         overflowX != OverflowBehavior.VISIBLE || overflowY != OverflowBehavior.VISIBLE
@@ -126,9 +149,11 @@ class MacosOverflowScrollSupport(
         overflowX = nextX
         overflowY = nextY
         if (nextX == OverflowBehavior.CLIP || nextX == OverflowBehavior.VISIBLE) {
+            if (scrollX != 0) scrollDirty = true
             scrollX = 0
         }
         if (nextY == OverflowBehavior.CLIP || nextY == OverflowBehavior.VISIBLE) {
+            if (scrollY != 0) scrollDirty = true
             scrollY = 0
         }
         owner.setStoredScrollPosition(scrollX, scrollY, fireListener = true)
@@ -144,10 +169,31 @@ class MacosOverflowScrollSupport(
         nextContentW: Int,
         nextContentH: Int
     ) {
-        viewportW = viewW.coerceAtLeast(0)
-        viewportH = viewH.coerceAtLeast(0)
-        contentW = max(viewportW, nextContentW.coerceAtLeast(0))
-        contentH = max(viewportH, nextContentH.coerceAtLeast(0))
+        val nextViewportW = viewW.coerceAtLeast(0)
+        val nextViewportH = viewH.coerceAtLeast(0)
+        val nextCappedW = max(nextViewportW, nextContentW.coerceAtLeast(0))
+        val nextCappedH = max(nextViewportH, nextContentH.coerceAtLeast(0))
+        val unchanged = viewportW == nextViewportW &&
+            viewportH == nextViewportH &&
+            contentW == nextCappedW &&
+            contentH == nextCappedH
+        if (unchanged &&
+            !scrollDirty &&
+            (hostView == null ||
+                (!usesScrollView() &&
+                    scrollView == null &&
+                    isSameObjcObject(lastConfiguredHostView, hostView) &&
+                    lastConfiguredClip == clipsOverflow()) ||
+                (usesScrollView() &&
+                    scrollView != null &&
+                    isSameObjcObject(lastSvRef, scrollView)))
+        ) {
+            return
+        }
+        viewportW = nextViewportW
+        viewportH = nextViewportH
+        contentW = nextCappedW
+        contentH = nextCappedH
 
         val maxX = max(0, contentW - viewportW)
         val maxY = max(0, contentH - viewportH)
@@ -156,6 +202,7 @@ class MacosOverflowScrollSupport(
         if (nextX != scrollX || nextY != scrollY) {
             scrollX = nextX
             scrollY = nextY
+            scrollDirty = true
             owner.setStoredScrollPosition(scrollX, scrollY, fireListener = true)
         }
         if (hostView != null && MacosAppKitDispatch.isMainThread()) {
@@ -172,6 +219,7 @@ class MacosOverflowScrollSupport(
         scrollX = targetX
         scrollY = targetY
         if (changed) {
+            scrollDirty = true
             owner.setStoredScrollPosition(scrollX, scrollY, fireListener = true)
         }
         if (hostView != null && MacosAppKitDispatch.isMainThread()) {
@@ -194,44 +242,107 @@ class MacosOverflowScrollSupport(
 
     fun syncViewConfiguration(hostView: NSView) {
         val clip = clipsOverflow()
+        if (!usesScrollView() &&
+            scrollView == null &&
+            isSameObjcObject(lastConfiguredHostView, hostView) &&
+            lastConfiguredClip == clip
+        ) {
+            return
+        }
         hostView.setWantsLayer(true)
-        hostView.layer?.masksToBounds = clip
+        val layer = hostView.layer
+        layer?.masksToBounds = clip
 
         if (usesScrollView()) {
+            lastConfiguredHostView = null
+            lastConfiguredClip = null
             val sv = ensureScrollView(hostView)
             val doc = documentView ?: return
             val (bw, bh) = hostView.bounds.useContents { size.width to size.height }
             val vw = if (bw > 0.0) bw else viewportW.toDouble().coerceAtLeast(0.0)
             val vh = if (bh > 0.0) bh else viewportH.toDouble().coerceAtLeast(0.0)
-            sv.setFrame(NSMakeRect(0.0, 0.0, vw, vh))
+            val svSame = isSameObjcObject(lastSvRef, sv)
+            var scrollerConfigChanged = !svSame
+            var geometryChanged = !svSame
+
+            val svFrameMatches = svSame && sv.frame.useContents {
+                abs(origin.x) < 0.01 &&
+                    abs(origin.y) < 0.01 &&
+                    abs(size.width - vw) < 0.01 &&
+                    abs(size.height - vh) < 0.01
+            }
+            if (!svFrameMatches) {
+                sv.setFrame(NSMakeRect(0.0, 0.0, vw, vh))
+                lastSvViewW = vw
+                lastSvViewH = vh
+                geometryChanged = true
+            } else if (!svSame || vw != lastSvViewW || vh != lastSvViewH) {
+                lastSvViewW = vw
+                lastSvViewH = vh
+            }
 
             val needV = overflowY == OverflowBehavior.SCROLL || (overflowY == OverflowBehavior.AUTO && contentH > vh + 0.5)
             val needH = overflowX == OverflowBehavior.SCROLL || (overflowX == OverflowBehavior.AUTO && contentW > vw + 0.5)
-            sv.setHasVerticalScroller(needV)
-            sv.setHasHorizontalScroller(needH)
-            sv.setAutohidesScrollers(overflowX != OverflowBehavior.SCROLL && overflowY != OverflowBehavior.SCROLL)
-            doc.setFrame(
-                NSMakeRect(
-                    0.0,
-                    0.0,
-                    max(vw, contentW.toDouble()),
-                    max(vh, contentH.toDouble())
-                )
-            )
-            sv.tile()
-            val clipView = sv.contentView()
-            val (curX, curY) = clipView.bounds.useContents { origin.x to origin.y }
-            if (abs(curX - scrollX.toDouble()) > 0.5 || abs(curY - scrollY.toDouble()) > 0.5) {
-                suppressClipSync = true
-                try {
-                    clipView.scrollToPoint(NSMakePoint(scrollX.toDouble(), scrollY.toDouble()))
-                } finally {
-                    suppressClipSync = false
-                }
+            val autohide = overflowX != OverflowBehavior.SCROLL && overflowY != OverflowBehavior.SCROLL
+            if (!svSame || lastSvNeedV != needV) {
+                sv.setHasVerticalScroller(needV)
+                lastSvNeedV = needV
+                scrollerConfigChanged = true
             }
-            sv.reflectScrolledClipView(clipView)
+            if (!svSame || lastSvNeedH != needH) {
+                sv.setHasHorizontalScroller(needH)
+                lastSvNeedH = needH
+                scrollerConfigChanged = true
+            }
+            if (!svSame || lastSvAutohide != autohide) {
+                sv.setAutohidesScrollers(autohide)
+                lastSvAutohide = autohide
+                scrollerConfigChanged = true
+            }
+            val docW = max(vw, contentW.toDouble())
+            val docH = max(vh, contentH.toDouble())
+            val docFrameMatches = svSame && doc.frame.useContents {
+                abs(origin.x) < 0.01 &&
+                    abs(origin.y) < 0.01 &&
+                    abs(size.width - docW) < 0.01 &&
+                    abs(size.height - docH) < 0.01
+            }
+            if (!docFrameMatches) {
+                doc.setFrame(NSMakeRect(0.0, 0.0, docW, docH))
+                lastSvDocW = docW
+                lastSvDocH = docH
+                geometryChanged = true
+            } else if (!svSame || docW != lastSvDocW || docH != lastSvDocH) {
+                lastSvDocW = docW
+                lastSvDocH = docH
+            }
+            if (scrollerConfigChanged) {
+                sv.tile()
+            }
+            if (geometryChanged || scrollerConfigChanged || scrollDirty) {
+                val clipView = sv.contentView()
+                val (curX, curY) = clipView.bounds.useContents { origin.x to origin.y }
+                if (abs(curX - scrollX.toDouble()) > 0.5 || abs(curY - scrollY.toDouble()) > 0.5) {
+                    suppressClipSync = true
+                    try {
+                        clipView.scrollToPoint(NSMakePoint(scrollX.toDouble(), scrollY.toDouble()))
+                    } finally {
+                        suppressClipSync = false
+                    }
+                }
+                sv.reflectScrolledClipView(clipView)
+                scrollDirty = false
+            }
+            lastSvRef = sv
         } else {
             teardownScrollView(hostView)
+            if (layer != null) {
+                lastConfiguredHostView = hostView
+                lastConfiguredClip = clip
+            } else {
+                lastConfiguredHostView = null
+                lastConfiguredClip = null
+            }
         }
     }
 
@@ -276,6 +387,9 @@ class MacosOverflowScrollSupport(
         }
 
     fun dispose() {
+        lastConfiguredHostView = null
+        lastConfiguredClip = null
+        resetScrollViewCache()
         val obs = boundsObserver
         val sv = scrollView
         boundsObserver = null
@@ -316,11 +430,15 @@ class MacosOverflowScrollSupport(
         scrollView = sv
         documentView = doc
         boundsObserver = obs
+        resetScrollViewCache()
         return sv
     }
 
     private fun teardownScrollView(hostView: NSView) {
         val sv = scrollView ?: return
+        lastConfiguredHostView = null
+        lastConfiguredClip = null
+        resetScrollViewCache()
         val doc = documentView
         val obs = boundsObserver
         scrollView = null

@@ -52,7 +52,7 @@ internal object LinuxTabIconHelper {
         isDark: Boolean,
         customTint: RgbaColor? = null
     ): ImageBuffer {
-        val size = sizePx.coerceIn(8, 128)
+        val size = sizePx.coerceIn(1, 128)
         val scaled = if (raw.width != size || raw.height != size) {
             ImageLoader.resize(raw, size, size, antialiasing = true)
         } else {

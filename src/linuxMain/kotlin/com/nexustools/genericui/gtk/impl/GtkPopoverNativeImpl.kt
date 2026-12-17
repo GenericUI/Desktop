@@ -25,7 +25,7 @@ import kotlinx.cinterop.staticCFunction
  * Retained GTK4 floating popover mounting `GtkPopover` over an inner `GtkCustomLayout` container,
  * anchored cleanly via `gtk_popover_set_pointing_to` and shown/dismissed via `popup`/`popdown`.
  */
-class GtkPopoverNativeImpl(
+internal class GtkPopoverNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkPopover")
 ) : DesktopPopoverNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -141,6 +141,8 @@ class GtkPopoverNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun dispose() {

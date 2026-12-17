@@ -11,7 +11,9 @@ import com.nexustools.genericui.window.TitleCapabilities
 import com.nexustools.knode.desktop.jvm.JvmDesktopRuntime
 import com.nexustools.knode.jvm.KNodeJvmRuntime
 import com.nexustools.knode.loop.KNodeEventLoop
+import java.awt.AWTError
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.nativeimpl.action.ButtonNativeImpl
 import com.nexustools.genericui.nativeimpl.action.DropdownNativeImpl
@@ -86,7 +88,10 @@ class SwingNativeFactory : NativeFactory {
             } else {
                 null
             }
-        } catch (_: Throwable) {
+        } catch (ex: HeadlessException) {
+            null
+        } catch (err: AWTError) {
+            System.err.println("SwingNativeFactory: failed reading primary monitor bounds: ${err.message}")
             null
         }
     }
@@ -105,7 +110,10 @@ class SwingNativeFactory : NativeFactory {
                 }
             }
             false
-        } catch (_: Throwable) {
+        } catch (ex: HeadlessException) {
+            true
+        } catch (err: AWTError) {
+            System.err.println("SwingNativeFactory: failed enumerating screen devices: ${err.message}")
             true
         }
     }

@@ -11,7 +11,7 @@ import kotlinx.cinterop.COpaquePointer
  * KDE (`Qt 6`) `QTimer` scheduler extending [DefaultUiTimerNativeImpl] so headless tests support
  * deterministic virtual clock progression while live sessions execute via real Qt 6 timers.
  */
-class KdeUiTimerNativeImpl : DefaultUiTimerNativeImpl() {
+internal class KdeUiTimerNativeImpl : DefaultUiTimerNativeImpl() {
 
     private val lock = LinuxReentrantLock()
     private val qtTimers = LinkedHashMap<Int, COpaquePointer>()

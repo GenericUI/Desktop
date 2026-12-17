@@ -17,7 +17,7 @@ import kotlinx.cinterop.staticCFunction
 /**
  * Retained GTK4 menu item backed by GIO `GMenuItem` metadata and optional live button realization.
  */
-class GtkMenuItemNativeImpl(
+internal class GtkMenuItemNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GMenuItem"),
     checkable: Boolean = false,
     radio: Boolean = false

@@ -1,7 +1,9 @@
 package com.nexustools.genericui.swing
 
+import com.nexustools.genericui.enums.bootstrap.BootstrapType
 import com.nexustools.genericui.enums.bootstrap.TextAlignment
 import com.nexustools.genericui.enums.bootstrap.TextTransform
+import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.css.CssTextDecoration
 import com.nexustools.genericui.enums.css.CssWhiteSpace
 import com.nexustools.genericui.geometry.Size
@@ -27,7 +29,7 @@ import kotlin.math.min
  * [com.nexustools.genericui.enums.bootstrap.FontWeight], Bootstrap `Badge` pills with automatic
  * luminance contrast, and word-wrapping multi-line rendering inside bounded containers without clipping.
  */
-class SwingTextImpl(
+internal class SwingTextImpl(
     val tagName: String = "p",
     classPrefix: String = ""
 ) : SwingBaseNativeImpl(MultiLineTextLabel(), classPrefix), TextNativeImpl<JComponent> {
@@ -70,13 +72,29 @@ class SwingTextImpl(
 
         if (isBadge) {
             val isDark = SwingSurfacePaintUtil.isDarkThemeForComponent(nativeWidget)
-            val effectiveType = styleSnapshot.type ?: styleSnapshot.backgroundType
+            val allowAesthetic = allowsSystemAestheticStyles()
+            val effectiveType = styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+                ?: styleSnapshot.type
             val (badgeBg, badgeFg) = SwingSurfacePaintUtil.resolveBadgeColors(effectiveType, isDark)
             nativeWidget.isOpaque = false
-            nativeWidget.background = badgeBg
-            if (customTextColor == null && compStyle?.color == null && computed?.textColor == null && styleSnapshot.textColorType == null) {
-                nativeWidget.foreground = badgeFg
+            val customBg = if (allowAesthetic) {
+                (customBackgroundColor ?: compStyle?.backgroundColor ?: computed?.backgroundColor)
+                    ?.let { Color(it.r.coerceIn(0, 255), it.g.coerceIn(0, 255), it.b.coerceIn(0, 255), it.a.coerceIn(0, 255)) }
+            } else {
+                null
             }
+            nativeWidget.background = customBg ?: badgeBg
+            val semanticTextColor = styleSnapshot.textColorType?.takeIf { it != BootstrapType.NONE }?.let { t ->
+                val rgba = com.nexustools.genericui.style.color.BootstrapColorPalette.resolveColor(t, isDark)
+                Color(rgba.r, rgba.g, rgba.b, rgba.a)
+            }
+            val customFg = if (allowAesthetic) {
+                (customTextColor ?: compStyle?.color ?: computed?.textColor)
+                    ?.let { Color(it.r.coerceIn(0, 255), it.g.coerceIn(0, 255), it.b.coerceIn(0, 255), it.a.coerceIn(0, 255)) }
+            } else {
+                null
+            }
+            nativeWidget.foreground = customFg ?: semanticTextColor ?: badgeFg
             if (nativeWidget.border == null || defaultBadgePaddingApplied) {
                 defaultBadgePaddingApplied = true
                 nativeWidget.border = BorderFactory.createEmptyBorder(3, 8, 3, 8)
@@ -118,8 +136,12 @@ class SwingTextImpl(
         return ws == CssWhiteSpace.NOWRAP || ws == CssWhiteSpace.PRE
     }
 
-    internal fun isInlineTextRun(): Boolean =
-        SwingSurfacePaintUtil.hasClassToken(componentClassPrefix, styleSnapshot.customClasses, "wysiwyg-run")
+    internal fun isInlineTextRun(): Boolean {
+        val disp = lastComponentStyle?.display ?: lastComputedStyle?.display
+        if (disp == CssDisplay.INLINE || disp == CssDisplay.INLINE_BLOCK) return true
+        val ws = lastComponentStyle?.whiteSpace ?: lastComputedStyle?.whiteSpace
+        return ws == CssWhiteSpace.PRE
+    }
 
     internal fun measureWrappedSize(availableWidthPx: Int): Size {
         val insets = nativeWidget.insets

@@ -10,6 +10,7 @@ import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.transition.ContainerAnimationFrameState
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.math.max
 
 /**
@@ -25,7 +26,7 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
     @kotlin.concurrent.Volatile
     protected var childImpls: List<NativeImpl<*>> = emptyList()
         private set
-    private val childImplsLock = kotlin.concurrent.AtomicInt(0)
+    private val childImplsLock = KNodePlatformLock()
     protected var layoutController: DesktopContainerLayoutController? = null
 
     protected var overflowXState: OverflowBehavior = OverflowBehavior.HIDDEN
@@ -49,15 +50,8 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
     protected var onScrollListenerState: ((scrollX: Int, scrollY: Int) -> Unit)? = null
         private set
 
-    private inline fun <T> withChildImplsLock(block: () -> T): T {
-        while (!childImplsLock.compareAndSet(0, 1)) {
-        }
-        return try {
-            block()
-        } finally {
-            childImplsLock.value = 0
-        }
-    }
+    private inline fun <T> withChildImplsLock(block: () -> T): T =
+        childImplsLock.withLock(block)
 
     protected open fun onChildAddedNative(childImpl: NativeImpl<*>, index: Int) {}
 
@@ -96,6 +90,9 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
 
     internal fun canRelayoutAbsoluteDescendantsOnly(): Boolean =
         layoutController?.canRelayoutAbsoluteDescendantsOnly() == true
+
+    internal fun currentFullLayoutEpoch(): Long =
+        layoutController?.currentFullLayoutEpoch() ?: 0L
 
     protected open fun defaultOverflowBehavior(): OverflowBehavior = OverflowBehavior.HIDDEN
 
@@ -295,6 +292,12 @@ open class DesktopBaseContainerNativeImpl<out W : DesktopNativeWidget>(
         val childWidget = childImpl.nativeWidget
         if (childWidget is DesktopNativeWidget) {
             nativeWidget.addChildWidget(childWidget, insertIndex)
+            if (childImpl is DesktopBaseNativeImpl<*>) {
+                childImpl.notifyAttachedToParentContainer()
+            }
+            if (childWidget.effectiveZIndex() != 0) {
+                layoutController?.invalidateZOrder()
+            }
         }
         layoutController?.addLogicalChild(childImpl, insertIndex)
         onChildAddedNative(childImpl, insertIndex)

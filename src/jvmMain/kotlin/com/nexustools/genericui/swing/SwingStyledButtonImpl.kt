@@ -26,7 +26,7 @@ import javax.swing.JComponent
  * Java Swing `JButton` implementation of [StyledButtonNativeImpl] with interactive
  * `:hover`, `:focus`, `:active`, and `:disabled` [StyledVisualSpec] resolution.
  */
-class SwingStyledButtonImpl(
+internal class SwingStyledButtonImpl(
     classPrefix: String = "styled-btn"
 ) : SwingButtonImpl(
     classPrefix,
@@ -210,7 +210,7 @@ class SwingStyledButtonImpl(
         }
     }
 
-    private fun syncCurrentVisuals() {
+    private fun syncCurrentVisuals(forceApplyOpacity: Boolean = false) {
         val current = getStyledVisuals()
         val effBackdrop = SwingSurfacePaintUtil.resolveEffectiveBackdropFilter(this, current)
         nativeWidget.isContentAreaFilled = false
@@ -236,13 +236,7 @@ class SwingStyledButtonImpl(
         current.textColor?.let { c ->
             nativeWidget.foreground = Color(c.r.coerceIn(0, 255), c.g.coerceIn(0, 255), c.b.coerceIn(0, 255), c.a.coerceIn(0, 255))
         }
-        val computedOpacity = lastAppliedComputedOpacity
-        val preserveTransitionOpacity = computedOpacity != null &&
-            current.opacity == computedOpacity &&
-            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
-        if (!preserveTransitionOpacity) {
-            current.opacity?.let { setOpacityInternal(it) }
-        }
+        syncStyledVisualOpacity(current.opacity, forceApplyOpacity)
         current.padding?.let { pad ->
             nativeWidget.border = BorderFactory.createEmptyBorder(pad.top, pad.left, pad.bottom, pad.right)
         }
@@ -261,8 +255,9 @@ class SwingStyledButtonImpl(
     fun getStyledVisuals(): StyledVisualSpec = resolveCurrentVisuals()
 
     override fun setBaseVisuals(visuals: StyledVisualSpec) {
+        val prevOpacity = baseVisuals.opacity
         baseVisuals = visuals
-        syncCurrentVisuals()
+        syncCurrentVisuals(forceApplyOpacity = visuals.opacity != prevOpacity)
     }
 
     override fun getBaseVisuals(): StyledVisualSpec = baseVisuals
@@ -334,7 +329,10 @@ class SwingStyledButtonImpl(
 
     override fun applyComputedStyle(style: ComputedStyle) {
         super.applyComputedStyle(style)
-        syncCurrentVisuals()
+        if (lastComponentStyle?.opacity == null && baseVisuals.opacity != null) {
+            baseVisuals = baseVisuals.copy(opacity = lastAppliedComputedOpacity)
+        }
+        syncCurrentVisuals(forceApplyOpacity = true)
     }
 
     override fun applyComponentStyle(style: ComponentStyle) {

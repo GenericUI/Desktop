@@ -16,7 +16,7 @@ import platform.windows.WS_VISIBLE
 /**
  * Retained Win32 CSS-styled visual leaf component (`"GenericUIStyledComponentW"`).
  */
-class WindowsStyledComponentNativeImpl(
+internal class WindowsStyledComponentNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIStyledComponentW"),
     classPrefix: String = "styled-component",
     tagName: String = "genericui:styled-component"

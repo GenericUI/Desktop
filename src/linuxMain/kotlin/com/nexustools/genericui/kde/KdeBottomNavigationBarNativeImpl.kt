@@ -17,7 +17,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained KDE bottom navigation bar backed by a custom-painted Breeze `QWidget`
  * rendering selectable tabs and active Breeze accent indicators.
  */
-open class KdeBottomNavigationBarNativeImpl(
+internal open class KdeBottomNavigationBarNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeBottomNavigationBar")
 ) : DesktopBottomNavigationBarNativeImpl<KdeWidgetHandle>(nativeWidget) {
 
@@ -59,7 +59,7 @@ open class KdeBottomNavigationBarNativeImpl(
                     val clickedId = itemsList[idx].first
                     GenericUiThreading.runOnLogic {
                         setSelectedItemId(clickedId)
-                        nativeWidget.requestRepaint()
+                        requestRepaintOnUi()
                     }
                     true
                 } else {
@@ -111,27 +111,35 @@ open class KdeBottomNavigationBarNativeImpl(
         }
     }
 
+    private fun requestRepaintOnUi() {
+        if (GenericUiThreading.isOnUiThread()) {
+            nativeWidget.requestRepaint()
+        } else {
+            GenericUiThreading.runOnUi { nativeWidget.requestRepaint() }
+        }
+    }
+
     override fun setItems(items: List<Triple<String, String, String?>>) {
         super.setItems(items)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun setSelectedItemId(itemId: String) {
         super.setSelectedItemId(itemId)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size = Size(maxWidth?.toInt() ?: 320, 56)
-    override fun onNativeBoundsChanged(rect: Rect) { nativeWidget.applyBoundsToNative(rect); nativeWidget.requestRepaint() }
+    override fun onNativeBoundsChanged(rect: Rect) { nativeWidget.applyBoundsToNative(rect); requestRepaintOnUi() }
     override fun onNativeVisibilityChanged(visible: Boolean) { nativeWidget.syncVisibilityToNative(visible) }
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
-    override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
+    override fun onNativeOpacityChanged(opacity: Float) { requestRepaintOnUi() }
     override fun onNativeTooltipChanged(tooltip: String?) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativeZIndexChanged(zIndex: Int) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.raiseWidget(it) } }
-    override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
-    override fun onNativeStyleSynced() { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget); nativeWidget.requestRepaint() }
+    override fun onNativeTransformChanged(transform: CssTransform?) { requestRepaintOnUi() }
+    override fun onNativeStyleSynced() { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget); requestRepaintOnUi() }
 
     override fun dispose() {
         super.dispose()

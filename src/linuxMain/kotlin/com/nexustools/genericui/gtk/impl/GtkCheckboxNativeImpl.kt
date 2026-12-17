@@ -24,7 +24,7 @@ import kotlin.math.max
 /**
  * Retained GTK4 toggle control mounting `GtkSwitch`, `GtkCheckButton`, or grouped radio `GtkCheckButton`.
  */
-class GtkCheckboxNativeImpl(
+internal class GtkCheckboxNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkCheckButton"),
     switchStyle: Boolean = false,
     radioStyle: Boolean = false,
@@ -175,6 +175,8 @@ class GtkCheckboxNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {

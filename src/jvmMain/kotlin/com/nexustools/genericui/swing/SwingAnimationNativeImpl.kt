@@ -1,10 +1,13 @@
 package com.nexustools.genericui.swing
 
 import com.nexustools.genericui.nativeimpl.system.DefaultAnimationNativeImpl
+import java.awt.AWTError
 import java.awt.Component
 import java.awt.DisplayMode
 import java.awt.GraphicsConfiguration
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
+import java.awt.IllegalComponentStateException
 import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.WindowAdapter
@@ -145,7 +148,7 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
         val existingIdx = list.indexOfFirst { it.componentRef.get() === component }
         if (existingIdx >= 0) {
             val existing = list.removeAt(existingIdx)
-            val liveGc = try { component.graphicsConfiguration } catch (_: Throwable) { null }
+            val liveGc = safeGraphicsConfiguration(component)
             if (liveGc != null && liveGc !== existing.lastObservedCompGcRef?.get()) {
                 existing.lastObservedCompGcRef = WeakReference(liveGc)
                 existing.lastEventGcRef = null
@@ -153,13 +156,24 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
             list.add(existing)
             return
         }
-        val liveGc = try { component.graphicsConfiguration } catch (_: Throwable) { null }
+        val liveGc = safeGraphicsConfiguration(component)
         val entry = TrackedEntry(
             componentRef = WeakReference(component),
             lastObservedCompGcRef = liveGc?.let { WeakReference(it) }
         )
         attachListeners(entry, component, isGlobal)
         list.add(entry)
+    }
+
+    private fun safeGraphicsConfiguration(component: Component): GraphicsConfiguration? = try {
+        component.graphicsConfiguration
+    } catch (ex: HeadlessException) {
+        null
+    } catch (ex: IllegalComponentStateException) {
+        null
+    } catch (err: AWTError) {
+        System.err.println("SwingAnimationNativeImpl: toolkit error querying graphicsConfiguration: ${err.message}")
+        null
     }
 
     private fun removeEntryLocked(
@@ -201,7 +215,8 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
         entry.gcListener = gcListener
         try {
             component.addPropertyChangeListener(GRAPHICS_CONFIG_PROPERTY, gcListener)
-        } catch (_: Throwable) {
+        } catch (ex: SecurityException) {
+            System.err.println("SwingAnimationNativeImpl: denied attaching graphicsConfiguration listener: ${ex.message}")
         }
 
         if (component is Window) {
@@ -241,24 +256,40 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
             }
             entry.windowListener = winListener
             entry.windowFocusListener = focusListener
-            try { component.addWindowListener(winListener) } catch (_: Throwable) {}
-            try { component.addWindowFocusListener(focusListener) } catch (_: Throwable) {}
+            try {
+                component.addWindowListener(winListener)
+                component.addWindowFocusListener(focusListener)
+            } catch (ex: SecurityException) {
+                System.err.println("SwingAnimationNativeImpl: denied attaching window listeners: ${ex.message}")
+            }
         }
     }
 
     private fun detachListeners(entry: TrackedEntry, component: Component) {
         entry.gcListener?.let { listener ->
             entry.gcListener = null
-            try { component.removePropertyChangeListener(GRAPHICS_CONFIG_PROPERTY, listener) } catch (_: Throwable) {}
+            try {
+                component.removePropertyChangeListener(GRAPHICS_CONFIG_PROPERTY, listener)
+            } catch (ex: SecurityException) {
+                System.err.println("SwingAnimationNativeImpl: denied removing graphicsConfiguration listener: ${ex.message}")
+            }
         }
         if (component is Window) {
             entry.windowListener?.let { listener ->
                 entry.windowListener = null
-                try { component.removeWindowListener(listener) } catch (_: Throwable) {}
+                try {
+                    component.removeWindowListener(listener)
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingAnimationNativeImpl: denied removing window listener: ${ex.message}")
+                }
             }
             entry.windowFocusListener?.let { listener ->
                 entry.windowFocusListener = null
-                try { component.removeWindowFocusListener(listener) } catch (_: Throwable) {}
+                try {
+                    component.removeWindowFocusListener(listener)
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingAnimationNativeImpl: denied removing focus listener: ${ex.message}")
+                }
             }
         }
     }
@@ -276,7 +307,7 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
         synchronized(windowsLock) {
             val targetList = if (isGlobal) globalEntries else instanceEntries
             purgeDeadEntriesLocked(targetList)
-            val liveGc = try { component.graphicsConfiguration } catch (_: Throwable) { null }
+            val liveGc = safeGraphicsConfiguration(component)
             for (entry in targetList) {
                 if (entry.componentRef.get() === component) {
                     entry.lastObservedCompGcRef = liveGc?.let { WeakReference(it) }
@@ -309,7 +340,7 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
 
     private fun extractRefreshRateHz(entry: TrackedEntry): Double? {
         val comp = entry.componentRef.get() ?: return null
-        val liveGc = try { comp.graphicsConfiguration } catch (_: Throwable) { null }
+        val liveGc = safeGraphicsConfiguration(comp)
         val lastCompGc = entry.lastObservedCompGcRef?.get()
         val gc = if (liveGc != null && liveGc !== lastCompGc) {
             entry.lastObservedCompGcRef = WeakReference(liveGc)
@@ -318,7 +349,14 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
         } else {
             entry.lastEventGcRef?.get() ?: liveGc
         } ?: return null
-        val rate = try { gc.device?.displayMode?.refreshRate } catch (_: Throwable) { null } ?: return null
+        val rate = try {
+            gc.device?.displayMode?.refreshRate
+        } catch (ex: HeadlessException) {
+            null
+        } catch (err: AWTError) {
+            System.err.println("SwingAnimationNativeImpl: failed reading display mode refresh rate: ${err.message}")
+            null
+        } ?: return null
         if (rate == DisplayMode.REFRESH_RATE_UNKNOWN || rate <= 0) return null
         return rate.toDouble()
     }
@@ -366,7 +404,10 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
                     .defaultScreenDevice
                     ?.displayMode
                     ?.refreshRate
-            } catch (_: Throwable) {
+            } catch (ex: HeadlessException) {
+                null
+            } catch (err: AWTError) {
+                System.err.println("SwingAnimationNativeImpl: failed reading screen refresh rate: ${err.message}")
                 null
             }
             if (envRate != null && envRate != DisplayMode.REFRESH_RATE_UNKNOWN && envRate > 0) {
@@ -390,6 +431,7 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
             LockSupport.unpark(thread)
         } else {
             activeWork.set(false)
+            resetNativeVBlankTimestamp()
             pacerThread?.let { LockSupport.unpark(it) }
         }
     }
@@ -412,6 +454,7 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
         while (!disposed.get() && !Thread.currentThread().isInterrupted) {
             if (!activeWork.get()) {
                 nextDeadlineNs = 0L
+                resetNativeVBlankTimestamp()
                 LockSupport.park(this)
                 continue
             }
@@ -452,15 +495,22 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
                     }
                     refreshCachedRefreshRateHz()
                     if (!GraphicsEnvironment.isHeadless()) {
-                        try { Toolkit.getDefaultToolkit().sync() } catch (_: Throwable) {}
+                        try {
+                            Toolkit.getDefaultToolkit().sync()
+                        } catch (ex: HeadlessException) {
+                            // Ignore in headless tests.
+                        } catch (err: AWTError) {
+                            System.err.println("SwingAnimationNativeImpl: Toolkit.sync() failed: ${err.message}")
+                        }
                     }
                     onNativeVBlankTick(System.nanoTime() / 1_000_000.0)
                 } finally {
                     frameTickPending.set(false)
                 }
             }
-        } catch (_: Throwable) {
+        } catch (ex: RuntimeException) {
             frameTickPending.set(false)
+            System.err.println("SwingAnimationNativeImpl: failed scheduling VBlank tick on EDT: ${ex.message}")
         }
     }
 
@@ -483,6 +533,7 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
             return
         }
         activeWork.set(false)
+        resetNativeVBlankTimestamp()
         super.dispose()
         val threadToStop = synchronized(pacerLock) {
             val current = pacerThread
@@ -493,7 +544,11 @@ class SwingAnimationNativeImpl : DefaultAnimationNativeImpl() {
             threadToStop.interrupt()
             LockSupport.unpark(threadToStop)
             if (Thread.currentThread() !== threadToStop) {
-                try { threadToStop.join(250L) } catch (_: Throwable) {}
+                try {
+                    threadToStop.join(250L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
             }
         }
         clearTrackedWindows()

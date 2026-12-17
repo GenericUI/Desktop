@@ -23,7 +23,7 @@ import platform.windows.InvalidateRect
  * Retained Win32 container for `FileDropZone` (`"GenericUIFileDropZoneW"`), painting a dashed
  * rounded drop-target surface while mounting child labels and browse action buttons cleanly.
  */
-class WindowsFilePickerDropZoneNativeImpl(
+internal class WindowsFilePickerDropZoneNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIFileDropZoneW"),
     classPrefix: String = "file-drop-zone"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix) {

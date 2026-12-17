@@ -1,10 +1,18 @@
 package com.nexustools.genericui.desktop.core
 
 import com.nexustools.genericui.component.layout.ContainerStackingMode
+import com.nexustools.genericui.desktop.dialog.DesktopDialogWindowNativeImpl
+import com.nexustools.genericui.desktop.dock.DesktopDockWindowNativeImpl
+import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
+import com.nexustools.genericui.enums.ui.GlassSurfaceStyle
 import com.nexustools.genericui.geometry.EdgeInsets
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.system.surface.SystemInteractiveSurfaceSpec
+import com.nexustools.knode.runtime.KNodePlatformLock
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
  * Base desktop native widget handle model encapsulating a platform-specific native pointer/handle
@@ -48,6 +56,9 @@ open class DesktopNativeWidget(
                 bumpAttrMutationVersion()
             }
         }
+    var glassSurfaceStyle: GlassSurfaceStyle = GlassSurfaceStyle.NONE
+    var glassSurfaceCornerRadiusPx: Float? = null
+    var isFloatingGlassChrome: Boolean = false
     var margin: EdgeInsets = EdgeInsets.ZERO
         set(value) {
             if (field != value) {
@@ -66,21 +77,15 @@ open class DesktopNativeWidget(
             }
         }
 
-    private val attrSpinLock = kotlin.concurrent.AtomicInt(0)
+    private val attrLock = KNodePlatformLock()
 
-    private inline fun <T> withAttrLock(block: () -> T): T {
-        while (!attrSpinLock.compareAndSet(0, 1)) {
-            // brief spin across Logic/Coroutine vs UI thread
-        }
-        return try {
-            block()
-        } finally {
-            attrSpinLock.value = 0
-        }
-    }
+    private inline fun <T> withAttrLock(block: () -> T): T = attrLock.withLock(block)
 
     private val backingAttributes: LinkedHashMap<String, Any?> = linkedMapOf("antialiasing" to true)
     private var rawAttrWriteVersion: Long = 0L
+    internal val attrWriteVersion: Long
+        get() = rawAttrWriteVersion
+    internal var classTokensVersion: Long = 0L
     private var cachedAttrSnapshotVer: Long = -1L
     private var cachedAttrSnapshot: Map<String, Any?> = emptyMap()
     private var cachedStringAttrVer: Long = -1L
@@ -113,6 +118,66 @@ open class DesktopNativeWidget(
 
     private fun updateFastAttrFlagsLocked(key: String) {
         when (key) {
+            "nativeImpl", "genericuiWindowRootHost" -> {
+                val impl = backingAttributes["nativeImpl"]
+                cachedNativeImpl = impl
+                isWindowRootHostFlag = backingAttributes["genericuiWindowRootHost"] == true ||
+                    impl is DesktopWindowNativeImpl<*> ||
+                    impl is DesktopDialogWindowNativeImpl<*> ||
+                    impl is DesktopDockWindowNativeImpl<*>
+            }
+            "data-style-engine" -> {
+                cachedStyleEngineMode = when (backingAttributes["data-style-engine"]?.toString()?.trim()?.lowercase()) {
+                    "custom" -> 1
+                    "native" -> 2
+                    else -> 0
+                }
+            }
+            "mountedInTitleBar" -> {
+                isMountedInTitleBar = backingAttributes["mountedInTitleBar"] == true
+            }
+            "contentOffsetY" -> {
+                contentOffsetY = (backingAttributes["contentOffsetY"] as? Int) ?: 0
+            }
+            "appleGlassOverlayTop" -> {
+                cachedGlassOverlayTop = ((backingAttributes["appleGlassOverlayTop"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f)
+            }
+            "appleGlassOverlayBottom" -> {
+                cachedGlassOverlayBottom = ((backingAttributes["appleGlassOverlayBottom"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f)
+            }
+            "appleGlassOverlayLeft" -> {
+                cachedGlassOverlayLeft = ((backingAttributes["appleGlassOverlayLeft"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f)
+            }
+            "appleGlassOverlayRight" -> {
+                cachedGlassOverlayRight = ((backingAttributes["appleGlassOverlayRight"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f)
+            }
+            "appleAutoGlassInsetTop" -> {
+                cachedAutoGlassInsetTop = (backingAttributes["appleAutoGlassInsetTop"] as? Number)?.toFloat() ?: Float.NaN
+            }
+            "appleAutoGlassInsetBottom" -> {
+                cachedAutoGlassInsetBottom = (backingAttributes["appleAutoGlassInsetBottom"] as? Number)?.toFloat() ?: Float.NaN
+            }
+            "appleAutoGlassInsetLeft" -> {
+                cachedAutoGlassInsetLeft = (backingAttributes["appleAutoGlassInsetLeft"] as? Number)?.toFloat() ?: Float.NaN
+            }
+            "appleAutoGlassInsetRight" -> {
+                cachedAutoGlassInsetRight = (backingAttributes["appleAutoGlassInsetRight"] as? Number)?.toFloat() ?: Float.NaN
+            }
+            "darkTheme", "data-bs-theme" -> {
+                val attrTheme = backingAttributes["darkTheme"] as? Boolean
+                cachedThemeOverride = when {
+                    attrTheme == true -> 1
+                    attrTheme == false -> 2
+                    else -> when ((backingAttributes["data-bs-theme"] as? String)?.trim()?.lowercase()) {
+                        "dark" -> 1
+                        "light" -> 2
+                        else -> 0
+                    }
+                }
+            }
+            "cursor", "customCursor" -> {
+                hasCursorAttr = backingAttributes["cursor"] != null || backingAttributes["customCursor"] != null
+            }
             "transform", "transform2D" -> {
                 hasTransformAttribute = backingAttributes["transform"] != null || backingAttributes["transform2D"] != null
             }
@@ -135,6 +200,28 @@ open class DesktopNativeWidget(
                     backingAttributes.entries.any { it.value != null && isLayoutStringAttrKey(it.key) }
                 }
             }
+        }
+        if (key == "flexDirection") {
+            cachedFlexDirectionAttr = when (val raw = backingAttributes["flexDirection"]) {
+                is com.nexustools.genericui.enums.bootstrap.FlexDirection -> raw
+                is String -> when {
+                    raw.trim().equals("column", ignoreCase = true) -> com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN
+                    raw.trim().equals("column-reverse", ignoreCase = true) ||
+                        raw.trim().equals("column_reverse", ignoreCase = true) -> com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN_REVERSE
+                    raw.trim().equals("row", ignoreCase = true) -> com.nexustools.genericui.enums.bootstrap.FlexDirection.ROW
+                    raw.trim().equals("row-reverse", ignoreCase = true) ||
+                        raw.trim().equals("row_reverse", ignoreCase = true) -> com.nexustools.genericui.enums.bootstrap.FlexDirection.ROW_REVERSE
+                    else -> null
+                }
+                else -> null
+            }
+        }
+        if (key == "data-stacking-mode" || key == "isLayeredHost") {
+            val mode = backingAttributes["data-stacking-mode"]?.toString()?.trim()
+            val layered = backingAttributes["isLayeredHost"]
+            cachedIsLayeredAttr = (mode != null && mode.equals("layered", ignoreCase = true)) ||
+                layered == true ||
+                (layered != null && layered.toString().equals("true", ignoreCase = true))
         }
     }
 
@@ -222,6 +309,7 @@ open class DesktopNativeWidget(
 
         override fun put(key: String, value: Any?): Any? {
             var changed = false
+            var ownerForViewportSync: DesktopBaseNativeImpl<*>? = null
             val prev = withAttrLock {
                 val existed = backingAttributes.containsKey(key)
                 val old = backingAttributes.put(key, value)
@@ -229,8 +317,14 @@ open class DesktopNativeWidget(
                     rawAttrWriteVersion++
                     changed = true
                 }
+                if (changed && (key == "computedStyle" || key == "componentStyle")) {
+                    ownerForViewportSync = backingAttributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
+                }
                 updateFastAttrFlagsLocked(key)
                 old
+            }
+            if (changed && key == "data-style-engine") {
+                ++globalStyleEngineMutationVersion
             }
             if (changed) {
                 if (!isLayoutOutputOnlyKey(key) && !isBoxOffsetOnlyLayoutKey(key)) {
@@ -246,6 +340,7 @@ open class DesktopNativeWidget(
                     bumpAttrMutationVersion()
                 }
             }
+            ownerForViewportSync?.syncViewportDependencyRegistration()
             if (key == "vblankDispatch") {
                 syncVBlankRegistration(value)
             }
@@ -268,14 +363,21 @@ open class DesktopNativeWidget(
 
         override fun remove(key: String): Any? {
             var hadKey = false
+            var ownerForViewportSync: DesktopBaseNativeImpl<*>? = null
             val prev = withAttrLock {
                 hadKey = backingAttributes.containsKey(key)
                 val old = backingAttributes.remove(key)
                 if (hadKey) {
                     rawAttrWriteVersion++
                 }
+                if (hadKey && (key == "computedStyle" || key == "componentStyle")) {
+                    ownerForViewportSync = backingAttributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
+                }
                 updateFastAttrFlagsLocked(key)
                 old
+            }
+            if (hadKey && key == "data-style-engine") {
+                ++globalStyleEngineMutationVersion
             }
             if (hadKey) {
                 if (!isLayoutOutputOnlyKey(key) && !isBoxOffsetOnlyLayoutKey(key)) {
@@ -291,6 +393,7 @@ open class DesktopNativeWidget(
                     bumpAttrMutationVersion()
                 }
             }
+            ownerForViewportSync?.syncViewportDependencyRegistration()
             if (key == "vblankDispatch") {
                 syncVBlankRegistration(null)
             }
@@ -308,21 +411,48 @@ open class DesktopNativeWidget(
         }
 
         override fun clear() {
+            var hadStyleEngine = false
+            var ownerForViewportSync: DesktopBaseNativeImpl<*>? = null
             withAttrLock {
                 if (backingAttributes.isNotEmpty()) {
                     rawAttrWriteVersion++
+                }
+                hadStyleEngine = backingAttributes.containsKey("data-style-engine")
+                if (backingAttributes.containsKey("computedStyle") || backingAttributes.containsKey("componentStyle")) {
+                    ownerForViewportSync = backingAttributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
                 }
                 hasTransformAttribute = false
                 hasBackdropOverrideAttr = false
                 hasChromiumTabFilletAttr = false
                 cachedStyledVisuals = null
                 hasAnyLayoutStringAttr = false
+                cachedNativeImpl = null
+                isWindowRootHostFlag = false
+                cachedStyleEngineMode = 0
+                isMountedInTitleBar = false
+                contentOffsetY = 0
+                cachedGlassOverlayTop = 0f
+                cachedGlassOverlayBottom = 0f
+                cachedGlassOverlayLeft = 0f
+                cachedGlassOverlayRight = 0f
+                cachedAutoGlassInsetTop = Float.NaN
+                cachedAutoGlassInsetBottom = Float.NaN
+                cachedAutoGlassInsetLeft = Float.NaN
+                cachedAutoGlassInsetRight = Float.NaN
+                cachedIsLayeredAttr = false
+                cachedFlexDirectionAttr = null
+                cachedThemeOverride = 0
+                hasCursorAttr = false
                 backingAttributes.clear()
+            }
+            if (hadStyleEngine) {
+                ++globalStyleEngineMutationVersion
             }
             selfVisualAttrVersion++
             selfStructuralLayoutAttrVersion++
             selfInteriorLayoutAttrVersion++
             bumpAttrMutationVersion()
+            ownerForViewportSync?.syncViewportDependencyRegistration()
             syncVBlankRegistration(null)
             resetOverlaySubtreeFlagRecursive()
         }
@@ -363,6 +493,15 @@ open class DesktopNativeWidget(
             key == "totalContentExtentPx" ||
             key == "hostSyncedScrollOffsetPx" ||
             key == "hostSyncedScrollVer" ||
+            key == "appleAutoGlassInsetTop" ||
+            key == "appleAutoGlassInsetBottom" ||
+            key == "appleAutoGlassInsetLeft" ||
+            key == "appleAutoGlassInsetRight" ||
+            key == "appleGlassOverlayTop" ||
+            key == "appleGlassOverlayBottom" ||
+            key == "appleGlassOverlayLeft" ||
+            key == "appleGlassOverlayRight" ||
+            key == "usesAppKitAlignmentRect" ||
             isPureMetadataAttribute(key)
 
     private fun isVisualOnlyAttrKey(key: String): Boolean =
@@ -431,6 +570,40 @@ open class DesktopNativeWidget(
     var hasChromiumTabFilletAttr: Boolean = false
     var cachedStyledVisuals: Any? = null
     var hasAnyLayoutStringAttr: Boolean = false
+    @kotlin.concurrent.Volatile
+    internal var cachedNativeImpl: Any? = null
+    @kotlin.concurrent.Volatile
+    internal var isWindowRootHostFlag: Boolean = false
+    @kotlin.concurrent.Volatile
+    internal var cachedStyleEngineMode: Byte = 0
+    @kotlin.concurrent.Volatile
+    internal var isMountedInTitleBar: Boolean = false
+    @kotlin.concurrent.Volatile
+    internal var contentOffsetY: Int = 0
+    @kotlin.concurrent.Volatile
+    internal var cachedGlassOverlayTop: Float = 0f
+    @kotlin.concurrent.Volatile
+    internal var cachedGlassOverlayBottom: Float = 0f
+    @kotlin.concurrent.Volatile
+    internal var cachedGlassOverlayLeft: Float = 0f
+    @kotlin.concurrent.Volatile
+    internal var cachedGlassOverlayRight: Float = 0f
+    @kotlin.concurrent.Volatile
+    internal var cachedAutoGlassInsetTop: Float = Float.NaN
+    @kotlin.concurrent.Volatile
+    internal var cachedAutoGlassInsetBottom: Float = Float.NaN
+    @kotlin.concurrent.Volatile
+    internal var cachedAutoGlassInsetLeft: Float = Float.NaN
+    @kotlin.concurrent.Volatile
+    internal var cachedAutoGlassInsetRight: Float = Float.NaN
+    @kotlin.concurrent.Volatile
+    internal var cachedIsLayeredAttr: Boolean = false
+    @kotlin.concurrent.Volatile
+    internal var cachedFlexDirectionAttr: com.nexustools.genericui.enums.bootstrap.FlexDirection? = null
+    @kotlin.concurrent.Volatile
+    internal var cachedThemeOverride: Byte = 0
+    @kotlin.concurrent.Volatile
+    internal var hasCursorAttr: Boolean = false
     var subtreeMutationVersion: Long = 1L
     var selfAttrMutationVersion: Long = 0L
     var selfStructuralLayoutAttrVersion: Long = 0L
@@ -464,6 +637,13 @@ open class DesktopNativeWidget(
                 resetOverlaySubtreeFlagRecursive()
             }
         }
+    var nativeVideoHost: DesktopNativeVideoHost? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            onNativeVideoHostChanged?.invoke(value)
+        }
+    var onNativeVideoHostChanged: ((DesktopNativeVideoHost?) -> Unit)? = null
     var parentWidget: DesktopNativeWidget? = null
         internal set
 
@@ -474,17 +654,9 @@ open class DesktopNativeWidget(
     var children: List<DesktopNativeWidget> = emptyList()
         private set
 
-    private val childrenSpinLock = kotlin.concurrent.AtomicInt(0)
+    private val childrenLock = KNodePlatformLock()
 
-    private inline fun <T> withChildrenLock(block: () -> T): T {
-        while (!childrenSpinLock.compareAndSet(0, 1)) {
-        }
-        return try {
-            block()
-        } finally {
-            childrenSpinLock.value = 0
-        }
-    }
+    private inline fun <T> withChildrenLock(block: () -> T): T = childrenLock.withLock(block)
 
     private fun resetOverlaySubtreeFlagRecursive() {
         cachedOverlaySubtreeFlag = -1
@@ -523,7 +695,7 @@ open class DesktopNativeWidget(
         if (classPrefix.isNotEmpty()) {
             addSpaceTokens(classPrefix, out)
         }
-        val implTokens = (attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)?.getClassTokensSet()
+        val implTokens = (cachedNativeImpl as? DesktopBaseNativeImpl<*>)?.getClassTokensSet()
         if (implTokens != null) {
             out.addAll(implTokens)
         }
@@ -545,6 +717,7 @@ open class DesktopNativeWidget(
         val nextTokens: Set<String> = if (out.isEmpty()) emptySet() else out
         if (nextTokens == cachedAllClassTokens) return
         cachedAllClassTokens = nextTokens
+        classTokensVersion++
         var hasResponsive = false
         var hasFragment = false
         var hasHeightUtil = false
@@ -675,9 +848,10 @@ open class DesktopNativeWidget(
             }
             cur = cur.parentWidget
         }
+        val isWindowRootHost = topRoot.isWindowRootHostFlag
         if (found) {
             cachedOverlaySubtreeFlag = 1
-        } else if (topRoot.nativeClassName.contains("window", ignoreCase = true)) {
+        } else if (isWindowRootHost) {
             cachedOverlaySubtreeFlag = 0
         }
         return found
@@ -805,7 +979,19 @@ open class DesktopNativeWidget(
 
     internal open fun onEffectiveFocusableChanged(focusable: Boolean) {}
 
-    internal open fun onDisposed() {}
+    internal open fun onUnhandledBoundsChanged(rect: Rect) {}
+
+    internal open fun onUnhandledVisibilityChanged(visible: Boolean) {}
+
+    internal open fun onUnhandledOpacityChanged(opacity: Float) {}
+
+    internal open fun onUnhandledTransformChanged(transform: CssTransform?) {}
+
+    internal open fun onDisposed() {
+        setViewportDependentWidget(this, false)
+        onNativeVideoHostChanged = null
+        nativeVideoHost = null
+    }
 
     fun bumpAttrMutationVersion(): Long {
         val ver = ++globalAttrMutationVersion
@@ -904,12 +1090,14 @@ open class DesktopNativeWidget(
 
     companion object {
         private val WHITESPACE_REGEX = Regex("\\s+")
-        private var pointerCounter: Long = 0x1000_0000L
+        @OptIn(ExperimentalAtomicApi::class)
+        private val pointerCounter = AtomicLong(0x1000_0000L)
         var globalTreeMutationVersion: Long = 1L
         var globalAttrMutationVersion: Long = 1L
         var globalLayoutMutationVersion: Long = 1L
         var globalNonOverlayMutationVersion: Long = 1L
         var globalViewportMutationVersion: Long = 1_000_000_000L
+        var globalStyleEngineMutationVersion: Long = 0L
         val activeViewportScrollScopeCount: kotlin.concurrent.AtomicInt = kotlin.concurrent.AtomicInt(0)
         val suppressTreeVersionBumpCount: kotlin.concurrent.AtomicInt = kotlin.concurrent.AtomicInt(0)
         var activeViewportScrollHost: DesktopNativeWidget? = null
@@ -927,18 +1115,44 @@ open class DesktopNativeWidget(
         @kotlin.concurrent.Volatile
         var onInteractiveSurfaceResetGlobal: ((DesktopNativeWidget) -> Unit)? = null
         val activeVBlankWidgets: MutableSet<DesktopNativeWidget> = linkedSetOf()
-        private val vblankSpinLock = kotlin.concurrent.AtomicInt(0)
-        private val pointerIdSpinLock = kotlin.concurrent.AtomicInt(0)
+        private val vblankLock = KNodePlatformLock()
+        private val viewportDepLock = KNodePlatformLock()
+        private val activeViewportDependentWidgets: MutableSet<DesktopNativeWidget> = linkedSetOf()
         internal var activePopupHitTestWidget: DesktopNativeWidget? = null
         internal var activePopupHitTestX: Int = 0
         internal var activePopupHitTestY: Int = 0
 
-        private inline fun <T> withVBlankLock(block: () -> T): T {
-            while (!vblankSpinLock.compareAndSet(0, 1)) {}
-            return try {
-                block()
-            } finally {
-                vblankSpinLock.value = 0
+        private inline fun <T> withVBlankLock(block: () -> T): T = vblankLock.withLock(block)
+
+        internal fun setViewportDependentWidget(widget: DesktopNativeWidget, dependent: Boolean) {
+            viewportDepLock.withLock {
+                if (dependent) {
+                    activeViewportDependentWidgets.add(widget)
+                } else {
+                    activeViewportDependentWidgets.remove(widget)
+                }
+            }
+        }
+
+        internal fun snapshotViewportDependentWidgets(): List<DesktopNativeWidget> =
+            viewportDepLock.withLock {
+                if (activeViewportDependentWidgets.isEmpty()) emptyList() else activeViewportDependentWidgets.toList()
+            }
+
+        internal fun pruneDisposedRegistries() {
+            viewportDepLock.withLock {
+                if (activeViewportDependentWidgets.isNotEmpty()) {
+                    activeViewportDependentWidgets.removeAll { it.disposed }
+                }
+            }
+            var removedVBlank = false
+            withVBlankLock {
+                if (activeVBlankWidgets.isNotEmpty()) {
+                    removedVBlank = activeVBlankWidgets.removeAll { it.disposed }
+                }
+            }
+            if (removedVBlank) {
+                onVBlankWidgetsChanged?.invoke()
             }
         }
 
@@ -1048,15 +1262,8 @@ open class DesktopNativeWidget(
                 if (activeVBlankWidgets.isEmpty()) emptyList() else activeVBlankWidgets.toList()
             }
 
-        fun nextPointerId(): Long {
-            while (!pointerIdSpinLock.compareAndSet(0, 1)) {}
-            return try {
-                pointerCounter += 0x10L
-                pointerCounter
-            } finally {
-                pointerIdSpinLock.value = 0
-            }
-        }
+        @OptIn(ExperimentalAtomicApi::class)
+        fun nextPointerId(): Long = pointerCounter.fetchAndAdd(0x10L) + 0x10L
 
         internal fun isPureMetadataAttribute(key: String): Boolean =
             key.startsWith("aria-") ||

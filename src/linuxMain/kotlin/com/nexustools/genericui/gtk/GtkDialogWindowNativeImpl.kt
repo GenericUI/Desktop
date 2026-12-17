@@ -10,7 +10,7 @@ import com.nexustools.genericui.gtk.widget.GtkRetainedContainerSupport
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
 import kotlin.math.roundToInt
 
-open class GtkDialogWindowNativeImpl(
+internal open class GtkDialogWindowNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkWindow_Modal").apply {
         attributes["isSeparateNativeWindow"] = true
         attributes["inWindowOverlay"] = false
@@ -63,6 +63,8 @@ open class GtkDialogWindowNativeImpl(
         GtkRetainedContainerSupport.clearChildWidgets(this)
     }
 
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         GtkWidgetLifecycleBridge.onStyleSynced(this)
     }

@@ -30,7 +30,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 image surface mounting a live `GtkPicture` backed by `GdkMemoryTexture`, supporting
  * [ObjectFit], tinting, and 10-operation [CssFilter].
  */
-class GtkImageNativeImpl(
+internal class GtkImageNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkPicture"),
     classPrefix: String = "img"
 ) : DesktopImageNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -225,5 +225,7 @@ class GtkImageNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 }

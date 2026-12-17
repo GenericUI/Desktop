@@ -21,7 +21,7 @@ import platform.windows.InvalidateRect
 /**
  * Retained Win32 peripheral dock area (`"GenericUIDockAreaW"`) arranging docked groups cleanly.
  */
-class WindowsDockAreaNativeImpl(
+internal class WindowsDockAreaNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIDockAreaW")
 ) : DesktopDockAreaNativeImpl<Win32HwndHandle>(widget) {
 

@@ -225,6 +225,9 @@ class GtkAnimationNativeImpl : DefaultAnimationNativeImpl() {
             animatorWorkFlag = hasActiveWork
             isEffectivelyActiveLocked()
         }
+        if (!effective) {
+            resetNativeVBlankTimestamp()
+        }
         scheduleEnsureTickSource(wakeIfNeeded = effective)
     }
 
@@ -419,6 +422,7 @@ class GtkAnimationNativeImpl : DefaultAnimationNativeImpl() {
     private fun removeSourcesOnUi() {
         removeFallbackTimerLocked()
         removeTickCallbackOnUi()
+        resetNativeVBlankTimestamp()
     }
 
     private fun handleFrameTickOnUi(widget: COpaquePointer, frameClock: COpaquePointer?): UInt {
@@ -429,6 +433,7 @@ class GtkAnimationNativeImpl : DefaultAnimationNativeImpl() {
                     tickCallbackId = 0u
                 }
             }
+            resetNativeVBlankTimestamp()
             return 0u
         }
         val frameUs = if (frameClock != null) Gtk4DynamicBindings.gdkFrameClockGetFrameTime(frameClock) else 0L
@@ -446,6 +451,9 @@ class GtkAnimationNativeImpl : DefaultAnimationNativeImpl() {
                     tickCallbackId = 0u
                 }
             }
+            if (!animLock.withLock { isEffectivelyActiveLocked() }) {
+                resetNativeVBlankTimestamp()
+            }
             return 0u
         }
         return 1u
@@ -457,6 +465,7 @@ class GtkAnimationNativeImpl : DefaultAnimationNativeImpl() {
                 fallbackTimerId = 0u
                 activeFallbackIntervalMs = 0u
             }
+            resetNativeVBlankTimestamp()
             return 0
         }
         // Switch immediately to GdkFrameClock tick callback once a widget realizes.
@@ -485,12 +494,16 @@ class GtkAnimationNativeImpl : DefaultAnimationNativeImpl() {
                 fallbackTimerId = 0u
                 activeFallbackIntervalMs = 0u
             }
+            if (!animLock.withLock { isEffectivelyActiveLocked() }) {
+                resetNativeVBlankTimestamp()
+            }
             return 0
         }
         return 1
     }
 
     override fun dispose() {
+        resetNativeVBlankTimestamp()
         val adwStates = animLock.withLock {
             animatorWorkFlag = false
             hostSurfaceDemandActive = false

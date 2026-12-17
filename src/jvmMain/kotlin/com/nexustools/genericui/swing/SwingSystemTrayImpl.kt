@@ -6,6 +6,7 @@ import com.nexustools.genericui.exception.SystemTrayUnsupportedException
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.image.ImageColorSpace
 import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
@@ -15,13 +16,17 @@ import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SystemTrayNativeImpl
 import com.nexustools.genericui.net.GenericUiHttpClient
+import com.nexustools.genericui.res.Resources
+import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.style.color.RgbaColor
 import kotlinx.coroutines.Job
 import javax.swing.SwingUtilities
+import java.awt.AWTError
 import java.awt.CheckboxMenuItem
 import java.awt.Color
 import java.awt.Font
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 import java.awt.Image
 import java.awt.Menu
 import java.awt.MenuItem
@@ -35,6 +40,7 @@ import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import javax.imageio.ImageIO
 
 /**
@@ -43,11 +49,14 @@ import javax.imageio.ImageIO
  * When headless or when `SystemTray.isSupported()` is `false`, [isSupported] returns `false` and
  * tray mutation methods throw [SystemTrayUnsupportedException] rather than no-oping silently.
  */
-class SwingSystemTrayImpl : SystemTrayNativeImpl {
+internal class SwingSystemTrayImpl : SystemTrayNativeImpl {
 
     override val isSupported: Boolean
         get() = checkSystemTraySupported()
 
+    private val stateLock = Any()
+
+    @Volatile
     override var isDisposed: Boolean = false
         private set
 
@@ -62,10 +71,12 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
     private var iconLoadJob: Job? = null
 
     init {
-        activeImpls.add(this)
+        synchronized(registryLock) {
+            activeImpls.add(this)
+        }
     }
 
-    private fun requireTray(): TrayIcon {
+    private fun requireTrayLocked(): TrayIcon {
         check(!isDisposed) { "SwingSystemTrayImpl has been disposed." }
         if (!isSupported) {
             throw SystemTrayUnsupportedException(
@@ -76,43 +87,57 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
         trayIcon?.let { return it }
         val icon = TrayIcon(renderImageWithBadge(baseImage, badgeTextVal), tooltipText).apply {
             isImageAutoSize = true
-            addActionListener { clickedListener?.invoke() }
+            addActionListener { dispatchTrayClick() }
             addMouseListener(object : MouseAdapter() {
                 override fun mouseClicked(e: MouseEvent) {
                     if (e.button == MouseEvent.BUTTON1 && e.clickCount == 1) {
-                        clickedListener?.invoke()
+                        dispatchTrayClick()
                     }
                 }
             })
         }
         SystemTray.getSystemTray().add(icon)
         trayIcon = icon
-        activeTrayIcons.add(icon)
+        synchronized(registryLock) {
+            activeTrayIcons.add(icon)
+        }
         contextMenuImpl?.let { icon.popupMenu = buildAwtPopupMenu(it) }
         return icon
     }
 
+    private fun dispatchTrayClick() {
+        val listener = synchronized(stateLock) {
+            if (isDisposed) null else clickedListener
+        }
+        listener?.invoke()
+    }
+
     override fun setIcon(iconPathOrUrl: String?) {
-        iconPath = iconPathOrUrl
-        val icon = requireTray()
-        refreshTrayIcon(icon)
+        synchronized(stateLock) {
+            iconPath = iconPathOrUrl
+            val icon = requireTrayLocked()
+            refreshTrayIconLocked(icon)
+        }
     }
 
     override fun setMacosIcon(iconPathOrUrl: String?) {
-        explicitMacosIconPath = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() }
-        if (!isMacosHost()) return
-        val icon = requireTray()
-        refreshTrayIcon(icon)
+        synchronized(stateLock) {
+            explicitMacosIconPath = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (!isMacosHost()) return
+            val icon = requireTrayLocked()
+            refreshTrayIconLocked(icon)
+        }
     }
 
-    private fun refreshTrayIcon(icon: TrayIcon) {
+    private fun refreshTrayIconLocked(icon: TrayIcon) {
         iconLoadJob?.cancel()
         iconLoadJob = null
         val useMacosFlow = isMacosHost()
-        val effectivePath = (if (useMacosFlow) (explicitMacosIconPath ?: iconPath) else iconPath)?.trim()
+        val capturedExplicitMacos = explicitMacosIconPath
+        val effectivePath = (if (useMacosFlow) (capturedExplicitMacos ?: iconPath) else iconPath)?.trim()
         val syncLoaded = loadTrayImage(effectivePath)
         if (syncLoaded != null) {
-            baseImage = if (useMacosFlow && explicitMacosIconPath == null) {
+            baseImage = if (useMacosFlow && capturedExplicitMacos == null) {
                 convertImageToMacosSilhouette(syncLoaded)
             } else {
                 syncLoaded
@@ -120,7 +145,7 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
             icon.image = renderImageWithBadge(baseImage, badgeTextVal)
             return
         }
-        baseImage = resolveTrayBaseImage(iconPath = iconPath, explicitMacosIconPath = explicitMacosIconPath)
+        baseImage = resolveTrayBaseImage(iconPath = iconPath, explicitMacosIconPath = capturedExplicitMacos)
         icon.image = renderImageWithBadge(baseImage, badgeTextVal)
         if (effectivePath != null &&
             (effectivePath.startsWith("http://", ignoreCase = true) || effectivePath.startsWith("https://", ignoreCase = true))
@@ -131,82 +156,120 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
                 onLoaded = { buf ->
                     if (isDisposed) return@launchLoad
                     val rawImg = SwingControlTintRenderUtil.imageBufferToBufferedImage(buf, BufferedImage.TYPE_INT_ARGB)
-                    val resolvedBase = if (useMacosFlow && explicitMacosIconPath == null) {
+                    val resolvedBase = if (useMacosFlow && capturedExplicitMacos == null) {
                         convertImageToMacosSilhouette(rawImg)
                     } else {
                         rawImg
                     }
                     SwingUtilities.invokeLater {
-                        if (!isDisposed) {
-                            baseImage = resolvedBase
-                            trayIcon?.image = renderImageWithBadge(resolvedBase, badgeTextVal)
+                        synchronized(stateLock) {
+                            if (!isDisposed) {
+                                baseImage = resolvedBase
+                                trayIcon?.image = renderImageWithBadge(resolvedBase, badgeTextVal)
+                            }
                         }
                     }
                 },
-                onError = {}
+                onError = { err ->
+                    System.err.println("SwingSystemTrayImpl: async tray icon load failed for '$effectivePath': ${err.message}")
+                }
             )
         }
     }
 
     override fun setTooltip(tooltip: String?) {
-        tooltipText = tooltip
-        val icon = requireTray()
-        icon.toolTip = tooltip
+        synchronized(stateLock) {
+            tooltipText = tooltip
+            val icon = requireTrayLocked()
+            icon.toolTip = tooltip
+        }
     }
 
     override fun setBadgeText(badge: String?) {
-        badgeTextVal = badge
-        val icon = requireTray()
-        icon.image = renderImageWithBadge(baseImage, badge)
+        synchronized(stateLock) {
+            badgeTextVal = badge
+            val icon = requireTrayLocked()
+            icon.image = renderImageWithBadge(baseImage, badge)
+        }
     }
 
     override fun setContextMenu(menuImpl: ContextMenuNativeImpl<*>?) {
-        contextMenuImpl = menuImpl
-        val icon = requireTray()
-        icon.popupMenu = buildAwtPopupMenu(menuImpl)
+        synchronized(stateLock) {
+            contextMenuImpl = menuImpl
+            val icon = requireTrayLocked()
+            icon.popupMenu = buildAwtPopupMenu(menuImpl)
+        }
     }
 
     override fun setOnTrayIconClicked(listener: (() -> Unit)?) {
-        clickedListener = listener
-        requireTray()
+        synchronized(stateLock) {
+            clickedListener = listener
+            requireTrayLocked()
+        }
     }
 
     override fun dispose() {
-        isDisposed = true
-        iconLoadJob?.cancel()
-        iconLoadJob = null
-        activeImpls.remove(this)
-        val icon = trayIcon
-        trayIcon = null
-        contextMenuImpl = null
-        clickedListener = null
-        if (icon != null) {
-            activeTrayIcons.remove(icon)
-            try { SystemTray.getSystemTray().remove(icon) } catch (_: Throwable) {}
+        val iconToRemove: TrayIcon?
+        synchronized(stateLock) {
+            if (isDisposed) return
+            isDisposed = true
+            iconLoadJob?.cancel()
+            iconLoadJob = null
+            iconToRemove = trayIcon
+            trayIcon = null
+            contextMenuImpl = null
+            clickedListener = null
+            synchronized(registryLock) {
+                activeImpls.remove(this)
+                if (iconToRemove != null) {
+                    activeTrayIcons.remove(iconToRemove)
+                }
+            }
+        }
+        if (iconToRemove != null) {
+            try {
+                SystemTray.getSystemTray().remove(iconToRemove)
+            } catch (ex: SecurityException) {
+                System.err.println("SwingSystemTrayImpl: denied removing tray icon on dispose: ${ex.message}")
+            } catch (err: AWTError) {
+                System.err.println("SwingSystemTrayImpl: toolkit error removing tray icon on dispose: ${err.message}")
+            }
         }
         SwingApplicationImpl.wakeHeadlessWaiters()
     }
 
     companion object {
+        private val registryLock = Any()
         private val activeTrayIcons = mutableListOf<TrayIcon>()
         private val activeImpls = mutableListOf<SwingSystemTrayImpl>()
 
-        internal fun hasActiveTray(): Boolean =
+        internal fun hasActiveTray(): Boolean = synchronized(registryLock) {
             activeTrayIcons.isNotEmpty() || activeImpls.any { !it.isDisposed }
+        }
 
         internal fun disposeAll() {
-            for (impl in activeImpls.toList()) {
+            val snapshot = synchronized(registryLock) { activeImpls.toList() }
+            for (impl in snapshot) {
                 impl.dispose()
             }
         }
 
         internal fun checkSystemTraySupported(): Boolean {
             if (GraphicsEnvironment.isHeadless()) return false
-            return try { SystemTray.isSupported() } catch (_: Throwable) { false }
+            return try {
+                SystemTray.isSupported()
+            } catch (err: AWTError) {
+                System.err.println("SwingSystemTrayImpl: toolkit error probing SystemTray support: ${err.message}")
+                false
+            } catch (ex: SecurityException) {
+                System.err.println("SwingSystemTrayImpl: denied probing SystemTray support: ${ex.message}")
+                false
+            }
         }
 
-        internal fun currentPrimaryTrayIcon(): TrayIcon? =
+        internal fun currentPrimaryTrayIcon(): TrayIcon? = synchronized(registryLock) {
             activeTrayIcons.lastOrNull()
+        }
 
         internal fun buildAwtPopupMenu(menuImpl: ContextMenuNativeImpl<*>?): PopupMenu? {
             if (menuImpl == null) return null
@@ -246,6 +309,123 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
             }
         }
 
+        private const val TRAY_SVG_DECODE_SIZE_PX = 144
+
+        internal fun parseEmbeddedResourceKey(raw: String): Pair<String, String>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith("res://", ignoreCase = true)) {
+                val key = trimmed.substring(6).trim().trimStart('/')
+                return if (key.isNotEmpty()) "app" to key else null
+            }
+            val colon = trimmed.indexOf(':')
+            if (colon <= 0) return null
+            val group = trimmed.substring(0, colon)
+            val key = trimmed.substring(colon + 1).trim()
+            if (group.length < 2 || '/' in group || '\\' in group) return null
+            if (group.lowercase() in setOf("file", "http", "https", "data", "blob")) return null
+            if (key.isEmpty() || key.startsWith("//")) return null
+            return group to key
+        }
+
+        private fun decodeBytesToTrayBufferedImage(
+            bytes: ByteArray,
+            formatHint: ImageFormat = ImageFormat.UNKNOWN
+        ): BufferedImage? {
+            if (bytes.isEmpty()) return null
+            val detected = if (formatHint != ImageFormat.UNKNOWN) formatHint else ImageFormat.detectFromHeader(bytes)
+            val codec = ImageLoader.activeNativeCodec ?: SwingImageIoCodecImpl().also {
+                ImageLoader.activeNativeCodec = it
+            }
+            val opts = ImageDecodeOptions(
+                targetWidth = TRAY_SVG_DECODE_SIZE_PX,
+                targetHeight = TRAY_SVG_DECODE_SIZE_PX,
+                antialiasing = true
+            )
+            val decoded = try {
+                codec.decode(ImageSource.fromBytes(bytes, detected), opts)
+            } catch (ex: IOException) {
+                System.err.println("SwingSystemTrayImpl: codec failed reading tray image bytes: ${ex.message}")
+                null
+            } catch (ex: IllegalArgumentException) {
+                System.err.println("SwingSystemTrayImpl: invalid tray image bytes: ${ex.message}")
+                null
+            } catch (ex: SecurityException) {
+                System.err.println("SwingSystemTrayImpl: rejected unsafe tray image bytes: ${ex.message}")
+                null
+            }
+            if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+                return SwingControlTintRenderUtil.imageBufferToBufferedImage(decoded, BufferedImage.TYPE_INT_ARGB)
+            }
+            return try {
+                ImageIO.read(ByteArrayInputStream(bytes))
+            } catch (ex: IOException) {
+                System.err.println("SwingSystemTrayImpl: ImageIO failed reading tray image bytes: ${ex.message}")
+                null
+            }
+        }
+
+        private fun resolveEmbeddedResourceBytes(
+            raw: String,
+            group: String,
+            key: String,
+            classLoader: ClassLoader?
+        ): ByteArray? {
+            val table = Resources.activeTable
+            val matchedId = table.findResourceId(raw)
+                ?: table.findResourceId(key)
+                ?: table.allDrawables().firstOrNull { d ->
+                    val id = d.resId
+                    id.nativeResourceKey.equals(key, ignoreCase = true) ||
+                        id.flatName.equals(key, ignoreCase = true) ||
+                        id.canonicalStem.equals(key, ignoreCase = true)
+                }?.resId
+            if (matchedId != null) {
+                ResourceResolver.getBytes(matchedId)?.takeIf { it.isNotEmpty() }?.let { return it }
+            }
+            val loaders = listOfNotNull(
+                classLoader,
+                Thread.currentThread().contextClassLoader
+            ).distinct()
+            val isSvgKey = key.endsWith("_svg", ignoreCase = true) || key.endsWith(".svg", ignoreCase = true)
+            val stem = if (key.endsWith("_svg", ignoreCase = true)) {
+                key.dropLast(4)
+            } else if (key.endsWith(".svg", ignoreCase = true)) {
+                key.dropLast(4)
+            } else {
+                key
+            }
+            val leaf = stem.removePrefix("drawable_")
+            val candidates = buildList {
+                add(key)
+                add("$group/$key")
+                if (isSvgKey) {
+                    add("$group/drawable/$leaf.svg")
+                    add("drawable/$leaf.svg")
+                    add("app/drawable/$leaf.svg")
+                    add("gui/drawable/$leaf.svg")
+                    add("$group/$stem.svg")
+                    add("$stem.svg")
+                    add("$leaf.svg")
+                }
+            }.distinct()
+            for (loader in loaders) {
+                for (path in candidates) {
+                    val bytes = try {
+                        loader.getResourceAsStream(path)?.use { it.readBytes() }
+                    } catch (ex: IOException) {
+                        System.err.println("SwingSystemTrayImpl: failed reading embedded resource '$path': ${ex.message}")
+                        null
+                    } catch (ex: SecurityException) {
+                        System.err.println("SwingSystemTrayImpl: denied reading embedded resource '$path': ${ex.message}")
+                        null
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) return bytes
+                }
+            }
+            return null
+        }
+
         internal fun loadTrayImage(iconPathOrUrl: String?): Image? {
             val trimmed = iconPathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             if (trimmed.startsWith("http://", ignoreCase = true) ||
@@ -255,33 +435,125 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
                     return SwingControlTintRenderUtil.imageBufferToBufferedImage(cachedBuf, BufferedImage.TYPE_INT_ARGB)
                 }
                 val freshBytes = GenericUiHttpClient.peekFreshBytes(trimmed) ?: return null
-                return try { ImageIO.read(ByteArrayInputStream(freshBytes)) } catch (_: Throwable) { null }
+                return decodeBytesToTrayBufferedImage(freshBytes)
+            }
+            val trimmedStart = trimmed.trimStart()
+            if (trimmedStart.startsWith("<svg", ignoreCase = true) ||
+                (trimmedStart.startsWith("<?xml", ignoreCase = true) && trimmedStart.contains("<svg", ignoreCase = true))
+            ) {
+                decodeBytesToTrayBufferedImage(trimmedStart.encodeToByteArray(), ImageFormat.SVG)?.let { return it }
+            }
+            val cl = SwingSystemTrayImpl::class.java.classLoader
+            val parsedEmbedded = parseEmbeddedResourceKey(trimmed)
+            if (parsedEmbedded != null) {
+                val (group, key) = parsedEmbedded
+                val embeddedBytes = resolveEmbeddedResourceBytes(trimmed, group, key, cl)
+                if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
+                    val hint = if (key.endsWith("_svg", ignoreCase = true) || key.endsWith(".svg", ignoreCase = true)) {
+                        ImageFormat.SVG
+                    } else {
+                        ImageFormat.UNKNOWN
+                    }
+                    decodeBytesToTrayBufferedImage(embeddedBytes, hint)?.let { return it }
+                }
             }
             val bytes = JvmImageSourceResolver.fetchUrlOrLocalBytes(trimmed)
             if (bytes != null && bytes.isNotEmpty()) {
-                try { ImageIO.read(ByteArrayInputStream(bytes)) } catch (_: Throwable) { null }?.let { return it }
+                val hint = ImageFormat.fromExtension(trimmed.substringBefore('?').substringBefore('#'))
+                decodeBytesToTrayBufferedImage(bytes, hint)?.let { return it }
             }
             val directFile = File(trimmed)
             if (directFile.isFile && directFile.exists()) {
-                try { ImageIO.read(directFile) } catch (_: Throwable) { null }?.let { return it }
+                val fileBytes = try {
+                    directFile.readBytes()
+                } catch (ex: IOException) {
+                    System.err.println("SwingSystemTrayImpl: failed reading tray icon file '${directFile.path}': ${ex.message}")
+                    null
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingSystemTrayImpl: denied reading tray icon file '${directFile.path}': ${ex.message}")
+                    null
+                }
+                if (fileBytes != null && fileBytes.isNotEmpty()) {
+                    decodeBytesToTrayBufferedImage(fileBytes, ImageFormat.fromExtension(directFile.name))?.let { return it }
+                }
                 if (!GraphicsEnvironment.isHeadless()) {
-                    return try { Toolkit.getDefaultToolkit().getImage(directFile.absolutePath) } catch (_: Throwable) { null }
+                    return try {
+                        Toolkit.getDefaultToolkit().getImage(directFile.absolutePath)
+                    } catch (err: AWTError) {
+                        System.err.println("SwingSystemTrayImpl: toolkit error loading '${directFile.path}': ${err.message}")
+                        null
+                    } catch (ex: SecurityException) {
+                        System.err.println("SwingSystemTrayImpl: denied loading '${directFile.path}': ${ex.message}")
+                        null
+                    }
                 }
             }
             val clean = trimmed.trimStart('/')
-            val cl = SwingSystemTrayImpl::class.java.classLoader
+            val strippedSourceSet = clean.replaceFirst(Regex("^src/[^/]+/resources/"), "").trimStart('/')
             val candidateResources = listOf(
                 clean,
                 "app/$clean",
                 "gui/$clean",
                 "app/drawable/$clean",
-                "gui/drawable/$clean"
+                "gui/drawable/$clean",
+                strippedSourceSet,
+                "app/$strippedSourceSet",
+                "gui/$strippedSourceSet",
+                "app/drawable/$strippedSourceSet",
+                "gui/drawable/$strippedSourceSet"
             ).distinct()
             for (candidate in candidateResources) {
                 val resourceUrl = cl?.getResource(candidate) ?: continue
-                try { ImageIO.read(resourceUrl) } catch (_: Throwable) { null }?.let { return it }
+                val streamBytes = try {
+                    resourceUrl.openStream().use { it.readBytes() }
+                } catch (ex: IOException) {
+                    System.err.println("SwingSystemTrayImpl: failed opening tray resource '$candidate': ${ex.message}")
+                    null
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingSystemTrayImpl: denied opening tray resource '$candidate': ${ex.message}")
+                    null
+                }
+                if (streamBytes != null && streamBytes.isNotEmpty()) {
+                    decodeBytesToTrayBufferedImage(
+                        streamBytes,
+                        ImageFormat.fromExtension(candidate)
+                    )?.let { return it }
+                }
                 if (!GraphicsEnvironment.isHeadless()) {
-                    try { Toolkit.getDefaultToolkit().getImage(resourceUrl) } catch (_: Throwable) { null }?.let { return it }
+                    try {
+                        Toolkit.getDefaultToolkit().getImage(resourceUrl)
+                    } catch (err: AWTError) {
+                        System.err.println("SwingSystemTrayImpl: toolkit error loading resource '$candidate': ${err.message}")
+                        null
+                    } catch (ex: SecurityException) {
+                        System.err.println("SwingSystemTrayImpl: denied loading resource '$candidate': ${ex.message}")
+                        null
+                    }?.let { return it }
+                }
+            }
+            val activeCodec = ImageLoader.activeNativeCodec
+            if (activeCodec != null) {
+                val decoded = try {
+                    activeCodec.decode(
+                        ImageSource.fromUrl(trimmed),
+                        ImageDecodeOptions(
+                            targetWidth = TRAY_SVG_DECODE_SIZE_PX,
+                            targetHeight = TRAY_SVG_DECODE_SIZE_PX,
+                            antialiasing = true
+                        )
+                    )
+                } catch (ex: IOException) {
+                    System.err.println("SwingSystemTrayImpl: active codec failed loading '$trimmed': ${ex.message}")
+                    null
+                } catch (ex: IllegalArgumentException) {
+                    System.err.println("SwingSystemTrayImpl: invalid tray icon '$trimmed': ${ex.message}")
+                    null
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingSystemTrayImpl: rejected unsafe tray icon '$trimmed': ${ex.message}")
+                    null
+                }
+                if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+                    return SwingControlTintRenderUtil.imageBufferToBufferedImage(decoded, BufferedImage.TYPE_INT_ARGB)
                 }
             }
             return null
@@ -316,12 +588,23 @@ class SwingSystemTrayImpl : SystemTrayNativeImpl {
 
         internal fun resolveTrayBaseImage(iconPath: String?, explicitMacosIconPath: String?): Image {
             val useMacosFlow = isMacosHost()
-            val effectivePath = if (useMacosFlow) (explicitMacosIconPath ?: iconPath) else iconPath
-            val loaded = loadTrayImage(effectivePath) ?: createDefaultTrayImage()
-            if (useMacosFlow && explicitMacosIconPath == null) {
+            if (useMacosFlow) {
+                if (explicitMacosIconPath != null) {
+                    return loadTrayImage(explicitMacosIconPath)
+                        ?: loadTrayImage("macos_tray_icon.svg")
+                        ?: loadTrayImage("macos_tray_icon.png")
+                        ?: loadTrayImage(iconPath)
+                        ?: createDefaultTrayImage()
+                }
+                val explicitEmbeddedMacos = loadTrayImage("macos_tray_icon.svg")
+                    ?: loadTrayImage("macos_tray_icon.png")
+                if (explicitEmbeddedMacos != null) {
+                    return explicitEmbeddedMacos
+                }
+                val loaded = loadTrayImage(iconPath) ?: createDefaultTrayImage()
                 return convertImageToMacosSilhouette(loaded)
             }
-            return loaded
+            return loadTrayImage(iconPath) ?: createDefaultTrayImage()
         }
 
         internal fun convertImageToMacosSilhouette(image: Image): Image {

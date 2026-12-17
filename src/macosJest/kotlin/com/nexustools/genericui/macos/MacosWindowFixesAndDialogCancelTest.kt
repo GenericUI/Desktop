@@ -34,6 +34,8 @@ import com.nexustools.genericui.macos.impl.MacosTextNativeImpl
 import com.nexustools.genericui.nativeimpl.system.DefaultAnimationNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComputedStyle
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssStyleSheet
@@ -202,7 +204,7 @@ val macosWindowFixesAndDialogCancelSuite: JestSuiteNode = jestSuite("MacosWindow
         withInteractiveMacosHost { factory ->
                 val font = MacosAppKitAppearance.resolveFont(null, defaultSizePt = 11.0, defaultBold = true)
                 val styledWithKernAndLineHeight = ComputedStyle(
-                    fontSizePx = 11f,
+                    fontSize = CssLength.px(11f),
                     lineHeight = CssLength.px(1f),
                     letterSpacing = CssLength.px(1.5f)
                 )
@@ -241,6 +243,7 @@ val macosWindowFixesAndDialogCancelSuite: JestSuiteNode = jestSuite("MacosWindow
                 val badgeBg = RgbaColor(28, 32, 42, 230)
                 val badgeBorder = RgbaColor(255, 255, 255, 160)
                 val badge = Badge("5.1", type = BootstrapType.SECONDARY, pill = true).apply {
+                    setAttribute("data-style-engine", "custom")
                     style.width = CssLength.px(44f)
                     style.height = CssLength.px(22f)
                 }
@@ -256,11 +259,11 @@ val macosWindowFixesAndDialogCancelSuite: JestSuiteNode = jestSuite("MacosWindow
                     ComputedStyle(
                         backgroundColor = badgeBg,
                         borderColor = badgeBorder,
-                        borderWidthPx = 1f,
-                        borderStyle = "solid",
-                        borderRadiusPx = 11f,
+                        borderWidth = CssEdgeLengths.px(1f),
+                        borderStyle = CssBorderStyle.SOLID,
+                        borderRadius = CssCornerRadii.px(11f),
                         textColor = RgbaColor.WHITE,
-                        fontSizePx = 11f,
+                        fontSize = CssLength.px(11f),
                         fontWeightNumeric = 700,
                         lineHeight = CssLength.px(1f),
                         letterSpacing = CssLength.px(0.5f)
@@ -1031,13 +1034,28 @@ val macosWindowFixesAndDialogCancelSuite: JestSuiteNode = jestSuite("MacosWindow
                     """.trimIndent()
                 )
 
+                val titleLabel = Text("Overlay Title").apply {
+                    id = "overlay-titlebar-title"
+                }
+                val closeTrafficBtn = StyledContainer().apply {
+                    id = "overlay-traffic-close"
+                    setAttribute("data-window-chrome-role", WindowChromeRole.CLOSE_BUTTON.attributeValue)
+                    style.width = CssLength.px(12f)
+                    style.height = CssLength.px(12f)
+                }
+                val controlsGroup = StyledContainer().apply {
+                    setAttribute("data-window-chrome-role", WindowChromeRole.CONTROLS_GROUP.attributeValue)
+                    addChild(closeTrafficBtn)
+                }
                 val titleBar = StyledContainer().apply {
                     setAttribute("data-window-chrome-role", WindowChromeRole.TITLE_BAR.attributeValue)
-                    setAttribute("data-native-titlebar-controls", "true")
+                    setAttribute("data-native-titlebar-controls", "false")
                     setAttribute("data-titlebar-enabled", "true")
                     setAttribute("data-titlebar-active", "true")
                     style.width = CssLength.px(480f)
                     style.height = CssLength.px(32f)
+                    addChild(controlsGroup)
+                    addChild(titleLabel)
                 }
                 val overlayRoot = StyledContainer("overlay-fading-root").apply {
                     addClass("overlay-fading-root")
@@ -1053,40 +1071,56 @@ val macosWindowFixesAndDialogCancelSuite: JestSuiteNode = jestSuite("MacosWindow
                     MacosNativeWindowHost.pumpVisualWindowEvents(48L)
 
                     val hostWin = (MacosNativeWindowHost.activeNsWindow as? MacosHostWindow).also { expect(it).toBeNotNull() }!!
+                    expect(hostWin.styleMask).toEqual(UNDECORATED_WINDOWED_STYLE_MASK)
                     val overlayView = ((overlayRoot.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
-                    val closeButton = (hostWin.standardWindowButton(NSWindowCloseButton)).also { expect(it).toBeNotNull() }!!
-                    val titlebarContainer = (hostWin.titlebarContainerView()).also { expect(it).toBeNotNull() }!!
+                    val titleBarView = ((titleBar.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+                    val titleLabelView = ((titleLabel.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+                    val trafficCloseView = ((closeTrafficBtn.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+
+                    fun effectiveOpacity(view: NSView): Double {
+                        var alpha = 1.0
+                        var cur: NSView? = view
+                        while (cur != null) {
+                            if (cur.isHidden()) return 0.0
+                            alpha *= cur.alphaValue.coerceIn(0.0, 1.0)
+                            if (cur === overlayView) break
+                            cur = cur.superview
+                        }
+                        return alpha
+                    }
 
                     sheet.applyToTree(overlayRoot)
                     Animator.advanceTimeBy(250.0)
                     MacosNativeWindowHost.pumpVisualWindowEvents(32L)
 
                     expect(kotlin.math.abs((overlayView.alphaValue) - (1.0)) <= (1e-3)).toBe(true)
-                    expect(closeButton.alphaValue > 0.9 && !closeButton.isHidden()).toBe(true)
-                    expect(titlebarContainer.alphaValue > 0.9 && !titlebarContainer.isHidden()).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(titleBarView)) - (1.0)) <= (1e-3)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(titleLabelView)) - (1.0)) <= (1e-3)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(trafficCloseView)) - (1.0)) <= (1e-3)).toBe(true)
 
                     // Trigger fade-out + immediate follow-up cursor-hidden class mutation at t=0
                     overlayRoot.addClass("hidden")
-                    expect(kotlin.math.abs((overlayRoot.opacity) - (1f)) <= (0.001f)).toBe(true)
+                    expect(kotlin.math.abs((overlayRoot.animatedOpacity) - (1f)) <= (0.001f)).toBe(true)
                     MacosNativeWindowHost.pumpVisualWindowEvents(24L)
                     expect(kotlin.math.abs((overlayView.alphaValue) - (1.0)) <= (1e-3)).toBe(true)
-                    expect(closeButton.alphaValue > 0.9 && !closeButton.isHidden()).toBe(true)
-                    expect(titlebarContainer.alphaValue > 0.9 && !titlebarContainer.isHidden()).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(titleLabelView)) - (1.0)) <= (1e-3)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(trafficCloseView)) - (1.0)) <= (1e-3)).toBe(true)
 
                     overlayRoot.addClass("hud-cursor-hidden")
-                    expect(kotlin.math.abs((overlayRoot.opacity) - (1f)) <= (0.001f)).toBe(true)
+                    expect(kotlin.math.abs((overlayRoot.animatedOpacity) - (1f)) <= (0.001f)).toBe(true)
                     MacosNativeWindowHost.pumpVisualWindowEvents(24L)
                     expect(kotlin.math.abs((overlayView.alphaValue) - (1.0)) <= (1e-3)).toBe(true)
-                    expect(closeButton.alphaValue > 0.9 && !closeButton.isHidden()).toBe(true)
-                    expect(titlebarContainer.alphaValue > 0.9 && !titlebarContainer.isHidden()).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(titleLabelView)) - (1.0)) <= (1e-3)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(trafficCloseView)) - (1.0)) <= (1e-3)).toBe(true)
 
-                    // Advance mid-fade and toggle cursor class again
+                    // Advance mid-fade: titleLabel and traffic lights inside .overlay-fading-root interpolate smoothly in lockstep
                     Animator.advanceTimeBy(100.0)
                     MacosNativeWindowHost.pumpVisualWindowEvents(24L)
                     val midAlpha = overlayView.alphaValue
                     expect(midAlpha in 0.1..0.9).toBe(true)
-                    expect(titlebarContainer.isHidden()).toBe(false)
-                    expect(kotlin.math.abs((titlebarContainer.alphaValue) - (midAlpha)) <= (0.05)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(titleBarView)) - (midAlpha)) <= (0.05)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(titleLabelView)) - (midAlpha)) <= (0.05)).toBe(true)
+                    expect(kotlin.math.abs((effectiveOpacity(trafficCloseView)) - (midAlpha)) <= (0.05)).toBe(true)
 
                     overlayRoot.removeClass("hud-cursor-hidden")
                     MacosNativeWindowHost.pumpVisualWindowEvents(24L)
@@ -1096,8 +1130,9 @@ val macosWindowFixesAndDialogCancelSuite: JestSuiteNode = jestSuite("MacosWindow
                     Animator.advanceTimeBy(150.0)
                     MacosNativeWindowHost.pumpVisualWindowEvents(32L)
                     expect(kotlin.math.abs((overlayView.alphaValue) - (0.0)) <= (1e-3)).toBe(true)
-                    expect(titlebarContainer.isHidden() && titlebarContainer.alphaValue <= 0.01).toBe(true)
-                    expect(closeButton.isHiddenOrHasHiddenAncestor() || titlebarContainer.isHidden()).toBe(true)
+                    expect(effectiveOpacity(titleBarView) <= 0.01).toBe(true)
+                    expect(effectiveOpacity(titleLabelView) <= 0.01).toBe(true)
+                    expect(effectiveOpacity(trafficCloseView) <= 0.01).toBe(true)
                 } finally {
                     window.close()
                     SystemCssAnimationController.clear()

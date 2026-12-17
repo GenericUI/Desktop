@@ -3,7 +3,6 @@
 package com.nexustools.genericui.macos
 
 import kotlinx.cinterop.CValue
-import platform.AppKit.NSScreen
 import platform.AppKit.NSWindow
 import platform.AppKit.NSWindowDelegateProtocol
 import platform.Foundation.NSNotification
@@ -42,21 +41,11 @@ internal class MacosWindowDelegate(
         MacosNativeWindowHost.onNativeWindowDidMove(windowKey, isDialog)
     }
 
-    override fun windowWillUseStandardFrame(window: NSWindow, defaultFrame: CValue<NSRect>): CValue<NSRect> {
-        if ((window as? MacosHostWindow)?.isNativeOverlayTitleBarHostWindow == true) {
-            return window.screen?.visibleFrame ?: NSScreen.mainScreen?.visibleFrame ?: defaultFrame
-        }
-        return defaultFrame
-    }
+    override fun windowWillUseStandardFrame(window: NSWindow, defaultFrame: CValue<NSRect>): CValue<NSRect> =
+        defaultFrame
 
     override fun windowShouldZoom(window: NSWindow, toFrame: CValue<NSRect>): Boolean {
         MacosNativeWindowHost.onNativeWindowShouldZoom(windowKey, isDialog, window)
-        if ((window as? MacosHostWindow)?.let {
-                it.isNativeOverlayTitleBarHostWindow && !it.isToolModal && !it.isPerformingNativeZoom && !window.isZoomed()
-            } == true
-        ) {
-            window.suspendAspectRatioForNativeZoom()
-        }
         return true
     }
 
@@ -106,5 +95,21 @@ internal class MacosWindowDelegate(
 
     override fun windowDidFailToExitFullScreen(window: NSWindow) {
         MacosNativeWindowHost.onNativeWindowFullscreenFailed(windowKey, isDialog)
+    }
+
+    override fun windowDidChangeOcclusionState(notification: NSNotification) {
+        MacosNativeWindowHost.onNativeWindowDisplayOrOcclusionChanged(windowKey, isDialog)
+    }
+
+    override fun windowDidChangeScreen(notification: NSNotification) {
+        MacosNativeWindowHost.onNativeWindowDisplayOrOcclusionChanged(windowKey, isDialog)
+    }
+
+    override fun windowDidChangeScreenProfile(notification: NSNotification) {
+        MacosNativeWindowHost.onNativeWindowDisplayOrOcclusionChanged(windowKey, isDialog)
+    }
+
+    override fun windowDidChangeBackingProperties(notification: NSNotification) {
+        MacosNativeWindowHost.onNativeWindowDisplayOrOcclusionChanged(windowKey, isDialog)
     }
 }

@@ -9,9 +9,11 @@ import java.awt.Color
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.Graphics2D
+import java.awt.HeadlessException
 import java.awt.print.PageFormat
 import java.awt.print.Paper
 import java.awt.print.Printable
+import java.awt.print.PrinterException
 import java.awt.print.PrinterJob
 import javax.swing.BoxLayout
 import javax.swing.JComponent
@@ -34,7 +36,7 @@ private object DefaultSwingBookPrintHost : SwingBookPrintHost
  * Uses the system's native print dialog (`PrinterJob.printDialog()`), which supports printing to physical
  * printers or saving to PDF via the operating system's native print dialog.
  */
-class SwingBookContainerImpl internal constructor(
+internal class SwingBookContainerImpl internal constructor(
     private val printHost: SwingBookPrintHost
 ) : SwingBaseContainerNativeImpl(
     JPanel().apply {
@@ -116,7 +118,6 @@ class SwingBookContainerImpl internal constructor(
     private fun syncStyleSheetProperties() {
         val joined = bookStyleSheets.joinToString("\n") { it.sourcePath }
         nativeWidget.putClientProperty("genericui.bookStyleSheets", joined)
-        nativeWidget.putClientProperty("data-book-stylesheets", joined)
     }
 
     override fun printBook(
@@ -188,7 +189,14 @@ class SwingBookContainerImpl internal constructor(
             } else {
                 false
             }
-        } catch (_: Throwable) {
+        } catch (ex: PrinterException) {
+            System.err.println("SwingBookContainerImpl: printing failed: ${ex.message}")
+            false
+        } catch (ex: HeadlessException) {
+            System.err.println("SwingBookContainerImpl: printing unavailable in headless environment: ${ex.message}")
+            false
+        } catch (ex: SecurityException) {
+            System.err.println("SwingBookContainerImpl: printing denied: ${ex.message}")
             false
         }
     }

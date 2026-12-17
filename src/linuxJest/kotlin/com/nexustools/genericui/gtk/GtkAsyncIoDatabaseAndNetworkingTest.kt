@@ -38,6 +38,7 @@ import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.linux.style.LinuxBackdropFilterController
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssShadow
+import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.linux.LinuxResourceResolverImpl
 import com.nexustools.genericui.linux.LinuxSqliteDatabaseNativeImpl
 import com.nexustools.genericui.linux.LinuxXdgCacheDirectoryImpl
@@ -490,7 +491,15 @@ val gtkAsyncIoDatabaseAndNetworkingSuite: JestSuiteNode = jestSuite("GtkAsyncIoD
                     fallbackRadiusPx = 10f,
                     backdropFilter = combinedFilter
                 ),
-                behindBgraCapture = { makePatternBuffer() }
+                behindBgraCapture = { _, _, _, _ ->
+                    GtkSurfaceRenderHelper.PaddedBgraCapture(
+                        pixels = makePatternBuffer(),
+                        bufferWidth = width,
+                        bufferHeight = height,
+                        regionX = 0,
+                        regionY = 0
+                    )
+                }
             )
             Gtk4DynamicBindings.cairoDestroy(cr)
             val resultWords = GtkSurfaceRenderHelper.cairoSurfaceToPremulBgraWords(surface, width, height)
@@ -582,7 +591,7 @@ val gtkAsyncIoDatabaseAndNetworkingSuite: JestSuiteNode = jestSuite("GtkAsyncIoD
         val hasDisplay = getenv("DISPLAY")?.toKString()?.isNotBlank() == true ||
             getenv("WAYLAND_DISPLAY")?.toKString()?.isNotBlank() == true
         if (!hasDisplay) {
-            return
+            return@it
         }
 
         val prevInteractive = GtkApplicationNativeImpl.interactiveGtkGuiEnabled

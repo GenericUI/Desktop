@@ -19,8 +19,8 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.get
 import kotlinx.cinterop.reinterpret
-import platform.posix.usleep
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 /**
@@ -242,7 +242,7 @@ object KdeNativeWindowHost {
         if (winImpl.nativeWidget.kdeDestroyed) return
 
         var flags = if (winImpl.isToolModalWindow) KdeDynamicBindings.WINDOW_TOOL else KdeDynamicBindings.WINDOW_WINDOW
-        if (winImpl.isUndecorated()) {
+        if (winImpl.isUndecorated() && !winImpl.isFullscreen()) {
             flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
         }
         if (winImpl.isAlwaysOnTop()) {
@@ -325,8 +325,17 @@ object KdeNativeWindowHost {
 
     fun syncFullscreen(winImpl: KdeWindowNativeImpl, fullscreen: Boolean) {
         val qWin = winImpl.nativeWidget.qWidgetPtr ?: return
-        if (fullscreen) KdeDynamicBindings.showFullScreen(qWin)
-        else KdeDynamicBindings.showNormal(qWin)
+        if (fullscreen) {
+            KdeDynamicBindings.showFullScreen(qWin)
+        } else {
+            KdeDynamicBindings.showNormal(qWin)
+            syncWindowProperties(winImpl)
+            val session = sessions[winImpl.nativeWidget.nativePointer]
+            if (session != null) {
+                applyPostShowX11AndKWinEffects(session, winImpl)
+            }
+            KdeDynamicBindings.updateWidget(qWin)
+        }
     }
 
     fun syncWindowVisibility(winImpl: KdeWindowNativeImpl, visible: Boolean) {
@@ -400,7 +409,7 @@ object KdeNativeWindowHost {
         }
     }
 
-    fun presentDialog(dialogImpl: KdeDialogWindowNativeImpl, ownerWindow: WindowNativeImpl<*>?) {
+    internal fun presentDialog(dialogImpl: KdeDialogWindowNativeImpl, ownerWindow: WindowNativeImpl<*>?) {
         if (!eventLoopPrepared) prepareEventLoop()
         val dlgPtr = dialogImpl.nativeWidget.qWidgetPtr ?: return
         val ownerPtr = (ownerWindow as? KdeWindowNativeImpl)?.nativeWidget?.qWidgetPtr ?: activeQWidgetPtr()
@@ -418,7 +427,7 @@ object KdeNativeWindowHost {
         KdeDynamicBindings.raiseWidget(dlgPtr)
     }
 
-    fun closeDialog(dialogImpl: KdeDialogWindowNativeImpl) {
+    internal fun closeDialog(dialogImpl: KdeDialogWindowNativeImpl) {
         val dlgPtr = dialogImpl.nativeWidget.qWidgetPtr ?: return
         if (KdeVTableBridge.isPeerAlive(dlgPtr)) {
             KdeDynamicBindings.setWidgetVisible(dlgPtr, false)
@@ -453,13 +462,19 @@ object KdeNativeWindowHost {
     fun pumpEvents(maxIterations: Int = 8, sleepMsPerStep: Int = 4) {
         if (!eventLoopPrepared) prepareEventLoop()
         val iters = maxIterations.coerceAtLeast(1)
+        val stepBudgetMs = sleepMsPerStep.coerceAtLeast(0)
+        val deadline = if (stepBudgetMs > 0) {
+            TimeSource.Monotonic.markNow() + (iters.toLong() * stepBudgetMs.toLong()).milliseconds
+        } else null
         for (i in 0 until iters) {
             KdeUiThreadDispatcherNativeImpl.activeInstance?.drainUiQueue()
-            KdeDynamicBindings.processEvents(10)
+            KdeDynamicBindings.processEvents(10, waitForMoreEvents = false)
             dispatchActiveVBlankWidgets(null)
-            if (sleepMsPerStep > 0 && i + 1 < iters) {
-                usleep((sleepMsPerStep * 1000).toUInt())
+            if (deadline != null && i + 1 < iters && !deadline.hasPassedNow()) {
+                val remainingMs = (deadline - TimeSource.Monotonic.markNow()).inWholeMilliseconds.coerceIn(1L, stepBudgetMs.toLong())
+                KdeDynamicBindings.processEvents(remainingMs.toInt(), waitForMoreEvents = true)
             }
+            if (deadline != null && deadline.hasPassedNow()) break
         }
     }
 
@@ -554,7 +569,7 @@ object KdeNativeWindowHost {
             val xid = KdeDynamicBindings.getWidgetWinId(qWin)
             if (xid != 0uL) {
                 session.x11WinId = xid
-                if (winImpl.isUndecorated()) {
+                if (winImpl.isUndecorated() && !winImpl.isFullscreen()) {
                     LinuxX11WindowHintsBridge.setMotifDecorations(xid, decorated = false)
                 }
                 syncWindowAspectRatio(winImpl)

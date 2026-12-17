@@ -6,13 +6,12 @@ import com.nexustools.genericui.system.WakeLockKind
 /**
  * JVM/Swing [ScreenWakeLockNativeImpl] backed by JNA runtime reflection against native OS
  * power/screensaver libraries (`IOKit` on macOS, `kernel32` `SetThreadExecutionState` on Windows,
- * `libgio-2.0` + `libX11`/`libXss` on Linux) and macOS `caffeinate` process binding when JNA is
- * absent, with lock-safe held tracking when running headless.
+ * `libgio-2.0` + `libX11`/`libXss` on Linux), with lock-safe held tracking when JNA or headless
+ * OS power APIs are unavailable.
  */
 internal class SwingScreenWakeLockNativeImpl internal constructor(
     private val osNameProvider: () -> String = { System.getProperty("os.name").orEmpty() },
-    private val jnaClassLoader: (String) -> Class<*>? = { name -> Class.forName(name) },
-    private val processStarter: (List<String>) -> Process = { args -> ProcessBuilder(args).start() }
+    private val jnaClassLoader: (String) -> Class<*>? = { name -> Class.forName(name) }
 ) : ScreenWakeLockNativeImpl {
 
     private val lock = Any()
@@ -29,10 +28,9 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
 
     private var activeKind: WakeLockKind? = null
 
-    // macOS state (IOKit via JNA or caffeinate fallback)
+    // macOS state (IOKit via JNA)
     private var macDisplayAssertionId: Int = 0
     private var macSystemAssertionId: Int = 0
-    private var macCaffeinateProcess: Process? = null
 
     // Windows keeper thread (SetThreadExecutionState is per OS thread)
     private var winThread: Thread? = null
@@ -105,19 +103,6 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
         if (macSystemAssertionId == 0) {
             macSystemAssertionId = createMacIoPmAssertion("PreventUserIdleSystemSleep", reason)
         }
-        if (macDisplayAssertionId == 0 && macSystemAssertionId == 0 && macCaffeinateProcess == null) {
-            try {
-                val pid = ProcessHandle.current().pid().toString()
-                val args = if (requireDisplay) {
-                    listOf("caffeinate", "-d", "-i", "-w", pid)
-                } else {
-                    listOf("caffeinate", "-i", "-w", pid)
-                }
-                macCaffeinateProcess = processStarter(args)
-            } catch (_: Throwable) {
-                macCaffeinateProcess = null
-            }
-        }
     }
 
     private fun releaseMac() {
@@ -128,15 +113,6 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
         val sys = macSystemAssertionId
         macSystemAssertionId = 0
         if (sys != 0) releaseMacIoPmAssertion(sys)
-
-        val proc = macCaffeinateProcess
-        macCaffeinateProcess = null
-        if (proc != null) {
-            try {
-                proc.destroy()
-            } catch (_: Throwable) {
-            }
-        }
     }
 
     private fun acquireWindows(kind: WakeLockKind) {
@@ -155,7 +131,12 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 winThreadLock.notifyAll()
                 var spins = 0
                 while (winAppliedFlags != flags && spins < 20) {
-                    try { winThreadLock.wait(15L) } catch (_: Throwable) {}
+                    try {
+                        winThreadLock.wait(15L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
                     spins++
                 }
             }
@@ -170,7 +151,12 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 winThreadLock.notifyAll()
                 var spins = 0
                 while (winAppliedFlags != esContinuous && spins < 20) {
-                    try { winThreadLock.wait(15L) } catch (_: Throwable) {}
+                    try {
+                        winThreadLock.wait(15L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
                     spins++
                 }
             }
@@ -189,7 +175,11 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 val libClass = requireJnaClass("com.sun.jna.NativeLibrary")
                 val k32 = libClass.getMethod("getInstance", String::class.java).invoke(null, "kernel32")
                 libClass.getMethod("getFunction", String::class.java).invoke(k32, "SetThreadExecutionState")
-            } catch (_: Throwable) {
+            } catch (ex: ReflectiveOperationException) {
+                System.err.println("SwingScreenWakeLockNativeImpl: failed to bind SetThreadExecutionState: ${ex.message}")
+                null
+            } catch (err: LinkageError) {
+                System.err.println("SwingScreenWakeLockNativeImpl: kernel32 link failed: ${err.message}")
                 null
             }
             val invokeInt = setExecState?.javaClass?.getMethod("invokeInt", Array<Any>::class.java)
@@ -198,7 +188,13 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 val shouldExit: Boolean
                 synchronized(winThreadLock) {
                     while (!winShutdownThread && winDesiredFlags == winAppliedFlags) {
-                        try { winThreadLock.wait(25_000L) } catch (_: Throwable) {}
+                        try {
+                            winThreadLock.wait(25_000L)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            winShutdownThread = true
+                            break
+                        }
                         if (!winShutdownThread && winDesiredFlags != esContinuous && winAppliedFlags == winDesiredFlags) {
                             break
                         }
@@ -209,7 +205,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 if (setExecState != null && invokeInt != null) {
                     try {
                         invokeInt.invoke(setExecState, arrayOf(targetFlags))
-                    } catch (_: Throwable) {
+                    } catch (ex: ReflectiveOperationException) {
+                        System.err.println("SwingScreenWakeLockNativeImpl: SetThreadExecutionState invoke failed: ${ex.message}")
+                    } catch (err: LinkageError) {
+                        System.err.println("SwingScreenWakeLockNativeImpl: SetThreadExecutionState link error: ${err.message}")
                     }
                 }
                 synchronized(winThreadLock) {
@@ -232,7 +231,11 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
             winShutdownThread = true
             winThreadLock.notifyAll()
         }
-        try { t.join(500L) } catch (_: Throwable) {}
+        try {
+            t.join(500L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         winThread = null
     }
 
@@ -307,7 +310,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                         invokeVoid.invoke(getFunction.invoke(glib, "g_variant_unref"), arrayOf(reply))
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (ex: ReflectiveOperationException) {
+                System.err.println("SwingScreenWakeLockNativeImpl: Linux DBus inhibit failed: ${ex.message}")
+            } catch (err: LinkageError) {
+                System.err.println("SwingScreenWakeLockNativeImpl: Linux DBus link failed: ${err.message}")
             }
         }
         if (kind != WakeLockKind.PARTIAL_CPU && !linuxXssActive) {
@@ -342,7 +348,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                         linuxXssActive = true
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (ex: ReflectiveOperationException) {
+                System.err.println("SwingScreenWakeLockNativeImpl: X11 XScreenSaverSuspend failed: ${ex.message}")
+            } catch (err: LinkageError) {
+                System.err.println("SwingScreenWakeLockNativeImpl: X11/Xss link failed: ${err.message}")
             }
         }
     }
@@ -390,7 +399,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 if (reply != null && reply != nullPtr) {
                     invokeVoid.invoke(getFunction.invoke(glib, "g_variant_unref"), arrayOf(reply))
                 }
-            } catch (_: Throwable) {
+            } catch (ex: ReflectiveOperationException) {
+                System.err.println("SwingScreenWakeLockNativeImpl: Linux DBus UnInhibit failed: ${ex.message}")
+            } catch (err: LinkageError) {
+                System.err.println("SwingScreenWakeLockNativeImpl: Linux DBus UnInhibit link failed: ${err.message}")
             }
             linuxFdoCookie = 0
             linuxHasFdoCookie = false
@@ -407,7 +419,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 val xss = getInstance.invoke(null, "Xss")
                 invokeVoid.invoke(getFunction.invoke(xss, "XScreenSaverSuspend"), arrayOf(linuxXDisplay!!, 0))
                 invokeInt.invoke(getFunction.invoke(x11, "XFlush"), arrayOf(linuxXDisplay!!))
-            } catch (_: Throwable) {
+            } catch (ex: ReflectiveOperationException) {
+                System.err.println("SwingScreenWakeLockNativeImpl: X11 XScreenSaverSuspend restore failed: ${ex.message}")
+            } catch (err: LinkageError) {
+                System.err.println("SwingScreenWakeLockNativeImpl: X11/Xss restore link failed: ${err.message}")
             }
             linuxXssActive = false
         }
@@ -423,7 +438,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
             requireJnaClass("com.sun.jna.Function")
                 .getMethod("invokeInt", Array<Any>::class.java)
                 .invoke(closeFn, arrayOf(dpy))
-        } catch (_: Throwable) {
+        } catch (ex: ReflectiveOperationException) {
+            System.err.println("SwingScreenWakeLockNativeImpl: XCloseDisplay failed: ${ex.message}")
+        } catch (err: LinkageError) {
+            System.err.println("SwingScreenWakeLockNativeImpl: XCloseDisplay link failed: ${err.message}")
         }
     }
 
@@ -474,7 +492,11 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
                 invokeVoid.invoke(fnReleaseCf, arrayOf(reasonCf))
                 invokeVoid.invoke(fnReleaseCf, arrayOf(typeCf))
             }
-        } catch (_: Throwable) {
+        } catch (ex: ReflectiveOperationException) {
+            System.err.println("SwingScreenWakeLockNativeImpl: IOKit IOPMAssertionCreateWithName failed: ${ex.message}")
+            0
+        } catch (err: LinkageError) {
+            System.err.println("SwingScreenWakeLockNativeImpl: IOKit link failed: ${err.message}")
             0
         }
     }
@@ -488,7 +510,10 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
             requireJnaClass("com.sun.jna.Function")
                 .getMethod("invokeInt", Array<Any>::class.java)
                 .invoke(fn, arrayOf(assertionId))
-        } catch (_: Throwable) {
+        } catch (ex: ReflectiveOperationException) {
+            System.err.println("SwingScreenWakeLockNativeImpl: IOKit IOPMAssertionRelease failed: ${ex.message}")
+        } catch (err: LinkageError) {
+            System.err.println("SwingScreenWakeLockNativeImpl: IOKit release link failed: ${err.message}")
         }
     }
 
@@ -498,6 +523,8 @@ internal class SwingScreenWakeLockNativeImpl internal constructor(
     private fun findJnaClass(name: String): Class<*>? = try {
         jnaClassLoader(name)
     } catch (_: ClassNotFoundException) {
+        null
+    } catch (_: LinkageError) {
         null
     }
 }

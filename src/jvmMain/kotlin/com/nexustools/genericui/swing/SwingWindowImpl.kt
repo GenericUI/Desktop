@@ -4,6 +4,7 @@ import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.enums.css.CssCursor
 import com.nexustools.genericui.enums.window.DisplayCutoutMode
 import com.nexustools.genericui.enums.window.WindowState
+import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.event.PointerDragKind
 import com.nexustools.genericui.event.PointerDragManager
 import com.nexustools.genericui.event.PointerDragSession
@@ -16,17 +17,24 @@ import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.style.css.CssCursorValue
+import com.nexustools.genericui.system.input.WindowInputHooks
+import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
 import com.nexustools.genericui.window.WindowAspectRatioHelper
 import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.window.WindowConfiguration
+import java.awt.AWTError
 import java.awt.AWTEvent
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
+import java.awt.IllegalComponentStateException
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
 import java.awt.MouseInfo
 import java.awt.Rectangle
 import java.awt.Taskbar
@@ -40,6 +48,15 @@ import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.event.WindowStateListener
+import java.io.IOException
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout
+import java.lang.reflect.InvocationTargetException
+import javax.imageio.ImageIO
 import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JMenuBar
@@ -74,7 +91,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     private val ownedToolWindows = mutableListOf<SwingWindowImpl>()
     private val ownedDockWindows = mutableListOf<SwingDockWindowImpl>()
     private val _ownedDialogWindows = mutableListOf<SwingDialogWindowImpl>()
-    val ownedDialogWindows: List<SwingDialogWindowImpl>
+    internal val ownedDialogWindows: List<SwingDialogWindowImpl>
         get() = _ownedDialogWindows
 
     val defaultWindowIconPath: String = "icon.png"
@@ -88,7 +105,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 setLocationRelativeTo(null)
                 loadDefaultWindowIcon()?.let { iconImage = it }
             }
-        } catch (_: Throwable) {
+        } catch (ex: HeadlessException) {
+            System.err.println("SwingWindowImpl: headless environment prevented JFrame creation: ${ex.message}")
+            null
+        } catch (err: AWTError) {
+            System.err.println("SwingWindowImpl: toolkit error prevented JFrame creation: ${err.message}")
             null
         }
     } else null
@@ -142,16 +163,28 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             override fun windowIconified(e: WindowEvent?) {
                 val frame = jFrame ?: return
                 if (frame.isUndecorated && alwaysOnTopFlag && frame.isAlwaysOnTop) {
-                    try { frame.isAlwaysOnTop = false } catch (_: Throwable) {}
+                    try {
+                        frame.isAlwaysOnTop = false
+                    } catch (ex: SecurityException) {
+                        System.err.println("SwingWindowImpl: failed clearing alwaysOnTop on iconify: ${ex.message}")
+                    }
                 }
             }
 
             override fun windowDeiconified(e: WindowEvent?) {
                 val frame = jFrame ?: return
                 if (alwaysOnTopFlag) {
-                    try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
+                    try {
+                        frame.isAlwaysOnTop = true
+                    } catch (ex: SecurityException) {
+                        System.err.println("SwingWindowImpl: failed restoring alwaysOnTop on deiconify: ${ex.message}")
+                    }
                 } else if (isToolModalWindow && alwaysOnTopOfOwner) {
-                    try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
+                    try {
+                        frame.isAlwaysOnTop = true
+                    } catch (ex: SecurityException) {
+                        System.err.println("SwingWindowImpl: failed restoring modal alwaysOnTop on deiconify: ${ex.message}")
+                    }
                 }
                 SwingAnimationNativeImpl.registerWindow(frame)
             }
@@ -159,8 +192,17 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             override fun windowActivated(e: WindowEvent?) {
                 jFrame?.let { SwingAnimationNativeImpl.registerWindow(it) }
             }
+
+            override fun windowDeactivated(e: WindowEvent?) {
+                pressedShortcutKeyCodes.clear()
+            }
+
+            override fun windowLostFocus(e: WindowEvent?) {
+                pressedShortcutKeyCodes.clear()
+            }
         })
         installUndecoratedDragAndResizeListeners()
+        installShortcutKeyDispatcher()
     }
 
     private fun loadDefaultWindowIcon(): java.awt.Image? =
@@ -213,7 +255,10 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                             taskbar.iconImage = image
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (ex: UnsupportedOperationException) {
+                    System.err.println("SwingWindowImpl: taskbar icon not supported: ${ex.message}")
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingWindowImpl: taskbar icon permission denied: ${ex.message}")
                 }
             }
         }
@@ -238,7 +283,14 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 codec.decode(ImageSource.fromUrl(trimmed), opts)
                     ?: ImageLoader.load(ImageSource.fromUrl(trimmed), opts)
             }
-        } catch (_: Throwable) {
+        } catch (ex: IOException) {
+            System.err.println("SwingWindowImpl: failed decoding window icon '$trimmed': ${ex.message}")
+            null
+        } catch (ex: IllegalArgumentException) {
+            System.err.println("SwingWindowImpl: invalid window icon '$trimmed': ${ex.message}")
+            null
+        } catch (ex: SecurityException) {
+            System.err.println("SwingWindowImpl: unsafe window icon '$trimmed': ${ex.message}")
             null
         }
         if (codecDecoded != null && codecDecoded.width > 1 && codecDecoded.height > 1) {
@@ -247,13 +299,17 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         return try {
             val localFile = java.io.File(trimmed)
             if (localFile.isFile) {
-                javax.imageio.ImageIO.read(localFile)
+                ImageIO.read(localFile)
             } else {
                 val clean = trimmed.removePrefix("res://").trimStart('/')
                 val stream = SwingWindowImpl::class.java.getResourceAsStream("/$clean")
-                if (stream != null) stream.use { javax.imageio.ImageIO.read(it) } else null
+                if (stream != null) stream.use { ImageIO.read(it) } else null
             }
-        } catch (_: Throwable) {
+        } catch (ex: IOException) {
+            System.err.println("SwingWindowImpl: ImageIO failed reading window icon '$trimmed': ${ex.message}")
+            null
+        } catch (ex: SecurityException) {
+            System.err.println("SwingWindowImpl: denied reading window icon '$trimmed': ${ex.message}")
             null
         }
     }
@@ -275,6 +331,9 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     private var activeTitleBar: TitleBar? = null
     private var onMovedListener: ((Int, Int) -> Unit)? = null
     private var onWindowStateChangedListener: ((WindowState) -> Unit)? = null
+    private var onShortcutKeyDownListener: ((KeyEvent) -> Boolean)? = null
+    private val pressedShortcutKeyCodes = HashSet<Int>()
+    private var awtKeyEventDispatcher: KeyEventDispatcher? = null
     private var dragMoveLatchActive: Boolean = false
     private var dragMoveStartScreenX: Int = 0
     private var dragMoveStartScreenY: Int = 0
@@ -344,7 +403,69 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK
             )
             awtMouseDragListener = listener
-        } catch (_: Throwable) {
+        } catch (ex: SecurityException) {
+            System.err.println("SwingWindowImpl: denied registering AWT mouse drag listener: ${ex.message}")
+        } catch (err: AWTError) {
+            System.err.println("SwingWindowImpl: toolkit unavailable for mouse drag listener: ${err.message}")
+        }
+    }
+
+    private fun installShortcutKeyDispatcher() {
+        if (awtKeyEventDispatcher != null) return
+        val dispatcher = KeyEventDispatcher { e -> dispatchAwtShortcutKeyEvent(e) }
+        try {
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
+            awtKeyEventDispatcher = dispatcher
+        } catch (ex: SecurityException) {
+            System.err.println("SwingWindowImpl: denied registering KeyEventDispatcher: ${ex.message}")
+        } catch (err: AWTError) {
+            System.err.println("SwingWindowImpl: toolkit unavailable for KeyEventDispatcher: ${err.message}")
+        }
+    }
+
+    private fun isEventForThisWindow(src: Component): Boolean {
+        val frame = jFrame
+        return if (frame != null) {
+            src === frame || SwingUtilities.getWindowAncestor(src) === frame
+        } else {
+            src === nativeWidget || SwingUtilities.isDescendingFrom(src, nativeWidget)
+        }
+    }
+
+    internal fun dispatchAwtShortcutKeyEvent(e: java.awt.event.KeyEvent): Boolean {
+        if (isDisposed || e.isConsumed) return false
+        val src = e.component ?: (e.source as? Component) ?: return false
+        if (!isEventForThisWindow(src)) return false
+        return when (e.id) {
+            java.awt.event.KeyEvent.KEY_RELEASED -> {
+                pressedShortcutKeyCodes.remove(e.keyCode)
+                false
+            }
+            java.awt.event.KeyEvent.KEY_PRESSED -> {
+                val isRepeat = !pressedShortcutKeyCodes.add(e.keyCode)
+                val focusOwner = try {
+                    KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+                } catch (_: SecurityException) {
+                    null
+                }
+                val isTextInput = SwingKeyTranslator.isEditableTextInputComponent(src) ||
+                    SwingKeyTranslator.isEditableTextInputComponent(focusOwner)
+                val ke = SwingKeyTranslator.toKeyEvent(
+                    e = e,
+                    isRepeat = isRepeat,
+                    isTargetTextInput = isTextInput
+                )
+                if (!ke.isRepeat && WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
+                    e.consume()
+                    return true
+                }
+                if (onShortcutKeyDownListener?.invoke(ke) == true) {
+                    e.consume()
+                    return true
+                }
+                false
+            }
+            else -> false
         }
     }
 
@@ -636,10 +757,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         fun walk(comp: Component) {
             if (comp is JComponent) {
                 val chromeRole = comp.getClientProperty("data-window-chrome-role")?.toString()?.trim()?.lowercase()
-                val isLayeredHost = comp.getClientProperty("isLayeredHost") == "true" ||
-                    comp.getClientProperty("data-stacking-mode") == "layered"
-                val hasTitleTheme = comp.getClientProperty("data-titlebar-theme") != null
-                if (chromeRole == WindowChromeRole.TITLE_BAR.attributeValue || (hasTitleTheme && !isLayeredHost)) {
+                if (chromeRole == WindowChromeRole.TITLE_BAR.attributeValue) {
                     result.add(comp)
                 }
             }
@@ -801,12 +919,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         var cur: Component? = deepComp
         while (cur != null && cur !== nativeWidget && cur !== centerContentHost && cur !== frame.contentPane && cur !== frame) {
             if (cur is JComponent) {
-                val controlAttr = cur.getClientProperty("data-window-control") as? String
                 val chromeRole = (cur.getClientProperty("data-window-chrome-role") as? String)?.trim()?.lowercase()
-                if (!controlAttr.isNullOrBlank() ||
-                    chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
+                if (chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
                     chromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
-                    chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+                    chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue ||
+                    chromeRole == WindowChromeRole.CONTROLS_GROUP.attributeValue
                 ) {
                     return true
                 }
@@ -947,11 +1064,18 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     private inline fun runOnEdt(crossinline block: () -> Unit) {
         if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
             block()
+        } else if (GenericUiThreading.isOnLogicThread()) {
+            GenericUiThreading.runOnUiSync { block() }
         } else {
             try {
                 SwingUtilities.invokeAndWait { block() }
-            } catch (_: Throwable) {
-                SwingUtilities.invokeLater { block() }
+            } catch (ex: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IllegalStateException("Interrupted while executing task on Swing EDT", ex)
+            } catch (ex: InvocationTargetException) {
+                val cause = ex.cause
+                if (cause is Error) throw cause
+                throw cause ?: IllegalStateException("Swing EDT task failed", ex)
             }
         }
     }
@@ -962,7 +1086,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         if (effective && frame.isUndecorated && (frame.extendedState and JFrame.ICONIFIED) != 0) {
             return
         }
-        try { frame.isAlwaysOnTop = effective } catch (_: Throwable) {}
+        try {
+            frame.isAlwaysOnTop = effective
+        } catch (ex: SecurityException) {
+            System.err.println("SwingWindowImpl: failed applying alwaysOnTop: ${ex.message}")
+        }
     }
 
     private fun registerWithAnimationScheduler() {
@@ -990,7 +1118,10 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 } else {
                     frame.isUndecorated = undecorated
                 }
-            } catch (_: Throwable) {
+            } catch (ex: IllegalComponentStateException) {
+                System.err.println("SwingWindowImpl: failed setting undecorated=$undecorated: ${ex.message}")
+            } catch (ex: HeadlessException) {
+                System.err.println("SwingWindowImpl: headless error setting undecorated=$undecorated: ${ex.message}")
             }
         }
         applyWindowsCornerPreference(frame, doNotRound = undecorated)
@@ -1000,23 +1131,137 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
         if (!System.getProperty("os.name").orEmpty().contains("win", ignoreCase = true)) return
         if (!frame.isDisplayable) return
         try {
-            val nativeClass = Class.forName("com.sun.jna.Native")
-            val getWindowPtr = nativeClass.getMethod("getWindowPointer", Window::class.java)
-            val hwndPtr = getWindowPtr.invoke(null, frame) ?: return
-            val memClass = Class.forName("com.sun.jna.Memory")
-            val mem = memClass.getConstructor(Long::class.javaPrimitiveType).newInstance(4L)
-            memClass.getMethod("setInt", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                .invoke(mem, 0L, if (doNotRound) 1 /* DWMWCP_DONOTROUND */ else 0 /* DWMWCP_DEFAULT */)
-            val libClass = Class.forName("com.sun.jna.NativeLibrary")
-            val dwmLib = libClass.getMethod("getInstance", String::class.java).invoke(null, "dwmapi")
-            val fn = libClass.getMethod("getFunction", String::class.java).invoke(dwmLib, "DwmSetWindowAttribute")
-            val ptrClass = Class.forName("com.sun.jna.Pointer")
-            val invokeInt = fn.javaClass.getMethod("invokeInt", Array<Any>::class.java)
-            if (ptrClass.isInstance(hwndPtr)) {
-                invokeInt.invoke(fn, arrayOf(hwndPtr, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, mem, 4))
+            val linker = Linker.nativeLinker()
+            Arena.ofConfined().use { arena ->
+                val kernel32 = SymbolLookup.libraryLookup("kernel32", arena)
+                val user32 = SymbolLookup.libraryLookup("user32", arena)
+                val dwmapi = SymbolLookup.libraryLookup("dwmapi", arena)
+
+                val getCurrentProcessIdSym = kernel32.find("GetCurrentProcessId").orElse(null) ?: return
+                val findWindowExWSym = user32.find("FindWindowExW").orElse(null) ?: return
+                val getWindowThreadProcessIdSym = user32.find("GetWindowThreadProcessId").orElse(null) ?: return
+                val isWindowVisibleSym = user32.find("IsWindowVisible").orElse(null) ?: return
+                val getWindowTextWSym = user32.find("GetWindowTextW").orElse(null) ?: return
+                val dwmSetWindowAttributeSym = dwmapi.find("DwmSetWindowAttribute").orElse(null) ?: return
+
+                val getCurrentProcessId = linker.downcallHandle(
+                    getCurrentProcessIdSym,
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT)
+                )
+                val findWindowExW = linker.downcallHandle(
+                    findWindowExWSym,
+                    FunctionDescriptor.of(
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS
+                    )
+                )
+                val getWindowThreadProcessId = linker.downcallHandle(
+                    getWindowThreadProcessIdSym,
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
+                )
+                val isWindowVisible = linker.downcallHandle(
+                    isWindowVisibleSym,
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
+                )
+                val getWindowTextW = linker.downcallHandle(
+                    getWindowTextWSym,
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT)
+                )
+                val dwmSetWindowAttribute = linker.downcallHandle(
+                    dwmSetWindowAttributeSym,
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT
+                    )
+                )
+
+                val classNameSeg = allocWideString(arena, "SunAwtFrame")
+                val pidBuf = arena.allocate(4L, 4L)
+                val currentPid = getCurrentProcessId.invokeWithArguments() as Int
+                val candidates = ArrayList<MemorySegment>(4)
+                var prev = MemorySegment.NULL
+                while (true) {
+                    val hwnd = findWindowExW.invokeWithArguments(
+                        MemorySegment.NULL,
+                        prev,
+                        classNameSeg,
+                        MemorySegment.NULL
+                    ) as MemorySegment
+                    if (hwnd.address() == 0L) break
+                    getWindowThreadProcessId.invokeWithArguments(hwnd, pidBuf)
+                    if (pidBuf.get(ValueLayout.JAVA_INT, 0L) == currentPid) {
+                        candidates.add(hwnd)
+                    }
+                    prev = hwnd
+                }
+                if (candidates.isEmpty()) return
+
+                val visMatched = candidates.filter { hwnd ->
+                    ((isWindowVisible.invokeWithArguments(hwnd) as Int) != 0) == frame.isVisible
+                }
+                val pool = visMatched.ifEmpty { candidates }
+                val targetHwnd = if (pool.size == 1) {
+                    pool[0]
+                } else {
+                    val textBufChars = 512
+                    val textBuf = arena.allocate(textBufChars.toLong() * 2L, 2L)
+                    fun readWindowTitle(hwnd: MemorySegment): String {
+                        val len = (getWindowTextW.invokeWithArguments(hwnd, textBuf, textBufChars) as Int)
+                            .coerceIn(0, textBufChars - 1)
+                        return buildString(len) {
+                            for (i in 0 until len) {
+                                append(textBuf.get(ValueLayout.JAVA_CHAR, i.toLong() * 2L))
+                            }
+                        }
+                    }
+                    val frameTitle = frame.title ?: ""
+                    val titleMatches = pool.filter { readWindowTitle(it) == frameTitle }
+                    if (titleMatches.size == 1) {
+                        titleMatches[0]
+                    } else {
+                        val probeTitle = "__genericui_hwnd_probe_${System.identityHashCode(frame)}__"
+                        frame.title = probeTitle
+                        try {
+                            pool.firstOrNull { readWindowTitle(it) == probeTitle } ?: return
+                        } finally {
+                            frame.title = frameTitle
+                        }
+                    }
+                }
+
+                val prefSeg = arena.allocate(4L, 4L)
+                prefSeg.set(
+                    ValueLayout.JAVA_INT,
+                    0L,
+                    if (doNotRound) 1 /* DWMWCP_DONOTROUND */ else 0 /* DWMWCP_DEFAULT */
+                )
+                dwmSetWindowAttribute.invokeWithArguments(
+                    targetHwnd,
+                    33 /* DWMWA_WINDOW_CORNER_PREFERENCE */,
+                    prefSeg,
+                    4
+                )
             }
-        } catch (_: Throwable) {
+        } catch (ex: IllegalArgumentException) {
+            System.err.println("SwingWindowImpl: failed loading Windows DWM FFM symbols: ${ex.message}")
+        } catch (err: UnsatisfiedLinkError) {
+            System.err.println("SwingWindowImpl: dwmapi link error applying corner preference: ${err.message}")
         }
+    }
+
+    private fun allocWideString(arena: Arena, value: String): MemorySegment {
+        val seg = arena.allocate((value.length + 1).toLong() * 2L, 2L)
+        for (i in value.indices) {
+            seg.set(ValueLayout.JAVA_CHAR, i.toLong() * 2L, value[i])
+        }
+        seg.set(ValueLayout.JAVA_CHAR, value.length.toLong() * 2L, '\u0000')
+        return seg
     }
 
     private fun resolveExtendedWindowState(): WindowState {
@@ -1241,7 +1486,10 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                     jFrame.type = Window.Type.UTILITY
                 }
                 applySwingAlwaysOnTop()
-            } catch (_: Throwable) {
+            } catch (ex: IllegalComponentStateException) {
+                System.err.println("SwingWindowImpl: failed configuring utility window type: ${ex.message}")
+            } catch (ex: SecurityException) {
+                System.err.println("SwingWindowImpl: denied configuring tool window flags: ${ex.message}")
             }
         }
 
@@ -1261,7 +1509,10 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             if (jFrame?.isVisible == true) {
                 jFrame.toFront()
             }
-        } catch (_: Throwable) {
+        } catch (ex: SecurityException) {
+            System.err.println("SwingWindowImpl: denied bringing frame to front: ${ex.message}")
+        } catch (ex: HeadlessException) {
+            System.err.println("SwingWindowImpl: headless error bringing frame to front: ${ex.message}")
         }
         for (toolWin in ownedToolWindows.toList()) {
             if (toolWin.isVisible()) {
@@ -1406,7 +1657,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                 when (state) {
                     WindowState.MINIMIZED -> {
                         if (frame.isUndecorated && alwaysOnTopFlag) {
-                            try { frame.isAlwaysOnTop = false } catch (_: Throwable) {}
+                            try {
+                                frame.isAlwaysOnTop = false
+                            } catch (ex: SecurityException) {
+                                System.err.println("SwingWindowImpl: failed clearing alwaysOnTop before minimize: ${ex.message}")
+                            }
                         }
                         frame.extendedState = frame.extendedState or JFrame.ICONIFIED
                     }
@@ -1415,7 +1670,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                             applySwingUndecorated(undecoratedFlag)
                         }
                         if ((frame.extendedState and JFrame.ICONIFIED) != 0 && alwaysOnTopFlag) {
-                            try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
+                            try {
+                                frame.isAlwaysOnTop = true
+                            } catch (ex: SecurityException) {
+                                System.err.println("SwingWindowImpl: failed restoring alwaysOnTop on maximize: ${ex.message}")
+                            }
                         }
                         frame.extendedState = (frame.extendedState and JFrame.ICONIFIED.inv()) or JFrame.MAXIMIZED_BOTH
                     }
@@ -1427,7 +1686,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
                             setFullscreen(false)
                         }
                         if ((frame.extendedState and JFrame.ICONIFIED) != 0 && alwaysOnTopFlag) {
-                            try { frame.isAlwaysOnTop = true } catch (_: Throwable) {}
+                            try {
+                                frame.isAlwaysOnTop = true
+                            } catch (ex: SecurityException) {
+                                System.err.println("SwingWindowImpl: failed restoring alwaysOnTop on restore: ${ex.message}")
+                            }
                         }
                         frame.extendedState = JFrame.NORMAL
                     }
@@ -1566,7 +1829,15 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
             ) {
                 return@runOnEdt
             }
-            val ptr = try { MouseInfo.getPointerInfo()?.location } catch (_: Throwable) { null } ?: return@runOnEdt
+            val ptr = try {
+                MouseInfo.getPointerInfo()?.location
+            } catch (ex: HeadlessException) {
+                System.err.println("SwingWindowImpl: pointer info unavailable headless: ${ex.message}")
+                null
+            } catch (ex: SecurityException) {
+                System.err.println("SwingWindowImpl: pointer info access denied: ${ex.message}")
+                null
+            } ?: return@runOnEdt
             dragMoveLatchActive = true
             dragMoveStartScreenX = ptr.x
             dragMoveStartScreenY = ptr.y
@@ -1686,9 +1957,26 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
 
     private fun cleanupWindowResources() {
         unregisterFromAnimationScheduler()
+        awtKeyEventDispatcher?.let { dispatcher ->
+            awtKeyEventDispatcher = null
+            try {
+                KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(dispatcher)
+            } catch (ex: SecurityException) {
+                System.err.println("SwingWindowImpl: denied removing KeyEventDispatcher: ${ex.message}")
+            } catch (err: AWTError) {
+                System.err.println("SwingWindowImpl: toolkit error removing KeyEventDispatcher: ${err.message}")
+            }
+        }
+        pressedShortcutKeyCodes.clear()
         awtMouseDragListener?.let { listener ->
             awtMouseDragListener = null
-            try { Toolkit.getDefaultToolkit().removeAWTEventListener(listener) } catch (_: Throwable) {}
+            try {
+                Toolkit.getDefaultToolkit().removeAWTEventListener(listener)
+            } catch (ex: SecurityException) {
+                System.err.println("SwingWindowImpl: denied removing AWT mouse drag listener: ${ex.message}")
+            } catch (err: AWTError) {
+                System.err.println("SwingWindowImpl: toolkit error removing AWT mouse drag listener: ${err.message}")
+            }
         }
         cursorLockListener?.let { listener ->
             cursorLockListener = null
@@ -1737,6 +2025,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     override fun setOnWindowMoved(listener: ((Int, Int) -> Unit)?) { onMovedListener = listener }
     override fun setOnWindowFocusChanged(listener: ((Boolean) -> Unit)?) { onFocusListener = listener }
     override fun setOnWindowCloseRequested(listener: (() -> Boolean)?) { onCloseRequestedListener = listener }
+    override fun setOnShortcutKeyDown(listener: ((KeyEvent) -> Boolean)?) { onShortcutKeyDownListener = listener }
 
     companion object {
         internal val DEFAULT_TITLE_CAPABILITIES: TitleCapabilities = TitleCapabilities(

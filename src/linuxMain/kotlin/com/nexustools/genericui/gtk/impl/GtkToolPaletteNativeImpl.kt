@@ -24,7 +24,7 @@ import kotlin.math.ceil
  * Retained GTK4 tool palette mounting a `GtkScrolledWindow` over a multi-column `GtkFlowBox`
  * of `GtkButton` tool items with active state highlighting and tooltip hints.
  */
-class GtkToolPaletteNativeImpl(
+internal class GtkToolPaletteNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkFlowBox_ToolPalette")
 ) : DesktopToolPaletteNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -138,6 +138,8 @@ class GtkToolPaletteNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     companion object {

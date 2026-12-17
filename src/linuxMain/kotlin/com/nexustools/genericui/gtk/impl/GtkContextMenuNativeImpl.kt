@@ -15,7 +15,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 context menu mounting `GtkPopoverMenu` driven by a GIO `GMenu` and anchored
  * cleanly at `(x, y)` on `showAt(...)`.
  */
-class GtkContextMenuNativeImpl(
+internal class GtkContextMenuNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkPopoverMenu")
 ) : DesktopContextMenuNativeImpl<GtkWidgetHandle>(nativeWidget) {
 

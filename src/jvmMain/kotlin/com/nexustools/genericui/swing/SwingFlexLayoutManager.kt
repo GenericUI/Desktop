@@ -533,7 +533,8 @@ internal class SwingFlexLayoutManager(
             val pref = if (!isLayoutRoot && comp !in activeMeasuringNodes) {
                 try {
                     comp.preferredSize
-                } catch (_: Throwable) {
+                } catch (ex: RuntimeException) {
+                    System.err.println("SwingFlexLayoutManager: failed querying preferredSize for ${comp.javaClass.name}: ${ex.message}")
                     null
                 }
             } else null

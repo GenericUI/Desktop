@@ -1,10 +1,8 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.color.RgbaColor
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -163,19 +161,10 @@ object Win32SvgIconRasterizer {
     )
 
     private const val MAX_RASTER_CACHE_ENTRIES = 256
-    private val cacheLock = AtomicInt(0)
+    private val cacheLock = KNodePlatformLock()
     private val rasterCache = LinkedHashMap<String, ImageBuffer>()
 
-    private inline fun <T> withCacheLock(block: () -> T): T {
-        while (!cacheLock.compareAndSet(0, 1)) {
-            // brief spin around bounded cache lookup/insert
-        }
-        return try {
-            block()
-        } finally {
-            cacheLock.store(0)
-        }
-    }
+    private inline fun <T> withCacheLock(block: () -> T): T = cacheLock.withLock(block)
 
     /**
      * Rasterizes [svgMarkup] to an ARGB [ImageBuffer] of size `[widthPx] x [heightPx]`.

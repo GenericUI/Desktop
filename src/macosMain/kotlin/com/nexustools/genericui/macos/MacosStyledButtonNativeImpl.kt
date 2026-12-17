@@ -5,6 +5,7 @@ package com.nexustools.genericui.macos
 import com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopStyledButtonNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
+import com.nexustools.genericui.enums.ui.GlassSurfaceStyle
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.resources.ResourceID
@@ -31,6 +32,8 @@ import platform.Foundation.NSAttributedString
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSRect
 import platform.Foundation.create
+import platform.QuartzCore.CALayer
+import platform.QuartzCore.CATransaction
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -41,6 +44,8 @@ internal class MacosStyledButtonControl(
 
     val surfaceSupport = MacosSurfaceLayerSupport(this)
     private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
     val foregroundView = MacosForegroundDrawView({ drawForeground() })
 
     init {
@@ -59,6 +64,9 @@ internal class MacosStyledButtonControl(
     override fun viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+        if (window != null) {
+            owner.syncVisualsOnWindowAttach()
+        }
         if (owner.nativeWidget.attributes["cursor"] != null || owner.nativeWidget.attributes["customCursor"] != null) {
             window?.invalidateCursorRectsForView(this)
         }
@@ -66,11 +74,19 @@ internal class MacosStyledButtonControl(
 
     override fun layout() {
         super.layout()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        owner.syncGlassBackdropFrameOnLayout()
+        surfaceSupport.refreshBackdropUnderlayFromLayout()
         foregroundView.syncToHost(this)
     }
 
     override fun isFlipped(): Boolean = true
+
+    override fun wantsUpdateLayer(): Boolean = true
+
+    override fun updateLayer() {
+        // Surface layers are updated eagerly on visual/state/window-attach passes;
+        // mutating subviews or calling setNeedsDisplay inside updateLayer() re-dirties Core Animation.
+    }
 
     override fun acceptsFirstMouse(event: NSEvent?): Boolean = true
 
@@ -80,7 +96,9 @@ internal class MacosStyledButtonControl(
         if (!owner.nativeWidget.isEffectivelyFocusable()) return false
         val ok = super.becomeFirstResponder()
         if (ok) {
-            owner.setFocusedState(true)
+            MacosFocusSupport.withResponderTransition {
+                owner.setFocusedState(true)
+            }
         }
         return ok
     }
@@ -88,7 +106,9 @@ internal class MacosStyledButtonControl(
     override fun resignFirstResponder(): Boolean {
         val ok = super.resignFirstResponder()
         if (ok) {
-            owner.setFocusedState(false)
+            MacosFocusSupport.withResponderTransition {
+                owner.setFocusedState(false)
+            }
         }
         return ok
     }
@@ -222,16 +242,35 @@ internal class MacosStyledButtonControl(
 /**
  * macOS AppKit retained [NSControl] implementation of [DesktopStyledButtonNativeImpl].
  */
-class MacosStyledButtonNativeImpl(
+internal class MacosStyledButtonNativeImpl(
     nativeWidget: MacosViewHandle,
     classPrefix: String = "styled-btn"
 ) : DesktopStyledButtonNativeImpl<MacosViewHandle>(nativeWidget, classPrefix) {
 
     private var buttonControl: MacosStyledButtonControl? = null
+    private val glassBackdropSupport = MacosGlassBackdropSupport(this)
 
     internal fun hasWheelListener(): Boolean = onWheelListener != null
     private var lastVisualBoundsW: Int = -1
     private var lastVisualBoundsH: Int = -1
+    private var inUpdateLayerSync: Boolean = false
+    private var lastSyncedVisualLayer: CALayer? = null
+    private var lastSyncedVisualDarkTheme: Boolean? = null
+    private var lastSyncedBackdropCount: Int = -1
+    private var lastSyncedGlassBackdrop: NSView? = null
+
+    internal fun syncVisualsOnWindowAttach() {
+        val ctrl = buttonControl ?: return
+        if (inUpdateLayerSync || isDisposed) return
+        val isDark = MacosAppKitAppearance.isDarkTheme(nativeWidget)
+        if (ctrl.layer != null && isSameObjcObject(ctrl.layer, lastSyncedVisualLayer) && lastSyncedVisualDarkTheme == isDark) return
+        inUpdateLayerSync = true
+        try {
+            syncMacosStyledButtonVisuals()
+        } finally {
+            inUpdateLayerSync = false
+        }
+    }
     private var cachedMeasureText: String? = null
     private var cachedMeasureIcon: String? = null
     private var cachedMeasureIconResId: Int? = null
@@ -288,6 +327,11 @@ class MacosStyledButtonNativeImpl(
         ctrl.setEnabled(nativeWidget.enabled)
         ctrl.setAlphaValue(getOpacityInternal().coerceIn(0f, 1f).toDouble())
 
+        val (bw, bh) = ctrl.bounds.useContents { size.width to size.height }
+        val targetW = if (bw > 0.0) bw else nativeWidget.bounds.width.coerceAtLeast(0).toDouble()
+        val targetH = if (bh > 0.0) bh else nativeWidget.bounds.height.coerceAtLeast(0).toDouble()
+        glassBackdropSupport.syncForHost(ctrl, targetW, targetH)
+
         ctrl.surfaceSupport.applyStyledVisuals(
             spec = resolved,
             cornerRadii = computed?.borderRadius,
@@ -298,13 +342,47 @@ class MacosStyledButtonNativeImpl(
             effectiveBackdropFilter = nativeWidget.attributes["backdropFilter"] as? CssFilter,
             effectiveForegroundFilter = nativeWidget.attributes["cssFilter"] as? CssFilter
         )
-        MacosAppKitDispatch.syncChildViewHierarchy(
-            parentView = ctrl,
-            orderedChildViews = listOf(ctrl.foregroundView),
-            pinnedBackViews = ctrl.surfaceSupport.pinnedBackdropSubviews()
-        )
+        lastSyncedVisualLayer = ctrl.layer
+        lastSyncedVisualDarkTheme = isDark
+        val surfacePinned = ctrl.surfaceSupport.pinnedBackdropSubviews()
+        val glassView = glassBackdropSupport.activeBackdropView()
+        val pinned = ArrayList<NSView>(1 + surfacePinned.size)
+        glassView?.let { pinned.add(it) }
+        pinned.addAll(surfacePinned)
+        val fgViews = listOf(ctrl.foregroundView)
+        if (pinned.size != lastSyncedBackdropCount ||
+            !isSameObjcObject(lastSyncedGlassBackdrop, glassView) ||
+            !MacosAppKitDispatch.isChildViewHierarchyInSync(ctrl, fgViews, pinned)
+        ) {
+            MacosAppKitDispatch.syncChildViewHierarchy(
+                parentView = ctrl,
+                orderedChildViews = fgViews,
+                pinnedBackViews = pinned
+            )
+            lastSyncedBackdropCount = pinned.size
+            lastSyncedGlassBackdrop = glassView
+        }
         ctrl.foregroundView.syncToHost(ctrl, forceRedraw = true)
         ctrl.setNeedsDisplay(true)
+    }
+
+    internal fun syncGlassBackdropFrameOnLayout() {
+        glassBackdropSupport.syncFrame(buttonControl)
+    }
+
+    override fun setGlassSurfaceAppearance(
+        style: GlassSurfaceStyle,
+        cornerRadiusPx: Float?,
+        isFloatingChrome: Boolean
+    ) {
+        super.setGlassSurfaceAppearance(style, cornerRadiusPx, isFloatingChrome)
+        if (!MacosAppKitDispatch.isMainThread()) {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) syncMacosStyledButtonVisuals()
+            }
+            return
+        }
+        syncMacosStyledButtonVisuals()
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
@@ -371,23 +449,57 @@ class MacosStyledButtonNativeImpl(
         return measured
     }
 
+    private fun hasBoundsDependentVisualEffects(
+        ctrl: MacosStyledButtonControl,
+        prevW: Int,
+        prevH: Int,
+        newW: Int,
+        newH: Int
+    ): Boolean {
+        val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
+        if (effBackdrop != null && !effBackdrop.isNone && effBackdrop.hasActiveEffects) return true
+        val effForeground = nativeWidget.attributes["cssFilter"] as? CssFilter
+        if (effForeground != null && !effForeground.isNone && effForeground.hasActiveEffects) return true
+        if (isFocusedState()) return true
+        return ctrl.surfaceSupport.hasBoundsDependentVisuals(prevW, prevH, newW, newH)
+    }
+
     override fun onNativeBoundsChanged(rect: Rect) {
         if (!MacosAppKitDispatch.isMainThread()) {
             MacosAppKitDispatch.onMainOrDefer { onNativeBoundsChanged(nativeWidget.bounds) }
             return
         }
         val ctrl = ensureButtonControl()
-        MacosAppKitDispatch.applyFrameAndTransform(ctrl, rect, nativeWidget.cssTransform, useAlignmentRectExpansion = false)
-        if (rect.width != lastVisualBoundsW || rect.height != lastVisualBoundsH) {
-            syncMacosStyledButtonVisuals()
+        MacosAppKitDispatch.applyFrameAndTransform(
+            ctrl,
+            rect,
+            nativeWidget.cssTransform,
+            useAlignmentRectExpansion = false,
+            knownHandle = nativeWidget
+        )
+        val prevW = lastVisualBoundsW
+        val prevH = lastVisualBoundsH
+        if (rect.width != prevW || rect.height != prevH) {
+            lastVisualBoundsW = rect.width
+            lastVisualBoundsH = rect.height
+            glassBackdropSupport.syncFrame(ctrl)
+            if (hasBoundsDependentVisualEffects(ctrl, prevW, prevH, rect.width, rect.height)) {
+                syncMacosStyledButtonVisuals()
+            } else {
+                ctrl.foregroundView.syncToHost(ctrl, forceRedraw = true)
+            }
         }
     }
 
     override fun onNativeVisibilityChanged(visible: Boolean) {
         MacosAppKitDispatch.onMainOrDefer {
-            buttonControl?.setHidden(!visible)
-            if (visible) {
-                buttonControl?.surfaceSupport?.refreshBackdropUnderlayIfNeeded(force = true)
+            if (isDisposed) return@onMainOrDefer
+            val ctrl = buttonControl ?: return@onMainOrDefer
+            ctrl.setHidden(!visible)
+            ctrl.surfaceSupport.syncHostAndSubsurfaceLayerVisibility()
+            if (visible && !ctrl.isHiddenOrHasHiddenAncestor()) {
+                ctrl.surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+                ctrl.foregroundView.syncToHost(ctrl, forceRedraw = true)
             }
         }
     }
@@ -419,7 +531,13 @@ class MacosStyledButtonNativeImpl(
     override fun onNativeTransformChanged(transform: CssTransform?) {
         nativeWidget.cssTransform = transform
         val ctrl = buttonControl ?: return
-        MacosAppKitDispatch.applyFrameAndTransform(ctrl, nativeWidget.bounds, transform, useAlignmentRectExpansion = false)
+        MacosAppKitDispatch.applyFrameAndTransform(
+            ctrl,
+            nativeWidget.bounds,
+            transform,
+            useAlignmentRectExpansion = false,
+            knownHandle = nativeWidget
+        )
     }
 
     override fun onNativeStyleSynced() {
@@ -476,6 +594,8 @@ class MacosStyledButtonNativeImpl(
         } else if (name == "filter") {
             val parsed = CssFilter.parse(value)
             setBaseVisuals(getBaseVisuals().copy(filter = parsed))
+        } else if (name == "data-style-engine") {
+            syncMacosStyledButtonVisuals()
         }
     }
 
@@ -487,24 +607,27 @@ class MacosStyledButtonNativeImpl(
         onComplete: () -> Unit
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
-        if (property.equals("opacity", ignoreCase = true)) {
+        if (handled) return true
+        if (property.equals("opacity", ignoreCase = true) && spec.durationMs <= 0f) {
             val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
             setOpacityInternal(targetAlpha)
-            if (spec.durationMs <= 0f) {
-                onComplete()
-            }
+            onComplete()
             return true
         }
-        return handled
+        return false
     }
 
     override fun dispose() {
         val ctrl = buttonControl
         buttonControl = null
-        MacosAppKitDispatch.detachViewOnMain(ctrl)
+        glassBackdropSupport.dispose()
+        MacosAppKitDispatch.onMainOrDefer {
+            ctrl?.surfaceSupport?.clearSurface()
+            ctrl?.removeFromSuperview()
+        }
         super.dispose()
     }
 }

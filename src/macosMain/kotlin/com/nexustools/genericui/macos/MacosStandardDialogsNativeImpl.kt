@@ -34,7 +34,7 @@ import kotlin.math.roundToInt
  * macOS AppKit `NSAlert` and `NSColorPanel` implementation of
  * [com.nexustools.genericui.nativeimpl.dialog.StandardDialogsNativeImpl].
  */
-class MacosStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
+internal class MacosStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
     backendToolkit = "macOS AppKit (NSAlert / NSColorPanel)"
 ) {
     override fun showAlert(

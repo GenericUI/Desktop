@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
  * GTK4 (`GtkAlertDialog`, `GtkColorDialog`, and modal `GtkWindow` with `GtkEntry` / `GtkDropDown`)
  * implementation of [com.nexustools.genericui.nativeimpl.dialog.StandardDialogsNativeImpl].
  */
-class GtkStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
+internal class GtkStandardDialogsNativeImpl : DesktopStandardDialogsNativeImpl(
     backendToolkit = "GTK4 (GtkAlertDialog / GtkColorDialog)"
 ) {
     override fun showAlert(

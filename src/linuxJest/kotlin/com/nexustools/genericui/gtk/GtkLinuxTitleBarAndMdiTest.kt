@@ -631,7 +631,7 @@ val gtkLinuxTitleBarAndMdiSuite: JestSuiteNode = jestSuite("GtkLinuxTitleBarAndM
 
             expect(winA.isActiveWindow).toBe(false)
             expect(winB.isActiveWindow).toBe(true)
-            expect((winB.zIndex ?: 0) > (winA.zIndex ?: 0)).toBe(true)
+            expect((winB.style.zIndex ?: 0) > (winA.style.zIndex ?: 0)).toBe(true)
 
             val hostWin = Window(title = "MDI Host").apply {
                 setWindowSize(Size(760, 480))

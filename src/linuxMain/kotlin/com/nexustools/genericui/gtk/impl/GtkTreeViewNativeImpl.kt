@@ -23,13 +23,14 @@ import kotlinx.cinterop.staticCFunction
  * Retained GTK4 hierarchical tree mounting a `GtkScrolledWindow` over collapsible `GtkExpander`
  * branches and selectable `GtkButton` / `GtkListBox` nodes.
  */
-class GtkTreeViewNativeImpl(
+internal class GtkTreeViewNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkListView_GtkTreeListModel")
 ) : DesktopTreeViewNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
     private class NodeClickPayload(
         val owner: GtkTreeViewNativeImpl,
-        val node: TreeNode<*>
+        val node: TreeNode<*>,
+        val depth: Int
     )
 
     private var treeContainerBoxPtr: COpaquePointer? = null
@@ -93,7 +94,7 @@ class GtkTreeViewNativeImpl(
         }
         nodeButtonMap[node.id] = rowBtn
 
-        val payload = NodeClickPayload(this, node)
+        val payload = NodeClickPayload(this, node, depth)
         val payloadRef = StableRef.create(payload)
         LinuxGlibGioBindings.signalConnect(
             instance = rowBtn,
@@ -148,14 +149,14 @@ class GtkTreeViewNativeImpl(
         return expander
     }
 
-    private fun refreshExpandedSubtree(expander: COpaquePointer, node: TreeNode<*>) {
+    private fun refreshExpandedSubtree(expander: COpaquePointer, node: TreeNode<*>, depth: Int) {
         val expanded = Gtk4DynamicBindings.gtkExpanderGetExpanded(expander)
         node.isExpanded = expanded
         if (!expanded) return
         node.ensureChildrenLoaded()
         val childrenBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 2) ?: return
         for (child in node.children) {
-            buildNodeWidget(child, depth = 1)?.let { Gtk4DynamicBindings.gtkBoxAppend(childrenBox, it) }
+            buildNodeWidget(child, depth = depth + 1)?.let { Gtk4DynamicBindings.gtkBoxAppend(childrenBox, it) }
         }
         Gtk4DynamicBindings.gtkExpanderSetChild(expander, childrenBox)
     }
@@ -191,6 +192,8 @@ class GtkTreeViewNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     companion object {
@@ -213,7 +216,7 @@ class GtkTreeViewNativeImpl(
         private val expanderToggledCb = staticCFunction<COpaquePointer?, COpaquePointer?, COpaquePointer?, Unit> { expander, _, userData ->
             val p = userData?.asStableRef<NodeClickPayload>()?.get() ?: return@staticCFunction
             if (expander != null) {
-                p.owner.refreshExpandedSubtree(expander, p.node)
+                p.owner.refreshExpandedSubtree(expander, p.node, p.depth)
             }
         }
 

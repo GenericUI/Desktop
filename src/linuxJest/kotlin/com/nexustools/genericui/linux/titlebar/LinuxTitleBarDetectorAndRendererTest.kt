@@ -124,7 +124,7 @@ val linuxTitleBarDetectorAndRendererSuite: JestSuiteNode = jestSuite("LinuxTitle
             expect(lightProfile.fallbackReason).toBeNull()
             expect(lightProfile.palette.isDark).toBe(false)
             expect(lightProfile.metrics.buttonCircular).toBe(true)
-            expect(lightProfile.leftButtons).toEqual(emptyList())
+            expect(lightProfile.leftButtons).toEqual(emptyList<LinuxTitleButtonKind>())
             expect(lightProfile.rightButtons).toEqual(listOf(
                     LinuxTitleButtonKind.MINIMIZE,
                     LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE,
@@ -149,7 +149,7 @@ val linuxTitleBarDetectorAndRendererSuite: JestSuiteNode = jestSuite("LinuxTitle
                     LinuxTitleButtonKind.MINIMIZE,
                     LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE
                 ))
-            expect(darkProfile.rightButtons).toEqual(emptyList())
+            expect(darkProfile.rightButtons).toEqual(emptyList<LinuxTitleButtonKind>())
         }
         expect(seenAccents.size).toEqual(11)
 
@@ -280,7 +280,7 @@ val linuxTitleBarDetectorAndRendererSuite: JestSuiteNode = jestSuite("LinuxTitle
                 kwinRcContent = "[org.kde.kdecoration2]\nButtonsOnLeft=\nButtonsOnRight=IX\n"
             )
         )
-        expect(emptyLeft.leftButtons).toEqual(emptyList())
+        expect(emptyLeft.leftButtons).toEqual(emptyList<LinuxTitleButtonKind>())
         expect(emptyLeft.rightButtons).toEqual(listOf(LinuxTitleButtonKind.MINIMIZE, LinuxTitleButtonKind.CLOSE))
 
     }

@@ -263,9 +263,13 @@ class MacosAnimationNativeImpl(
     }
 
     override fun onActiveVBlankWorkChanged(hasActiveWork: Boolean) {
-        val gen = withNativeLock {
+        val (gen, idle) = withNativeLock {
             animatorDefaultWorkFlag = hasActiveWork
-            ++vblankGeneration
+            val nextGen = ++vblankGeneration
+            nextGen to (!hasActiveWork && !hostSurfaceDemandActive)
+        }
+        if (idle) {
+            resetNativeVBlankTimestamp()
         }
         scheduleVBlankSync(gen)
     }
@@ -411,6 +415,37 @@ class MacosAnimationNativeImpl(
         fallbackVBlankTimer = createFallbackVBlankTimer(targetHz)
     }
 
+    internal fun ensureDisplayLinkAliveOnMain(forceRecreate: Boolean = false): Boolean {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) {
+                ensureDisplayLinkAliveOnMain(forceRecreate = forceRecreate)
+            }
+            return false
+        }
+        val shouldRun = withNativeLock {
+            !isDisposed && (animatorDefaultWorkFlag || hostSurfaceDemandActive)
+        }
+        if (!shouldRun) return false
+        val nowUptimeMs = NSProcessInfo.processInfo.systemUptime * 1000.0
+        val rateHz = withNativeLock {
+            lastAppliedPreferredRateHz.takeIf { it > 0f }?.toDouble()
+                ?: lastAppliedFallbackRateHz.takeIf { it > 0.0 }
+                ?: 1.0
+        }.coerceAtLeast(1.0)
+        val staleThresholdMs = maxOf(2_500.0, 2_500.0 / rateHz)
+        val link = activeDisplayLink
+        val linkPaused = link?.isPaused() == true
+        val noTicker = link == null && fallbackVBlankTimer == null
+        val staleTick = lastNativeVBlankUptimeMs > 0.0 && (nowUptimeMs - lastNativeVBlankUptimeMs) > staleThresholdMs
+        if (forceRecreate || noTicker || linkPaused || staleTick) {
+            stopDisplayLinkOnMain()
+            lastNativeVBlankUptimeMs = nowUptimeMs
+            startDisplayLinkOnMain()
+            return true
+        }
+        return false
+    }
+
     private fun stopDisplayLinkOnMain() {
         activeDisplayLink?.let { link ->
             link.paused = true
@@ -422,9 +457,11 @@ class MacosAnimationNativeImpl(
         fallbackVBlankTimer = null
         lastAppliedPreferredRateHz = -1f
         lastAppliedFallbackRateHz = -1.0
+        resetNativeVBlankTimestamp()
     }
 
     override fun dispose() {
+        resetNativeVBlankTimestamp()
         super.dispose()
         val stopAll = {
             stopDisplayLinkOnMain()

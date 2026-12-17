@@ -65,7 +65,7 @@ internal class MacosSplitDropdownView(
  * macOS AppKit retained [NSPopUpButton] / split `[NSButton + NSPopUpButton]` implementation
  * of [DesktopDropdownNativeImpl].
  */
-class MacosDropdownNativeImpl(
+internal class MacosDropdownNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopDropdownNativeImpl<MacosViewHandle>(nativeWidget) {
 

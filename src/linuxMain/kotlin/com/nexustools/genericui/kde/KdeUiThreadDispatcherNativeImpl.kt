@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.kde
 
+import com.nexustools.genericui.linux.LinuxConditionSignal
 import com.nexustools.genericui.linux.LinuxReentrantLock
 import com.nexustools.genericui.threading.UiThreadDispatcherNativeImpl
 import kotlinx.cinterop.COpaquePointer
@@ -15,7 +16,6 @@ import kotlinx.coroutines.launch
 import platform.posix.pthread_equal
 import platform.posix.pthread_self
 import platform.posix.pthread_t
-import platform.posix.usleep
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -25,12 +25,13 @@ import kotlin.coroutines.CoroutineContext
  * Uses thread-safe `QCoreApplication::postEvent` (`QEvent::User`) to wake the Qt event loop from worker
  * threads with zero polling and zero GLib dependencies.
  */
-class KdeUiThreadDispatcherNativeImpl(
+internal class KdeUiThreadDispatcherNativeImpl(
     private val isSplitDispatchActive: () -> Boolean = { true },
     private val onUiDrainComplete: (() -> Unit)? = null
 ) : UiThreadDispatcherNativeImpl {
 
     private val lock = LinuxReentrantLock()
+    private val queueSignal = LinuxConditionSignal()
     private val uiPendingTasks = ArrayDeque<() -> Unit>()
     private val serialLogicDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var inFlightLogicCount = 0
@@ -123,6 +124,7 @@ class KdeUiThreadDispatcherNativeImpl(
                 null
             }
         }
+        queueSignal.signalAll()
         if (wakeupTarget != null) {
             KdeDynamicBindings.postUserEvent(wakeupTarget)
         }
@@ -135,6 +137,7 @@ class KdeUiThreadDispatcherNativeImpl(
         var value: Any? = null
         var failure: Throwable? = null
         val doneLock = LinuxReentrantLock()
+        val doneSignal = LinuxConditionSignal()
         var completed = false
         dispatchToUi {
             try {
@@ -143,17 +146,13 @@ class KdeUiThreadDispatcherNativeImpl(
                 failure = t
             } finally {
                 doneLock.withLock { completed = true }
+                doneSignal.signalAll()
             }
         }
-        while (true) {
-            val done = doneLock.withLock { completed }
-            if (done) {
-                failure?.let { throw it }
-                @Suppress("UNCHECKED_CAST")
-                return value as T
-            }
-            usleep(1000u)
-        }
+        doneSignal.awaitUntil { doneLock.withLock { completed } }
+        failure?.let { throw it }
+        @Suppress("UNCHECKED_CAST")
+        return value as T
     }
 
     override fun dispatchToLogic(block: () -> Unit) {
@@ -171,6 +170,7 @@ class KdeUiThreadDispatcherNativeImpl(
                     if (inFlightLogicCount > 0) inFlightLogicCount--
                     drainedLogicCounter++
                 }
+                queueSignal.signalAll()
             }
         }
     }
@@ -186,6 +186,7 @@ class KdeUiThreadDispatcherNativeImpl(
                     if (inFlightLogicCount > 0) inFlightLogicCount--
                     drainedLogicCounter++
                 }
+                queueSignal.signalAll()
             }
         }
     }
@@ -206,6 +207,7 @@ class KdeUiThreadDispatcherNativeImpl(
         }
         if (executed > 0) {
             onUiDrainComplete?.invoke()
+            queueSignal.signalAll()
         }
         return executed
     }
@@ -215,33 +217,43 @@ class KdeUiThreadDispatcherNativeImpl(
             return 0
         }
         val startCount = lock.withLock { drainedLogicCounter }
+        val onUi = isOnUiThread()
+        val processQt = onUi && KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         while (true) {
-            if (isOnUiThread()) {
+            if (onUi) {
                 drainUiQueueOnMain()
-                if (KdeApplicationNativeImpl.interactiveKdeGuiEnabled) {
+                if (processQt) {
                     KdeDynamicBindings.processEvents(2)
                 }
             }
             val remaining = lock.withLock { inFlightLogicCount }
             if (remaining <= 0) break
-            usleep(1000u)
+            if (onUi && lock.withLock { uiPendingTasks.isNotEmpty() }) continue
+            queueSignal.awaitUntilOrTimeoutMs(if (processQt) 25L else 250L) {
+                lock.withLock { inFlightLogicCount <= 0 || (onUi && uiPendingTasks.isNotEmpty()) }
+            }
         }
         val endCount = lock.withLock { drainedLogicCounter }
         return (endCount - startCount).coerceAtLeast(0)
     }
 
     override fun flushAllQueues() {
+        val onUi = isOnUiThread()
+        val processQt = onUi && KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         while (true) {
-            val drainedUi = if (isOnUiThread()) drainUiQueueOnMain() else 0
+            val drainedUi = if (onUi) drainUiQueueOnMain() else 0
             val pending = lock.withLock { uiPendingTasks.size + inFlightLogicCount }
             if (pending == 0) {
                 if (drainedUi == 0) break
                 continue
             }
-            if (isOnUiThread() && KdeApplicationNativeImpl.interactiveKdeGuiEnabled) {
+            if (processQt) {
                 KdeDynamicBindings.processEvents(2)
             }
-            usleep(1000u)
+            if (onUi && lock.withLock { uiPendingTasks.isNotEmpty() }) continue
+            queueSignal.awaitUntilOrTimeoutMs(if (processQt || !onUi) 25L else 250L) {
+                lock.withLock { (uiPendingTasks.isEmpty() && inFlightLogicCount <= 0) || (onUi && uiPendingTasks.isNotEmpty()) }
+            }
         }
     }
 }

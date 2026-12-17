@@ -103,6 +103,7 @@ open class SwingBaseNativeImpl(
     companion object {
         const val CLIENT_PROPERTY_KEY: String = "genericUiNativeImpl"
         private val savedAwtFocusable: WeakHashMap<Component, Boolean> = WeakHashMap()
+        private var isDispatchingOverflowWheel: Boolean = false
     }
 
     open val componentTagName: String
@@ -154,9 +155,15 @@ open class SwingBaseNativeImpl(
     private var mouseListenerAttached: Boolean = false
     private var mouseMotionAttached: Boolean = false
     private var wheelListenerAttached: Boolean = false
+    private var primaryPressActiveInAdapter: Boolean = false
+    private var actionTriggeredDuringPressRelease: Boolean = false
 
-    private val swingMouseAdapter = object : MouseAdapter() {
-        private var primaryPressActive: Boolean = false
+    private var swingMouseAdapter: MouseAdapter? = null
+
+    private fun getOrCreateMouseAdapter(): MouseAdapter =
+        swingMouseAdapter ?: createMouseAdapter().also { swingMouseAdapter = it }
+
+    private fun createMouseAdapter(): MouseAdapter = object : MouseAdapter() {
         private var pressStartX: Int = 0
         private var pressStartY: Int = 0
         private var pressMovedBeyondTolerance: Boolean = false
@@ -168,11 +175,12 @@ open class SwingBaseNativeImpl(
         override fun mouseClicked(e: MouseEvent) {
             if (e.isConsumed || !nativeWidget.isEnabled || isPointerEventsDisabled()) return
             if (com.nexustools.genericui.event.PopupMouseCaptureManager.interceptClick(e.x.toFloat(), e.y.toFloat(), this@SwingBaseNativeImpl)) return
-            if (e.clickCount >= 2 && onDoubleClickListener != null) {
+            if (e.clickCount >= 2 && hasDoubleClickListenerInBubbleChain()) {
                 releaseDispatchedClick = false
                 releaseDispatchedWhen = Long.MIN_VALUE
-                onDoubleClickListener?.invoke()
-            } else if ((e.button == MouseEvent.BUTTON1 || e.button == MouseEvent.NOBUTTON) && onClickListener != null) {
+                bubbleDoubleClick()
+                e.consume()
+            } else if ((e.button == MouseEvent.BUTTON1 || e.button == MouseEvent.NOBUTTON) && hasClickListenerInBubbleChain()) {
                 val isDuplicateOfRelease = releaseDispatchedClick &&
                     abs(e.getWhen() - releaseDispatchedWhen) <= 5L &&
                     abs(e.x - releaseDispatchedX) <= 2 &&
@@ -180,50 +188,53 @@ open class SwingBaseNativeImpl(
                 releaseDispatchedClick = false
                 releaseDispatchedWhen = Long.MIN_VALUE
                 if (!isDuplicateOfRelease) {
-                    onClickListener?.invoke()
+                    bubbleClick(includeSelf = true)
                 }
+                e.consume()
             }
         }
 
         override fun mousePressed(e: MouseEvent) {
             if (e.isConsumed || !nativeWidget.isEnabled || isPointerEventsDisabled()) return
             if (com.nexustools.genericui.event.PopupMouseCaptureManager.interceptPointerDown(e.x.toFloat(), e.y.toFloat(), this@SwingBaseNativeImpl)) return
+            actionTriggeredDuringPressRelease = false
             if (e.button == MouseEvent.BUTTON1 && !e.isPopupTrigger) {
-                primaryPressActive = true
+                primaryPressActiveInAdapter = true
                 pressStartX = e.x
                 pressStartY = e.y
                 pressMovedBeyondTolerance = false
                 releaseDispatchedClick = false
                 releaseDispatchedWhen = Long.MIN_VALUE
             }
-            val pe = toPointerEvent(e)
-            onPointerDownListener?.invoke(pe)
+            bubblePointerEvent(e) { it.onPointerDownListener }
             if (e.isPopupTrigger || e.button == MouseEvent.BUTTON3) {
-                onContextMenuListener?.invoke(pe)
+                bubblePointerEvent(e) { it.onContextMenuListener }
             }
+            e.consume()
         }
 
         override fun mouseReleased(e: MouseEvent) {
             if (e.isConsumed || !nativeWidget.isEnabled || isPointerEventsDisabled()) {
-                primaryPressActive = false
+                primaryPressActiveInAdapter = false
                 pressMovedBeyondTolerance = false
+                actionTriggeredDuringPressRelease = false
                 return
             }
             if (com.nexustools.genericui.event.PopupMouseCaptureManager.interceptPointerUp(e.x.toFloat(), e.y.toFloat(), this@SwingBaseNativeImpl)) {
-                primaryPressActive = false
+                primaryPressActiveInAdapter = false
                 pressMovedBeyondTolerance = false
+                actionTriggeredDuringPressRelease = false
                 return
             }
-            val pe = toPointerEvent(e)
             val wasDragging = PointerDragManager.isDragging
             if (wasDragging) {
-                PointerDragManager.notifyGlobalPointerUp(pe, coordinatesAreTargetLocal = false)
+                PointerDragManager.notifyGlobalPointerUp(toPointerEvent(e), coordinatesAreTargetLocal = false)
             }
-            onPointerUpListener?.invoke(pe)
+            bubblePointerEvent(e) { it.onPointerUpListener }
             if (e.isPopupTrigger) {
-                onContextMenuListener?.invoke(pe)
+                bubblePointerEvent(e) { it.onContextMenuListener }
             }
-            if (primaryPressActive) {
+            if (primaryPressActiveInAdapter) {
                 val movedTooFar = pressMovedBeyondTolerance ||
                     abs(e.x - pressStartX) > 6 ||
                     abs(e.y - pressStartY) > 6
@@ -234,35 +245,41 @@ open class SwingBaseNativeImpl(
                     !e.isPopupTrigger &&
                     isPrimary &&
                     e.clickCount <= 1 &&
-                    onClickListener != null &&
+                    hasClickListenerInBubbleChain() &&
                     nativeWidget.contains(e.x, e.y)
-                primaryPressActive = false
+                val shouldBubbleActionClick = actionTriggeredDuringPressRelease
+                primaryPressActiveInAdapter = false
                 pressMovedBeyondTolerance = false
-                if (shouldDispatchReleaseClick) {
+                actionTriggeredDuringPressRelease = false
+                if (shouldDispatchReleaseClick || shouldBubbleActionClick) {
                     releaseDispatchedClick = true
                     releaseDispatchedWhen = e.getWhen()
                     releaseDispatchedX = e.x
                     releaseDispatchedY = e.y
-                    onClickListener?.invoke()
+                    bubbleClick(includeSelf = shouldDispatchReleaseClick)
                 }
+            } else {
+                actionTriggeredDuringPressRelease = false
             }
+            e.consume()
         }
 
         override fun mouseMoved(e: MouseEvent) {
             if (e.isConsumed || !nativeWidget.isEnabled || isPointerEventsDisabled()) return
-            onPointerMoveListener?.invoke(toPointerEvent(e))
+            bubblePointerEvent(e) { it.onPointerMoveListener }
+            e.consume()
         }
 
         override fun mouseDragged(e: MouseEvent) {
             if (e.isConsumed || !nativeWidget.isEnabled || isPointerEventsDisabled()) return
-            if (primaryPressActive && (abs(e.x - pressStartX) > 6 || abs(e.y - pressStartY) > 6)) {
+            if (primaryPressActiveInAdapter && (abs(e.x - pressStartX) > 6 || abs(e.y - pressStartY) > 6)) {
                 pressMovedBeyondTolerance = true
             }
-            val pe = toPointerEvent(e)
             if (PointerDragManager.isDragging) {
-                PointerDragManager.notifyGlobalPointerMove(pe, coordinatesAreTargetLocal = false)
+                PointerDragManager.notifyGlobalPointerMove(toPointerEvent(e), coordinatesAreTargetLocal = false)
             }
-            onPointerMoveListener?.invoke(pe)
+            bubblePointerEvent(e) { it.onPointerMoveListener }
+            e.consume()
         }
 
         override fun mouseEntered(e: MouseEvent) {
@@ -276,19 +293,30 @@ open class SwingBaseNativeImpl(
         }
     }
 
-    private val swingWheelListener = MouseWheelListener { e: MouseWheelEvent ->
-        if (!e.isConsumed && nativeWidget.isEnabled && !isPointerEventsDisabled()) {
-            onWheelListener?.invoke(
-                WheelEvent(
-                    x = e.x.toFloat(),
-                    y = e.y.toFloat(),
-                    deltaX = 0f,
-                    deltaY = e.preciseWheelRotation.toFloat(),
-                    ctrlKey = e.isControlDown,
-                    shiftKey = e.isShiftDown,
-                    altKey = e.isAltDown
-                )
-            )
+    private val swingWheelListener: MouseWheelListener = object : MouseWheelListener {
+        override fun mouseWheelMoved(e: MouseWheelEvent) {
+            if (isDispatchingOverflowWheel) return
+            if (!e.isConsumed && nativeWidget.isEnabled && !isPointerEventsDisabled()) {
+                val stopped = bubbleWheelEvent(e)
+                if (stopped) {
+                    e.consume()
+                    return
+                }
+                val otherListeners = nativeWidget.mouseWheelListeners.filter { it !== this }
+                if (otherListeners.isNotEmpty()) {
+                    isDispatchingOverflowWheel = true
+                    try {
+                        for (l in otherListeners) {
+                            if (!e.isConsumed) {
+                                l.mouseWheelMoved(e)
+                            }
+                        }
+                    } finally {
+                        isDispatchingOverflowWheel = false
+                    }
+                }
+                e.consume()
+            }
         }
     }
 
@@ -296,18 +324,33 @@ open class SwingBaseNativeImpl(
         nativeWidget.putClientProperty(CLIENT_PROPERTY_KEY, this)
         nativeWidget.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: java.awt.event.KeyEvent) {
-                if (nativeWidget.isEnabled) {
+                if (!e.isConsumed && nativeWidget.isEnabled) {
                     val ke = toKeyEvent(e)
                     if (!com.nexustools.genericui.system.input.WindowInputHooks.dispatchGlobalKeyEvent(ke)) {
-                        onKeyDownListener?.invoke(ke)
+                        bubbleKeyEvent(ke, isKeyDown = true)
                     }
                 }
             }
 
             override fun keyReleased(e: java.awt.event.KeyEvent) {
-                if (nativeWidget.isEnabled) onKeyUpListener?.invoke(toKeyEvent(e))
+                if (!e.isConsumed && nativeWidget.isEnabled) {
+                    bubbleKeyEvent(toKeyEvent(e), isKeyDown = false)
+                }
             }
         })
+        nativeWidget.addHierarchyListener { ev ->
+            if ((ev.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong()) != 0L) {
+                syncPointerListenersInSubtree()
+            }
+        }
+        val buttonWidget = nativeWidget as? JButton
+        buttonWidget?.addActionListener {
+            if (primaryPressActiveInAdapter) {
+                actionTriggeredDuringPressRelease = true
+            } else if (buttonWidget.isEnabled && !isPointerEventsDisabled()) {
+                bubbleClick(includeSelf = false)
+            }
+        }
     }
 
     internal fun resolveEffectivePointerEvents(): String? {
@@ -365,6 +408,166 @@ open class SwingBaseNativeImpl(
     internal fun hasInteractiveNonDragClickHandler(): Boolean =
         !isPointerEventsDisabled() && (onClickListener != null || onDoubleClickListener != null)
 
+    internal fun findParentNativeImpl(): SwingBaseNativeImpl? {
+        var cur: Component? = nativeWidget.parent
+        while (cur != null) {
+            if (cur is JComponent) {
+                val impl = cur.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
+                if (impl != null) return impl
+            }
+            cur = cur.parent
+        }
+        return null
+    }
+
+    private fun convertPointToAncestor(source: Component, x: Int, y: Int, target: Component): Point =
+        if (source === target) Point(x, y) else SwingUtilities.convertPoint(source, x, y, target)
+
+    private inline fun bubblePointerEvent(
+        e: MouseEvent,
+        crossinline listenerSelector: (SwingBaseNativeImpl) -> ((PointerEvent) -> Unit)?
+    ) {
+        var cur: SwingBaseNativeImpl? = this
+        while (cur != null) {
+            if (cur.nativeWidget.isEnabled && !cur.isPointerEventsDisabled()) {
+                val pt = convertPointToAncestor(nativeWidget, e.x, e.y, cur.nativeWidget)
+                val pe = cur.toPointerEvent(e, pt.x, pt.y)
+                listenerSelector(cur)?.invoke(pe)
+                if (pe.isPropagationStopped) break
+            }
+            cur = cur.findParentNativeImpl()
+        }
+    }
+
+    private fun bubbleClick(includeSelf: Boolean) {
+        com.nexustools.genericui.event.PopupMouseCaptureManager.withApprovedClickDispatch {
+            var cur: SwingBaseNativeImpl? = if (includeSelf) this else findParentNativeImpl()
+            while (cur != null) {
+                if (cur.nativeWidget.isEnabled && !cur.isPointerEventsDisabled()) {
+                    cur.onClickListener?.invoke()
+                }
+                cur = cur.findParentNativeImpl()
+            }
+        }
+    }
+
+    private fun bubbleDoubleClick() {
+        var cur: SwingBaseNativeImpl? = this
+        while (cur != null) {
+            if (cur.nativeWidget.isEnabled && !cur.isPointerEventsDisabled()) {
+                cur.onDoubleClickListener?.invoke()
+            }
+            cur = cur.findParentNativeImpl()
+        }
+    }
+
+    private fun bubbleWheelEvent(e: MouseWheelEvent): Boolean {
+        var cur: SwingBaseNativeImpl? = this
+        while (cur != null) {
+            if (cur.nativeWidget.isEnabled && !cur.isPointerEventsDisabled()) {
+                val pt = convertPointToAncestor(nativeWidget, e.x, e.y, cur.nativeWidget)
+                val we = WheelEvent(
+                    x = pt.x.toFloat(),
+                    y = pt.y.toFloat(),
+                    deltaX = 0f,
+                    deltaY = e.preciseWheelRotation.toFloat(),
+                    ctrlKey = e.isControlDown,
+                    shiftKey = e.isShiftDown,
+                    altKey = e.isAltDown,
+                    metaKey = e.isMetaDown
+                )
+                cur.onWheelListener?.invoke(we)
+                if (we.isPropagationStopped) return true
+            }
+            cur = cur.findParentNativeImpl()
+        }
+        return false
+    }
+
+    private fun bubbleKeyEvent(ke: KeyEvent, isKeyDown: Boolean) {
+        var cur: SwingBaseNativeImpl? = this
+        while (cur != null) {
+            if (cur.nativeWidget.isEnabled) {
+                val listener = if (isKeyDown) cur.onKeyDownListener else cur.onKeyUpListener
+                listener?.invoke(ke)
+                if (ke.isPropagationStopped) break
+            }
+            cur = cur.findParentNativeImpl()
+        }
+    }
+
+    private fun hasClickListenerInBubbleChain(): Boolean {
+        var cur: SwingBaseNativeImpl? = this
+        while (cur != null) {
+            if (cur.nativeWidget.isEnabled && !cur.isPointerEventsDisabled() && cur.onClickListener != null) return true
+            cur = cur.findParentNativeImpl()
+        }
+        return false
+    }
+
+    private fun hasDoubleClickListenerInBubbleChain(): Boolean {
+        var cur: SwingBaseNativeImpl? = this
+        while (cur != null) {
+            if (cur.nativeWidget.isEnabled && !cur.isPointerEventsDisabled() && cur.onDoubleClickListener != null) return true
+            cur = cur.findParentNativeImpl()
+        }
+        return false
+    }
+
+    private fun hasAncestorBubblingMouseListener(): Boolean {
+        var cur = findParentNativeImpl()
+        while (cur != null) {
+            if (!cur.isPointerEventsDisabled() && (
+                    cur.onClickListener != null ||
+                        cur.onDoubleClickListener != null ||
+                        cur.onContextMenuListener != null ||
+                        cur.onPointerDownListener != null ||
+                        cur.onPointerUpListener != null
+                    )
+            ) {
+                return true
+            }
+            cur = cur.findParentNativeImpl()
+        }
+        return false
+    }
+
+    private fun hasAncestorPointerMoveListener(): Boolean {
+        var cur = findParentNativeImpl()
+        while (cur != null) {
+            if (!cur.isPointerEventsDisabled() && cur.onPointerMoveListener != null) return true
+            cur = cur.findParentNativeImpl()
+        }
+        return false
+    }
+
+    private fun hasAncestorWheelListener(): Boolean {
+        var cur = findParentNativeImpl()
+        while (cur != null) {
+            if (!cur.isPointerEventsDisabled() && cur.onWheelListener != null) return true
+            cur = cur.findParentNativeImpl()
+        }
+        return false
+    }
+
+    internal fun syncPointerListenersInSubtree() {
+        syncPointerListeners()
+        syncDescendantPointerListeners(nativeWidget)
+    }
+
+    private fun syncDescendantPointerListeners(comp: Container) {
+        for (i in 0 until comp.componentCount) {
+            val child = comp.getComponent(i)
+            if (child is JComponent) {
+                val impl = child.getClientProperty(CLIENT_PROPERTY_KEY) as? SwingBaseNativeImpl
+                impl?.syncPointerListeners()
+            }
+            if (child is Container) {
+                syncDescendantPointerListeners(child)
+            }
+        }
+    }
+
     protected fun syncPointerListeners() {
         val blocked = isPointerEventsDisabled()
         val explicitAuto = isExplicitPointerEventsAuto()
@@ -376,32 +579,48 @@ open class SwingBaseNativeImpl(
                 onPointerDownListener != null ||
                 onPointerUpListener != null ||
                 onPointerEnterListener != null ||
-                onPointerLeaveListener != null
+                onPointerLeaveListener != null ||
+                hasAncestorBubblingMouseListener()
             )
         val needMotion = !blocked && (
             onPointerMoveListener != null ||
-                onPointerEnterListener != null
+                hasAncestorPointerMoveListener()
             )
-        val needWheel = !blocked && (explicitAuto || onWheelListener != null)
+        val needWheel = !blocked && (explicitAuto || onWheelListener != null || hasAncestorWheelListener())
 
         if (needMouse && !mouseListenerAttached) {
-            nativeWidget.addMouseListener(swingMouseAdapter)
+            nativeWidget.addMouseListener(getOrCreateMouseAdapter())
             mouseListenerAttached = true
         } else if (!needMouse && mouseListenerAttached) {
-            nativeWidget.removeMouseListener(swingMouseAdapter)
+            swingMouseAdapter?.let { nativeWidget.removeMouseListener(it) }
             mouseListenerAttached = false
         }
 
         if (needMotion && !mouseMotionAttached) {
-            nativeWidget.addMouseMotionListener(swingMouseAdapter)
+            nativeWidget.addMouseMotionListener(getOrCreateMouseAdapter())
             mouseMotionAttached = true
         } else if (!needMotion && mouseMotionAttached) {
-            nativeWidget.removeMouseMotionListener(swingMouseAdapter)
+            swingMouseAdapter?.let { nativeWidget.removeMouseMotionListener(it) }
             mouseMotionAttached = false
         }
 
+        if (!mouseListenerAttached && !mouseMotionAttached) {
+            swingMouseAdapter = null
+        }
+
         if (needWheel && !wheelListenerAttached) {
-            nativeWidget.addMouseWheelListener(swingWheelListener)
+            val existingWheelListeners = nativeWidget.mouseWheelListeners.toList()
+            if (existingWheelListeners.isNotEmpty()) {
+                for (l in existingWheelListeners) {
+                    nativeWidget.removeMouseWheelListener(l)
+                }
+                nativeWidget.addMouseWheelListener(swingWheelListener)
+                for (l in existingWheelListeners) {
+                    nativeWidget.addMouseWheelListener(l)
+                }
+            } else {
+                nativeWidget.addMouseWheelListener(swingWheelListener)
+            }
             wheelListenerAttached = true
         } else if (!needWheel && wheelListenerAttached) {
             nativeWidget.removeMouseWheelListener(swingWheelListener)
@@ -456,13 +675,18 @@ open class SwingBaseNativeImpl(
         }
     }
 
-    protected open fun allowsSystemAestheticStyles(): Boolean =
-        this is SwingStyledContainerImpl ||
+    internal open fun allowsSystemAestheticStyles(): Boolean {
+        if (isInCustomStyleEngineSubtree()) return true
+        if (this is SwingStyledContainerImpl ||
             this is SwingStyledComponentImpl ||
             this is SwingStyledButtonImpl ||
-            this is SwingStyledTextInputImpl ||
-            AestheticStylePolicy.isExplicitlyStyledTagOrPrefix(componentTagName, componentClassPrefix) ||
-            isInCustomStyleEngineSubtree()
+            this is SwingStyledTextInputImpl
+        ) {
+            return true
+        }
+        if (allowsBootstrapNonControlColor()) return false
+        return AestheticStylePolicy.isExplicitlyStyledTagOrPrefix(componentTagName, componentClassPrefix)
+    }
 
     protected open fun allowsBackdropBlur(): Boolean =
         this is SwingStyledContainerImpl ||
@@ -478,7 +702,6 @@ open class SwingBaseNativeImpl(
 
     protected open fun allowsBootstrapColorForStyledSpec(): Boolean =
         this is SwingStyledButtonImpl ||
-            this is SwingStyledTextInputImpl ||
             allowsBootstrapNonControlColor() ||
             isInCustomStyleEngineSubtree()
 
@@ -518,7 +741,7 @@ open class SwingBaseNativeImpl(
             val bsFg = textType?.let { BootstrapColorPalette.resolveColor(it, isDark) }
                 ?: semType?.let {
                     if (styleSnapshot.outline) BootstrapColorPalette.resolveColor(it, isDark)
-                    else BootstrapColorPalette.resolveForegroundOn(it)
+                    else BootstrapColorPalette.resolveForegroundOn(it, isDark)
                 }
             if (bsFg != null && sanitized.textColor == bsFg) {
                 sanitized = sanitized.copy(textColor = null)
@@ -547,7 +770,9 @@ open class SwingBaseNativeImpl(
         rawLayoutComponentStyle?.transform ?: rawLayoutComputedStyle?.transform
 
     protected open fun allowsSystemTypographyStyles(): Boolean =
-        allowsSystemAestheticStyles() || this is SwingTextImpl || this is SwingMarkdownViewImpl
+        allowsSystemAestheticStyles() ||
+            (this is SwingTextImpl && !isBadge()) ||
+            this is SwingMarkdownViewImpl
 
     protected open fun keepsOpaqueContainerBackground(): Boolean =
         this is SwingBookContainerImpl || this is SwingWindowImpl || this is SwingDialogWindowImpl
@@ -896,7 +1121,7 @@ open class SwingBaseNativeImpl(
         }
         when (name) {
             "layerPassThrough", "pointer-events", "pointerEvents" -> syncPointerListeners()
-            "data-titlebar-theme", "data-style-engine" -> {
+            "data-surface-theme", "data-style-engine" -> {
                 refreshThemeAppearance()
                 refreshDescendantThemeAppearance()
             }
@@ -1204,6 +1429,20 @@ open class SwingBaseNativeImpl(
         nativeWidget.repaint()
     }
 
+    protected fun syncStyledVisualOpacity(
+        visualsOpacity: Float?,
+        forceApplyOpacity: Boolean = false
+    ) {
+        val computedOpacity = lastAppliedComputedOpacity
+        val preserveTransitionOpacity = !forceApplyOpacity &&
+            computedOpacity != null &&
+            visualsOpacity == computedOpacity &&
+            kotlin.math.abs(getOpacityInternal() - computedOpacity) > 0.0001f
+        if (!preserveTransitionOpacity) {
+            visualsOpacity?.let { setOpacityInternal(it) }
+        }
+    }
+
     internal fun getOpacityInternal(): Float = opacityVal
 
     override fun setTooltipText(tooltip: String?) {
@@ -1405,15 +1644,15 @@ open class SwingBaseNativeImpl(
         onComplete: () -> Unit
     ): Boolean = false
 
-    override fun setOnClick(listener: (() -> Unit)?) { onClickListener = listener; syncPointerListeners() }
-    override fun setOnDoubleClick(listener: (() -> Unit)?) { onDoubleClickListener = listener; syncPointerListeners() }
-    override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) { onContextMenuListener = listener; syncPointerListeners() }
-    override fun setOnPointerDown(listener: ((PointerEvent) -> Unit)?) { onPointerDownListener = listener; syncPointerListeners() }
-    override fun setOnPointerMove(listener: ((PointerEvent) -> Unit)?) { onPointerMoveListener = listener; syncPointerListeners() }
-    override fun setOnPointerUp(listener: ((PointerEvent) -> Unit)?) { onPointerUpListener = listener; syncPointerListeners() }
+    override fun setOnClick(listener: (() -> Unit)?) { onClickListener = listener; syncPointerListenersInSubtree() }
+    override fun setOnDoubleClick(listener: (() -> Unit)?) { onDoubleClickListener = listener; syncPointerListenersInSubtree() }
+    override fun setOnContextMenu(listener: ((PointerEvent) -> Unit)?) { onContextMenuListener = listener; syncPointerListenersInSubtree() }
+    override fun setOnPointerDown(listener: ((PointerEvent) -> Unit)?) { onPointerDownListener = listener; syncPointerListenersInSubtree() }
+    override fun setOnPointerMove(listener: ((PointerEvent) -> Unit)?) { onPointerMoveListener = listener; syncPointerListenersInSubtree() }
+    override fun setOnPointerUp(listener: ((PointerEvent) -> Unit)?) { onPointerUpListener = listener; syncPointerListenersInSubtree() }
     override fun setOnPointerEnter(listener: ((PointerEvent) -> Unit)?) { onPointerEnterListener = listener; syncPointerListeners() }
     override fun setOnPointerLeave(listener: ((PointerEvent) -> Unit)?) { onPointerLeaveListener = listener; syncPointerListeners() }
-    override fun setOnWheel(listener: ((WheelEvent) -> Unit)?) { onWheelListener = listener; syncPointerListeners() }
+    override fun setOnWheel(listener: ((WheelEvent) -> Unit)?) { onWheelListener = listener; syncPointerListenersInSubtree() }
     override fun setOnKeyDown(listener: ((KeyEvent) -> Unit)?) { onKeyDownListener = listener }
     override fun setOnKeyUp(listener: ((KeyEvent) -> Unit)?) { onKeyUpListener = listener }
 
@@ -1424,12 +1663,24 @@ open class SwingBaseNativeImpl(
     }
 
     override fun dispose() {
+        swingMouseAdapter?.let { adapter ->
+            if (mouseListenerAttached) {
+                nativeWidget.removeMouseListener(adapter)
+                mouseListenerAttached = false
+            }
+            if (mouseMotionAttached) {
+                nativeWidget.removeMouseMotionListener(adapter)
+                mouseMotionAttached = false
+            }
+        }
+        swingMouseAdapter = null
+        SwingHardwareBackdropBlurRenderer.disposeCache(nativeWidget)
         (nativeWidget.getClientProperty("swingOpacityChildrenBuffer") as? BufferedImage)?.flush()
         nativeWidget.putClientProperty("swingOpacityChildrenBuffer", null)
         nativeWidget.parent?.remove(nativeWidget)
     }
 
-    private fun toPointerEvent(e: MouseEvent): PointerEvent {
+    private fun toPointerEvent(e: MouseEvent, x: Int = e.x, y: Int = e.y): PointerEvent {
         val btn = when (e.button) {
             MouseEvent.BUTTON1 -> 0
             MouseEvent.BUTTON2 -> 1
@@ -1437,8 +1688,8 @@ open class SwingBaseNativeImpl(
             else -> 0
         }
         return PointerEvent(
-            x = e.x.toFloat(),
-            y = e.y.toFloat(),
+            x = x.toFloat(),
+            y = y.toFloat(),
             screenX = e.xOnScreen.toFloat(),
             screenY = e.yOnScreen.toFloat(),
             button = btn,
@@ -1450,18 +1701,6 @@ open class SwingBaseNativeImpl(
         )
     }
 
-    private fun toKeyEvent(e: java.awt.event.KeyEvent): KeyEvent {
-        val isTextComp = e.component is javax.swing.text.JTextComponent
-        com.nexustools.genericui.event.InputFocusManager.isNativeTextInputFocused = isTextComp
-        return KeyEvent(
-            key = java.awt.event.KeyEvent.getKeyText(e.keyCode),
-            code = e.keyCode.toString(),
-            keyCode = e.keyCode,
-            ctrlKey = e.isControlDown,
-            shiftKey = e.isShiftDown,
-            altKey = e.isAltDown,
-            metaKey = e.isMetaDown,
-            isTargetTextInput = isTextComp
-        )
-    }
+    private fun toKeyEvent(e: java.awt.event.KeyEvent): KeyEvent =
+        SwingKeyTranslator.toKeyEvent(e)
 }

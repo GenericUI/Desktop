@@ -19,7 +19,7 @@ import kotlin.math.ceil
  * Retained KDE tool palette widget (`KdeToolPaletteWidget`) painting a Breeze-themed grid of
  * selectable studio tools and active foreground/background color swatches.
  */
-open class KdeToolPaletteNativeImpl(
+internal open class KdeToolPaletteNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeToolPaletteWidget")
 ) : DesktopToolPaletteNativeImpl<KdeWidgetHandle>(nativeWidget) {
 
@@ -65,13 +65,13 @@ open class KdeToolPaletteNativeImpl(
                         val toolId = toolsList[toolIdx].id
                         GenericUiThreading.runOnLogic {
                             setActiveToolId(toolId)
-                            nativeWidget.requestRepaint()
+                            requestRepaintOnUi()
                         }
                         true
                     } else if (isPointInSwatchArea(info.localY.toInt())) {
                         GenericUiThreading.runOnLogic {
                             dispatchSwapColors()
-                            nativeWidget.requestRepaint()
+                            requestRepaintOnUi()
                         }
                         true
                     } else {
@@ -154,29 +154,37 @@ open class KdeToolPaletteNativeImpl(
         }
     }
 
+    private fun requestRepaintOnUi() {
+        if (GenericUiThreading.isOnUiThread()) {
+            nativeWidget.requestRepaint()
+        } else {
+            GenericUiThreading.runOnUi { nativeWidget.requestRepaint() }
+        }
+    }
+
     override fun setColumns(columns: Int) {
         super.setColumns(columns)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun setTools(tools: List<ToolPaletteItem>, activeToolId: String?) {
         super.setTools(tools, activeToolId)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun setActiveToolId(toolId: String?) {
         super.setActiveToolId(toolId)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun setForegroundColor(color: RgbaColor) {
         super.setForegroundColor(color)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun setBackgroundColor(color: RgbaColor) {
         super.setBackgroundColor(color)
-        nativeWidget.requestRepaint()
+        requestRepaintOnUi()
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
@@ -187,16 +195,16 @@ open class KdeToolPaletteNativeImpl(
         return Size(w.coerceAtLeast(72), h.coerceAtLeast(72))
     }
 
-    override fun onNativeBoundsChanged(rect: Rect) { nativeWidget.applyBoundsToNative(rect); nativeWidget.requestRepaint() }
+    override fun onNativeBoundsChanged(rect: Rect) { nativeWidget.applyBoundsToNative(rect); requestRepaintOnUi() }
     override fun onNativeVisibilityChanged(visible: Boolean) { nativeWidget.syncVisibilityToNative(visible) }
     override fun onNativeEnabledChanged(enabled: Boolean) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.setWidgetEnabled(it, enabled) } }
-    override fun onNativeOpacityChanged(opacity: Float) { nativeWidget.requestRepaint() }
+    override fun onNativeOpacityChanged(opacity: Float) { requestRepaintOnUi() }
     override fun onNativeTooltipChanged(tooltip: String?) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativeCursorChanged(cursor: CssCursorValue?) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget) }
     override fun onNativeZIndexChanged(zIndex: Int) { nativeWidget.qWidgetPtr?.let { KdeDynamicBindings.raiseWidget(it) } }
-    override fun onNativeTransformChanged(transform: CssTransform?) { nativeWidget.requestRepaint() }
-    override fun onNativeStyleSynced() { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget); nativeWidget.requestRepaint() }
+    override fun onNativeTransformChanged(transform: CssTransform?) { requestRepaintOnUi() }
+    override fun onNativeStyleSynced() { KdePainterSupport.applyCommonWidgetProperties(this, nativeWidget); requestRepaintOnUi() }
 
     override fun dispose() {
         super.dispose()

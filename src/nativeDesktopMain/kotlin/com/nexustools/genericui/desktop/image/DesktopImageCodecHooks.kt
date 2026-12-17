@@ -17,13 +17,17 @@ object DesktopImageCodecHooks {
     var activeCodec: DesktopLibJpegImageCodecImpl? = null
         private set
 
-    fun install(backendName: String): DesktopLibJpegImageCodecImpl {
-        activeDesktopBackend = backendName
+    fun installLocalResourceReader() {
         if (ImageCacheManager.localResourceReaderHook == null) {
             ImageCacheManager.localResourceReaderHook = { uriOrPath ->
                 DesktopConfigDirectoryHelper.readResourceOrLocalFile(uriOrPath)
             }
         }
+    }
+
+    fun install(backendName: String): DesktopLibJpegImageCodecImpl {
+        activeDesktopBackend = backendName
+        installLocalResourceReader()
         val codec = DesktopLibJpegImageCodecImpl("$backendName Native Image Loader + libjpeg-turbo/libpng/libwebp")
         activeCodec = codec
         ImageLoader.activeNativeCodec = codec

@@ -40,7 +40,7 @@ import kotlin.math.min
  * Retained Win32 popup context menu (`HMENU` + `TrackPopupMenuEx`) implementation of
  * `ContextMenuNativeImpl`.
  */
-class WindowsContextMenuNativeImpl(
+internal class WindowsContextMenuNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Win32PopupMenu")
 ) : DesktopContextMenuNativeImpl<Win32HwndHandle>(widget) {
 

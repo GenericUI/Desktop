@@ -6,8 +6,9 @@ import com.nexustools.genericui.desktop.shell.DesktopApplicationNativeImpl
 import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.nativeimpl.shell.MenuNativeImpl
 import com.nexustools.genericui.style.theme.SystemThemeDetector
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.toKString
-import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSDistributedNotificationCenter
 import platform.Foundation.NSUserDefaults
 import platform.posix.getenv
 
@@ -78,41 +79,61 @@ class MacosApplicationNativeImpl :
          * Enabled by [MacosLauncher.launch] when running an interactive AppKit desktop session.
          * Remains `false` during headless unit tests so tests stay deterministic and non-blocking.
          */
+        @kotlin.concurrent.Volatile
         var interactiveMacosGuiEnabled: Boolean = false
 
         /**
          * Optional hook invoked when `NSApplication` receives an `NSEventTypeSystemDefined` event
          * (e.g. `subtype == 8` hardware media keys).
          */
+        @kotlin.concurrent.Volatile
         var systemDefinedEventHook: ((subtype: Int, data1: Int) -> Boolean)? = null
 
+        private val themeCacheLock = KNodePlatformLock()
+
+        @kotlin.concurrent.Volatile
         private var cachedDefaultsThemeMode: ThemeMode? = null
-        private var cachedDefaultsTimestampMs: Double = -10_000.0
+
+        @kotlin.concurrent.Volatile
+        private var themeObserverInstalled: Boolean = false
+        private var themeObserverToken: Any? = null
+
+        internal fun invalidateCachedSystemTheme() {
+            cachedDefaultsThemeMode = null
+        }
 
         fun detectMacosSystemTheme(): ThemeMode {
             if (interactiveMacosGuiEnabled) {
-                val nowMs = NSProcessInfo.processInfo.systemUptime * 1000.0
-                val cached = cachedDefaultsThemeMode
-                if (cached != null && (nowMs - cachedDefaultsTimestampMs) in 0.0..250.0) {
-                    return cached
-                }
-                val appleStyle = getenv("APPLE_INTERFACE_STYLE")?.toKString()?.trim()
-                    ?: getenv("AppleInterfaceStyle")?.toKString()?.trim()
-                val resolved = if (appleStyle != null) {
-                    if (appleStyle.equals("Dark", ignoreCase = true)) ThemeMode.DARK else ThemeMode.LIGHT
-                } else {
-                    val defaultsStyle = NSUserDefaults.standardUserDefaults
-                        .stringForKey("AppleInterfaceStyle")
-                        ?.trim()
-                    if (defaultsStyle != null && defaultsStyle.equals("Dark", ignoreCase = true)) {
-                        ThemeMode.DARK
-                    } else {
-                        ThemeMode.LIGHT
+                cachedDefaultsThemeMode?.let { return it }
+                return themeCacheLock.withLock {
+                    cachedDefaultsThemeMode?.let { return@withLock it }
+                    if (!themeObserverInstalled) {
+                        themeObserverToken = NSDistributedNotificationCenter.defaultCenter().addObserverForName(
+                            name = "AppleInterfaceThemeChangedNotification",
+                            `object` = null,
+                            queue = null
+                        ) { _ ->
+                            cachedDefaultsThemeMode = null
+                        }
+                        themeObserverInstalled = true
                     }
+                    val appleStyle = getenv("APPLE_INTERFACE_STYLE")?.toKString()?.trim()
+                        ?: getenv("AppleInterfaceStyle")?.toKString()?.trim()
+                    val resolved = if (appleStyle != null) {
+                        if (appleStyle.equals("Dark", ignoreCase = true)) ThemeMode.DARK else ThemeMode.LIGHT
+                    } else {
+                        val defaultsStyle = NSUserDefaults.standardUserDefaults
+                            .stringForKey("AppleInterfaceStyle")
+                            ?.trim()
+                        if (defaultsStyle != null && defaultsStyle.equals("Dark", ignoreCase = true)) {
+                            ThemeMode.DARK
+                        } else {
+                            ThemeMode.LIGHT
+                        }
+                    }
+                    cachedDefaultsThemeMode = resolved
+                    resolved
                 }
-                cachedDefaultsThemeMode = resolved
-                cachedDefaultsTimestampMs = nowMs
-                return resolved
             }
             val appleStyle = getenv("APPLE_INTERFACE_STYLE")?.toKString()?.trim()
                 ?: getenv("AppleInterfaceStyle")?.toKString()?.trim()

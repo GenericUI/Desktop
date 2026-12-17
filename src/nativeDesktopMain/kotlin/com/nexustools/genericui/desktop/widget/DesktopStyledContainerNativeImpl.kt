@@ -2,6 +2,7 @@ package com.nexustools.genericui.desktop.widget
 
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.style.DesktopStyledWidgetDelegate
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.nativeimpl.layout.StyledContainerNativeImpl
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.style.policy.AestheticStylePolicy
@@ -19,6 +20,15 @@ open class DesktopStyledContainerNativeImpl<out W : DesktopNativeWidget>(
 
     private val isBootstrapSpecificNonControl: Boolean =
         AestheticStylePolicy.isBootstrapSpecificNonControlTagOrPrefix(tagName, classPrefix)
+
+    override fun defaultOverflowBehavior(): OverflowBehavior =
+        if (tagName.equals("genericui:styled-slider", ignoreCase = true) ||
+            componentClassPrefix.equals("styled-slider", ignoreCase = true)
+        ) {
+            OverflowBehavior.VISIBLE
+        } else {
+            super.defaultOverflowBehavior()
+        }
 
     private val styledDelegate = DesktopStyledWidgetDelegate(
         owner = this,

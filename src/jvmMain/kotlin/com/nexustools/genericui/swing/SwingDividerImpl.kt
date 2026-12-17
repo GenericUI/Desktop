@@ -8,6 +8,6 @@ import javax.swing.SwingConstants
 /**
  * Java Swing `JSeparator` implementation of [DividerNativeImpl].
  */
-class SwingDividerImpl : SwingBaseNativeImpl(JSeparator(SwingConstants.HORIZONTAL), "hr"), DividerNativeImpl<JComponent> {
+internal class SwingDividerImpl : SwingBaseNativeImpl(JSeparator(SwingConstants.HORIZONTAL), "hr"), DividerNativeImpl<JComponent> {
     override val nativeWidget: JSeparator get() = super.nativeWidget as JSeparator
 }

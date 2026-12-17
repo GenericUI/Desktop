@@ -22,7 +22,7 @@ import platform.windows.WS_VISIBLE
 /**
  * Retained Win32 `"GenericUIDividerW"` rule divider supporting both horizontal and vertical layouts.
  */
-class WindowsDividerNativeImpl(
+internal class WindowsDividerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIDividerW")
 ) : DesktopDividerNativeImpl<Win32HwndHandle>(widget) {
 

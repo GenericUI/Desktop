@@ -20,7 +20,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 application menu bar mounting `GtkPopoverMenuBar` driven by a live GIO `GMenu`
  * and `GSimpleActionGroup`.
  */
-class GtkMenuBarNativeImpl(
+internal class GtkMenuBarNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkPopoverMenuBar")
 ) : DesktopMenuBarNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -94,5 +94,7 @@ class GtkMenuBarNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 }

@@ -2,21 +2,20 @@
 
 package com.nexustools.genericui.macos
 
-import kotlinx.cinterop.CFunction
-import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.CPointed
 import kotlinx.cinterop.CValue
-import kotlinx.cinterop.ObjCClass
-import kotlinx.cinterop.interpretCPointer
 import kotlinx.cinterop.interpretObjCPointerOrNull
-import kotlinx.cinterop.invoke
 import kotlinx.cinterop.objcPtr
-import kotlinx.cinterop.reinterpret
-import kotlinx.cinterop.staticCFunction
-import kotlinx.cinterop.toKString
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSAnimationContext
+import platform.AppKit.NSApplication
 import platform.AppKit.NSBackingStoreType
+import platform.AppKit.NSEvent
+import platform.AppKit.NSEventModifierFlagFunction
+import platform.AppKit.NSEventTypeCursorUpdate
+import platform.AppKit.NSEventTypeKeyDown
+import platform.AppKit.NSEventTypeMouseEntered
+import platform.AppKit.NSEventTypeMouseExited
+import platform.AppKit.NSEventTypeMouseMoved
 import platform.AppKit.NSFloatingWindowLevel
 import platform.AppKit.NSNormalWindowLevel
 import platform.AppKit.NSResponder
@@ -53,18 +52,9 @@ import platform.Foundation.NSSize
 import platform.Foundation.NSUserDefaults
 import platform.QuartzCore.CAMediaTimingFunction
 import platform.QuartzCore.kCAMediaTimingFunctionEaseInEaseOut
-import platform.darwin.IMP
 import platform.darwin.NSInteger
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
-import platform.objc.class_addMethod
-import platform.objc.class_getInstanceMethod
-import platform.objc.class_getMethodImplementation
-import platform.objc.class_getSuperclass
-import platform.objc.method_getImplementation
-import platform.objc.method_getTypeEncoding
-import platform.objc.object_getClass
-import platform.objc.sel_registerName
 
 internal val UNDECORATED_WINDOWED_STYLE_MASK: NSWindowStyleMask =
     NSWindowStyleMaskBorderless or
@@ -103,6 +93,8 @@ internal class MacosHostWindow(
     private var preFullscreenAspectRatio: CValue<NSSize>? = null
     internal var isTransitioningFullscreen: Boolean = false
         private set
+    internal var isExitingFullscreen: Boolean = false
+        private set
     internal var isClosingWindow: Boolean = false
     private var didReceiveWillFullscreenCallback: Boolean = false
     internal var isUndecoratedMaximized: Boolean = false
@@ -113,30 +105,18 @@ internal class MacosHostWindow(
     private var preZoomFrame: CValue<NSRect>? = null
     private var preZoomAspectRatio: CValue<NSSize>? = null
     internal var onMaximizedStateChanged: ((Boolean) -> Unit)? = null
+    internal var onFullscreenTransitionFailed: (() -> Unit)? = null
+    internal var onPerformKeyEquivalent: ((NSEvent) -> Boolean)? = null
+    internal var onHostKeyDown: ((NSEvent) -> Boolean)? = null
+    internal var onHostKeyUp: ((NSEvent) -> Boolean)? = null
     internal var forceActiveKeyAppearanceForCapture: Boolean = false
     internal var isPerformingNativeZoom: Boolean = false
-    var isNativeOverlayTitleBarHostWindow: Boolean = false
     internal var usesSquareWindowCorners: Boolean = false
-    private var hasSyncedOverlayTitleBarChrome: Boolean = false
-    private var lastChromeFullscreen: Boolean = false
-    private var lastChromeVisible: Boolean = false
-    private var lastChromeAlphaQuantized: Int = -1
-    private var lastChromeShowClose: Boolean = true
-    private var lastChromeShowMinimize: Boolean = true
-    private var lastChromeShowMaximize: Boolean = true
-    private var lastChromeShowTitle: Boolean = true
-    private var lastChromeShowWindowIcon: Boolean = true
-    private var lastChromeTitleText: String = ""
-
-    internal fun invalidateNativeOverlayTitleBarChromeCache() {
-        hasSyncedOverlayTitleBarChrome = false
-    }
 
     private fun isPureBorderlessHostWindow(): Boolean =
-        isUndecoratedHostWindow && !isNativeOverlayTitleBarHostWindow && !isToolModal
+        isUndecoratedHostWindow && !isToolModal
 
     init {
-        MacosHostWindowCornerHooks.installOverridesIfNeeded(this)
         if (isPureBorderlessHostWindow()) {
             applyUndecoratedChromeAttributes()
             hideStandardWindowButtons()
@@ -180,34 +160,7 @@ internal class MacosHostWindow(
         }
     }
 
-    override fun zoom(sender: Any?) {
-        if (isNativeOverlayTitleBarHostWindow && !isToolModal) {
-            val wasZoomed = super.isZoomed()
-            isPerformingNativeZoom = true
-            var zoomedAfter = wasZoomed
-            try {
-                if (!wasZoomed) {
-                    suspendAspectRatioForNativeZoom()
-                    super.zoom(sender)
-                } else {
-                    super.zoom(sender)
-                    restorePreZoomAspectRatioAfterNativeZoom()
-                }
-                zoomedAfter = super.isZoomed()
-            } finally {
-                isPerformingNativeZoom = false
-            }
-            onMaximizedStateChanged?.invoke(zoomedAfter)
-            return
-        }
-        super.zoom(sender)
-    }
-
     override fun performZoom(sender: Any?) {
-        if (isNativeOverlayTitleBarHostWindow && !isToolModal) {
-            zoom(sender)
-            return
-        }
         if (isPureBorderlessHostWindow()) {
             toggleMaximizeOrRestore()
             return
@@ -215,12 +168,59 @@ internal class MacosHostWindow(
         super.performZoom(sender)
     }
 
+    override fun performKeyEquivalent(event: NSEvent): Boolean {
+        if (event.type == NSEventTypeKeyDown && onPerformKeyEquivalent?.invoke(event) == true) {
+            return true
+        }
+        return super.performKeyEquivalent(event)
+    }
+
+    override fun keyDown(event: NSEvent) {
+        if (onHostKeyDown?.invoke(event) == true) {
+            return
+        }
+        super.keyDown(event)
+    }
+
+    override fun keyUp(event: NSEvent) {
+        if (onHostKeyUp?.invoke(event) == true) {
+            return
+        }
+        super.keyUp(event)
+    }
+
+    override fun sendEvent(event: NSEvent) {
+        if (MacosNativeWindowHost.visualTestMode) {
+            val evType = event.type
+            if (evType == NSEventTypeMouseMoved ||
+                evType == NSEventTypeMouseEntered ||
+                evType == NSEventTypeMouseExited ||
+                evType == NSEventTypeCursorUpdate
+            ) {
+                return
+            }
+        }
+        if (event.type == NSEventTypeKeyDown &&
+            (event.modifierFlags and NSEventModifierFlagFunction) != 0uL &&
+            MacosKeyTranslator.isEditableTextResponder(firstResponder) &&
+            onPerformKeyEquivalent?.invoke(event) == true
+        ) {
+            return
+        }
+        super.sendEvent(event)
+    }
+
     override fun close() {
         isClosingWindow = true
         isTransitioningFullscreen = false
+        isExitingFullscreen = false
         isAnimatingMaximize = false
         maximizeAnimationGeneration++
-        MacosHostWindowCornerHooks.setSquareCorners(this, false)
+        onMaximizedStateChanged = null
+        onFullscreenTransitionFailed = null
+        onPerformKeyEquivalent = null
+        onHostKeyDown = null
+        onHostKeyUp = null
         super.close()
     }
 
@@ -228,7 +228,9 @@ internal class MacosHostWindow(
         if (aResponder != null && MacosFocusSupport.isResponderInNonFocusableSubtree(aResponder)) {
             return false
         }
-        return super.makeFirstResponder(aResponder)
+        return MacosFocusSupport.withResponderTransition {
+            super.makeFirstResponder(aResponder)
+        }
     }
 
     override fun miniaturize(sender: Any?) {
@@ -258,26 +260,30 @@ internal class MacosHostWindow(
     }
 
     override fun toggleFullScreen(sender: Any?) {
-        if (isClosingWindow || isTransitioningFullscreen || miniaturized) return
+        if (isClosingWindow || isTransitioningFullscreen) return
         val entering = (styleMask and NSWindowStyleMaskFullScreen) == 0UL
-        if (!visible) {
+        if (!visible || miniaturized) {
             // Never call super.toggleFullScreen on an un-ordered / hidden window;
             // SkyLight SLSWindowServerClientSpaceAddWindowsAndRemoveFromSpaces crashes on invalid windows.
+            onFullscreenTransitionFailed?.invoke()
             return
         }
         isAnimatingMaximize = false
         maximizeAnimationGeneration++
         if (entering) {
+            val wasFloating = level > NSNormalWindowLevel
+            val needsActivationFirst = !NSApplication.sharedApplication.isActive() &&
+                !MacosNativeWindowHost.shouldSuppressDockIconForTestProcess()
             isTransitioningFullscreen = true
             preFullscreenFrame = frame
-            preFullscreenAlwaysOnTop = level > NSNormalWindowLevel
+            preFullscreenAlwaysOnTop = wasFloating
             preFullscreenWindowLevel = level
             val curAspect = contentAspectRatio
             preFullscreenAspectRatio = curAspect.useContents {
                 if (width > 0.0 && height > 0.0) curAspect else null
             }
 
-            if (level > NSNormalWindowLevel) {
+            if (wasFloating) {
                 level = NSNormalWindowLevel
             }
             setContentAspectRatio(NSMakeSize(0.0, 0.0))
@@ -303,6 +309,7 @@ internal class MacosHostWindow(
                             succeeded = false,
                             inFullscreenNow = (styleMask and NSWindowStyleMaskFullScreen) != 0UL
                         )
+                        onFullscreenTransitionFailed?.invoke()
                         return@dispatch_async
                     }
                     if ((styleMask and NSWindowStyleMaskFullScreen) != 0UL) {
@@ -313,6 +320,7 @@ internal class MacosHostWindow(
                     super.toggleFullScreen(sender)
                     if (isTransitioningFullscreen && !didReceiveWillFullscreenCallback && (styleMask and NSWindowStyleMaskFullScreen) == 0UL) {
                         onFullscreenTransitionFinished(succeeded = false, inFullscreenNow = false)
+                        onFullscreenTransitionFailed?.invoke()
                     }
                 }
                 return
@@ -322,13 +330,60 @@ internal class MacosHostWindow(
                 applyUndecoratedChromeAttributes()
                 hideStandardWindowButtons()
                 syncContentViewFillsWindowFrame()
-            } else if (isNativeOverlayTitleBarHostWindow) {
-                syncContentViewFillsWindowFrame()
+            }
+            if (needsActivationFirst) {
+                NSApplication.sharedApplication.activateIgnoringOtherApps(true)
+                makeKeyAndOrderFront(null)
+                dispatch_async(dispatch_get_main_queue()) {
+                    if (isClosingWindow || miniaturized || !visible) {
+                        onFullscreenTransitionFinished(
+                            succeeded = false,
+                            inFullscreenNow = (styleMask and NSWindowStyleMaskFullScreen) != 0UL
+                        )
+                        onFullscreenTransitionFailed?.invoke()
+                        return@dispatch_async
+                    }
+                    if ((styleMask and NSWindowStyleMaskFullScreen) != 0UL) {
+                        isTransitioningFullscreen = false
+                        return@dispatch_async
+                    }
+                    didReceiveWillFullscreenCallback = false
+                    super.toggleFullScreen(sender)
+                    if (isTransitioningFullscreen && !didReceiveWillFullscreenCallback && (styleMask and NSWindowStyleMaskFullScreen) == 0UL) {
+                        onFullscreenTransitionFinished(succeeded = false, inFullscreenNow = false)
+                        onFullscreenTransitionFailed?.invoke()
+                    }
+                }
+                return
             }
             didReceiveWillFullscreenCallback = false
             super.toggleFullScreen(sender)
             if (isTransitioningFullscreen && !didReceiveWillFullscreenCallback && (styleMask and NSWindowStyleMaskFullScreen) == 0UL) {
-                onFullscreenTransitionFinished(succeeded = false, inFullscreenNow = false)
+                if (wasFloating && !MacosNativeWindowHost.shouldSuppressDockIconForTestProcess()) {
+                    dispatch_async(dispatch_get_main_queue()) {
+                        if (isClosingWindow || miniaturized || !visible) {
+                            onFullscreenTransitionFinished(
+                                succeeded = false,
+                                inFullscreenNow = (styleMask and NSWindowStyleMaskFullScreen) != 0UL
+                            )
+                            onFullscreenTransitionFailed?.invoke()
+                            return@dispatch_async
+                        }
+                        if ((styleMask and NSWindowStyleMaskFullScreen) != 0UL) {
+                            isTransitioningFullscreen = false
+                            return@dispatch_async
+                        }
+                        didReceiveWillFullscreenCallback = false
+                        super.toggleFullScreen(sender)
+                        if (isTransitioningFullscreen && !didReceiveWillFullscreenCallback && (styleMask and NSWindowStyleMaskFullScreen) == 0UL) {
+                            onFullscreenTransitionFinished(succeeded = false, inFullscreenNow = false)
+                            onFullscreenTransitionFailed?.invoke()
+                        }
+                    }
+                } else {
+                    onFullscreenTransitionFinished(succeeded = false, inFullscreenNow = false)
+                    onFullscreenTransitionFailed?.invoke()
+                }
             }
         } else {
             isTransitioningFullscreen = true
@@ -338,25 +393,25 @@ internal class MacosHostWindow(
                 applyUndecoratedChromeAttributes()
                 hideStandardWindowButtons()
                 syncContentViewFillsWindowFrame()
-            } else if (isNativeOverlayTitleBarHostWindow) {
-                syncContentViewFillsWindowFrame()
             }
             didReceiveWillFullscreenCallback = false
             super.toggleFullScreen(sender)
             if (isTransitioningFullscreen && !didReceiveWillFullscreenCallback && (styleMask and NSWindowStyleMaskFullScreen) != 0UL) {
-                isTransitioningFullscreen = false
+                onFullscreenTransitionFinished(succeeded = false, inFullscreenNow = true)
+                onFullscreenTransitionFailed?.invoke()
             }
         }
     }
 
-    fun markFullscreenTransitionWillChange() {
+    fun markFullscreenTransitionWillChange(enteringFullscreen: Boolean = true) {
         didReceiveWillFullscreenCallback = true
         isTransitioningFullscreen = true
+        isExitingFullscreen = !enteringFullscreen
     }
 
     fun onFullscreenTransitionFinished(succeeded: Boolean, inFullscreenNow: Boolean) {
         isTransitioningFullscreen = false
-        invalidateNativeOverlayTitleBarChromeCache()
+        isExitingFullscreen = false
         if (!inFullscreenNow && !miniaturized) {
             val savedAlwaysOnTop = preFullscreenAlwaysOnTop
             val savedLevel = preFullscreenWindowLevel
@@ -382,12 +437,6 @@ internal class MacosHostWindow(
     fun setMaximized(maximized: Boolean) {
         if (isClosingWindow || isTransitioningFullscreen || miniaturized) return
         if ((styleMask and NSWindowStyleMaskFullScreen) != 0UL) return
-        if (isNativeOverlayTitleBarHostWindow && !isToolModal) {
-            if (maximized != super.isZoomed()) {
-                zoom(null)
-            }
-            return
-        }
         if (!isPureBorderlessHostWindow()) {
             if (maximized != super.isZoomed()) {
                 super.zoom(null)
@@ -528,12 +577,11 @@ internal class MacosHostWindow(
                 }
             }
             action.equals("None", ignoreCase = true) -> Unit
-            else -> if (isNativeOverlayTitleBarHostWindow && !isToolModal) performZoom(null) else toggleMaximizeOrRestore()
+            else -> toggleMaximizeOrRestore()
         }
     }
 
     fun applyUndecoratedChromeAttributes() {
-        invalidateNativeOverlayTitleBarChromeCache()
         titlebarAppearsTransparent = true
         titleVisibility = NSWindowTitleHidden
         titlebarSeparatorStyle = NSTitlebarSeparatorStyle.NSTitlebarSeparatorStyleNone
@@ -541,137 +589,7 @@ internal class MacosHostWindow(
         hasShadow = true
     }
 
-    fun titlebarContainerView(): NSView? {
-        val themeFrame = contentView?.superview
-        val btnContainer = standardWindowButton(NSWindowCloseButton)?.superview?.superview
-        if (btnContainer != null && btnContainer !== themeFrame) {
-            return btnContainer
-        }
-        if (themeFrame != null) {
-            for (sub in themeFrame.subviews) {
-                val view = sub as? NSView ?: continue
-                if (view.toString().contains("NSTitlebarContainerView")) {
-                    return view
-                }
-            }
-        }
-        return null
-    }
-
-    fun syncNativeOverlayTitleBarChrome(
-        visible: Boolean,
-        alpha: Double,
-        showClose: Boolean,
-        showMinimize: Boolean,
-        showMaximize: Boolean,
-        showTitle: Boolean,
-        titleText: String,
-        showWindowIcon: Boolean = true
-    ): Boolean {
-        val inFullscreen = (styleMask and NSWindowStyleMaskFullScreen) != 0UL
-        val clampedAlpha = alpha.coerceIn(0.0, 1.0)
-        val effectiveVisible = inFullscreen || (visible && clampedAlpha > 0.004)
-        val effectiveAlpha = if (inFullscreen) 1.0 else if (effectiveVisible) clampedAlpha else 0.0
-        val quantizedAlpha = if (effectiveVisible) (effectiveAlpha * 1000.0).toInt() else 0
-        val container = titlebarContainerView()
-        val containerWasVisible = container?.isHidden() == false
-
-        if (hasSyncedOverlayTitleBarChrome &&
-            lastChromeFullscreen == inFullscreen &&
-            lastChromeVisible == effectiveVisible &&
-            lastChromeAlphaQuantized == quantizedAlpha &&
-            lastChromeShowClose == showClose &&
-            lastChromeShowMinimize == showMinimize &&
-            lastChromeShowMaximize == showMaximize &&
-            lastChromeShowTitle == showTitle &&
-            lastChromeShowWindowIcon == showWindowIcon &&
-            lastChromeTitleText == titleText &&
-            (container == null ||
-                (container.isHidden() == !effectiveVisible &&
-                    kotlin.math.abs(container.alphaValue - effectiveAlpha) < 0.002))
-        ) {
-            return false
-        }
-
-        if (inFullscreen) {
-            container?.let {
-                if (it.isHidden()) it.hidden = false
-                if (kotlin.math.abs(it.alphaValue - 1.0) >= 0.002) it.alphaValue = 1.0
-            }
-            applyFullscreenMenuBarHoverChrome(titleText, showWindowIcon)
-            hasSyncedOverlayTitleBarChrome = true
-            lastChromeFullscreen = true
-            lastChromeVisible = true
-            lastChromeAlphaQuantized = 1000
-            lastChromeShowClose = showClose
-            lastChromeShowMinimize = showMinimize
-            lastChromeShowMaximize = showMaximize
-            lastChromeShowTitle = showTitle
-            lastChromeShowWindowIcon = showWindowIcon
-            lastChromeTitleText = titleText
-            return false
-        }
-
-        if (!hasSyncedOverlayTitleBarChrome || lastChromeFullscreen || lastChromeTitleText != titleText) {
-            if (this.title != titleText) {
-                this.title = titleText
-            }
-        }
-        if (!hasSyncedOverlayTitleBarChrome || lastChromeFullscreen) {
-            titlebarAppearsTransparent = true
-            titlebarSeparatorStyle = NSTitlebarSeparatorStyle.NSTitlebarSeparatorStyleNone
-            movableByWindowBackground = false
-            hasShadow = true
-        }
-        val targetTitleVisibility = if (showTitle) NSWindowTitleVisible else NSWindowTitleHidden
-        if (titleVisibility != targetTitleVisibility) {
-            titleVisibility = targetTitleVisibility
-        }
-
-        standardWindowButton(NSWindowCloseButton)?.let {
-            if (it.isHidden() != !showClose) it.hidden = !showClose
-            if (it.alphaValue != 1.0) it.alphaValue = 1.0
-            if (it.isEnabled() != showClose) it.enabled = showClose
-        }
-        standardWindowButton(NSWindowMiniaturizeButton)?.let {
-            if (it.isHidden() != !showMinimize) it.hidden = !showMinimize
-            if (it.alphaValue != 1.0) it.alphaValue = 1.0
-            if (it.isEnabled() != showMinimize) it.enabled = showMinimize
-        }
-        standardWindowButton(NSWindowZoomButton)?.let {
-            if (it.isHidden() != !showMaximize) it.hidden = !showMaximize
-            if (it.alphaValue != 1.0) it.alphaValue = 1.0
-            if (it.isEnabled() != showMaximize) it.enabled = showMaximize
-        }
-        syncWindowDocumentIconVisibility(showWindowIcon)
-
-        container?.let {
-            if (!effectiveVisible) {
-                if (it.alphaValue != 0.0) it.alphaValue = 0.0
-                if (!it.isHidden()) it.hidden = true
-            } else {
-                if (it.isHidden()) it.hidden = false
-                if (kotlin.math.abs(it.alphaValue - effectiveAlpha) >= 0.002) {
-                    it.alphaValue = effectiveAlpha
-                }
-            }
-        }
-
-        hasSyncedOverlayTitleBarChrome = true
-        lastChromeFullscreen = false
-        lastChromeVisible = effectiveVisible
-        lastChromeAlphaQuantized = quantizedAlpha
-        lastChromeShowClose = showClose
-        lastChromeShowMinimize = showMinimize
-        lastChromeShowMaximize = showMaximize
-        lastChromeShowTitle = showTitle
-        lastChromeShowWindowIcon = showWindowIcon
-        lastChromeTitleText = titleText
-        return containerWasVisible && !effectiveVisible
-    }
-
     fun applyFullscreenMenuBarHoverChrome(title: String, showWindowIcon: Boolean = true) {
-        invalidateNativeOverlayTitleBarChromeCache()
         if (this.title != title) {
             this.title = title
         }
@@ -679,15 +597,10 @@ internal class MacosHostWindow(
         titleVisibility = NSWindowTitleVisible
         titlebarSeparatorStyle = NSTitlebarSeparatorStyle.NSTitlebarSeparatorStyleAutomatic
         movableByWindowBackground = false
-        titlebarContainerView()?.let { container ->
-            container.hidden = false
-            container.alphaValue = 1.0
-        }
         showStandardWindowButtons(showMinimize = true, enableMinimize = false, showWindowIcon = showWindowIcon)
     }
 
     fun hideStandardWindowButtons() {
-        invalidateNativeOverlayTitleBarChromeCache()
         standardWindowButton(NSWindowCloseButton)?.let {
             it.hidden = true
             it.alphaValue = 1.0
@@ -711,11 +624,6 @@ internal class MacosHostWindow(
         enableMinimize: Boolean = true,
         showWindowIcon: Boolean = true
     ) {
-        invalidateNativeOverlayTitleBarChromeCache()
-        titlebarContainerView()?.let { container ->
-            container.hidden = false
-            container.alphaValue = 1.0
-        }
         standardWindowButton(NSWindowCloseButton)?.let {
             it.hidden = false
             it.alphaValue = 1.0
@@ -738,11 +646,11 @@ internal class MacosHostWindow(
      * Shows or hides the NSWindow titlebar document icon (`NSWindowDocumentIconButton`) without
      * affecting the application's Dock icon (`NSApplication.sharedApplication.applicationIconImage`).
      */
-    fun syncWindowDocumentIconVisibility(showWindowIcon: Boolean) {
+    fun syncWindowDocumentIconVisibility(showWindowIcon: Boolean, alpha: Double = if (showWindowIcon) 1.0 else 0.0) {
         standardWindowButton(NSWindowDocumentIconButton)?.let { docBtn ->
             val targetHidden = !showWindowIcon
             if (docBtn.isHidden() != targetHidden) docBtn.hidden = targetHidden
-            val targetAlpha = if (showWindowIcon) 1.0 else 0.0
+            val targetAlpha = if (showWindowIcon) alpha.coerceIn(0.0, 1.0) else 0.0
             if (kotlin.math.abs(docBtn.alphaValue - targetAlpha) >= 0.002) {
                 docBtn.alphaValue = targetAlpha
             }
@@ -780,7 +688,6 @@ internal class MacosHostWindow(
     }
 
     fun restoreUndecoratedStyleMaskIfNeeded() {
-        invalidateNativeOverlayTitleBarChromeCache()
         val inFullscreen = (styleMask and NSWindowStyleMaskFullScreen) != 0UL
         if (inFullscreen || miniaturized) return
         if (!isPureBorderlessHostWindow()) {
@@ -805,7 +712,11 @@ internal class MacosHostWindow(
 
     override fun orderWindow(place: NSWindowOrderingMode, relativeTo: NSInteger) {
         super.orderWindow(place, relativeTo)
-        if (place != NSWindowOut && usesSquareWindowCorners && (styleMask and NSWindowStyleMaskTitled) != 0UL) {
+        if (place != NSWindowOut &&
+            usesSquareWindowCorners &&
+            !isTransitioningFullscreen &&
+            (styleMask and NSWindowStyleMaskFullScreen) == 0UL
+        ) {
             syncSquareWindowCorners(enabled = true, forceRefresh = true)
         }
     }
@@ -816,131 +727,13 @@ internal class MacosHostWindow(
     }
 
     internal fun syncSquareWindowCorners(enabled: Boolean, forceRefresh: Boolean = false) {
-        MacosHostWindowCornerHooks.installOverridesIfNeeded(this)
-        MacosHostWindowCornerHooks.setSquareCorners(this, enabled)
         val changed = usesSquareWindowCorners != enabled
         usesSquareWindowCorners = enabled
         if (enabled) {
             contentView?.layer?.cornerRadius = 0.0
-        }
-        val isTitledWindow = (styleMask and NSWindowStyleMaskTitled) != 0UL
-        if (isTitledWindow && (changed || forceRefresh)) {
-            invokeVoidSelectorIfSupported("_cornerMaskChanged")
-            invokeVoidSelectorIfSupported("_updateWindowCornerMask")
-            invalidateShadow()
-            if (visible) {
-                contentView?.superview?.setNeedsDisplay(true)
-                display()
+            if (changed || forceRefresh) {
+                invalidateShadow()
             }
         }
-    }
-
-    private fun invokeVoidSelectorIfSupported(selectorName: String) {
-        val sel = sel_registerName(selectorName) ?: return
-        if (!respondsToSelector(sel)) return
-        val cls = object_getClass(this) ?: return
-        val imp = class_getMethodImplementation(cls, sel) ?: return
-        val fn = imp.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>()
-        val winPtr = interpretCPointer<CPointed>(objcPtr()) ?: return
-        fn(winPtr, sel.reinterpret())
-    }
-}
-
-private object MacosHostWindowCornerHooks {
-    private var squareCornerHooksInstalled: Boolean = false
-    private val squareWindowPtrs = HashSet<Long>()
-    private var origCornerRadiusImp: IMP? = null
-    private var origTopCornerRadiusImp: IMP? = null
-    private var origBottomCornerRadiusImp: IMP? = null
-    private var origShouldRoundCornersImp: IMP? = null
-    private var origCornerMaskImp: IMP? = null
-
-    fun setSquareCorners(host: MacosHostWindow, enabled: Boolean) {
-        val ptr = host.objcPtr().toLong()
-        if (ptr == 0L) return
-        if (enabled) {
-            squareWindowPtrs.add(ptr)
-        } else {
-            squareWindowPtrs.remove(ptr)
-        }
-    }
-
-    private fun isSquareWindow(self: COpaquePointer?): Boolean =
-        self != null && squareWindowPtrs.contains(self.rawValue.toLong())
-
-    private fun installHostMethodOverride(
-        hostCls: ObjCClass,
-        superCls: ObjCClass,
-        selectorName: String,
-        replacementImp: IMP
-    ): IMP? {
-        val sel = sel_registerName(selectorName) ?: return null
-        val method = class_getInstanceMethod(superCls, sel) ?: return null
-        val origImp = method_getImplementation(method) ?: return null
-        val encoding = method_getTypeEncoding(method)?.toKString() ?: return null
-        class_addMethod(hostCls, sel, replacementImp, encoding)
-        return origImp
-    }
-
-    private val squareCornerRadiusImp: IMP = staticCFunction { self: COpaquePointer?, cmd: COpaquePointer? ->
-        if (isSquareWindow(self)) {
-            0.0
-        } else {
-            origCornerRadiusImp?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> Double>>()
-                ?.invoke(self, cmd)
-                ?: 16.0
-        }
-    }.reinterpret()
-
-    private val squareTopCornerRadiusImp: IMP = staticCFunction { self: COpaquePointer?, cmd: COpaquePointer? ->
-        if (isSquareWindow(self)) {
-            0.0
-        } else {
-            origTopCornerRadiusImp?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> Double>>()
-                ?.invoke(self, cmd)
-                ?: 16.0
-        }
-    }.reinterpret()
-
-    private val squareBottomCornerRadiusImp: IMP = staticCFunction { self: COpaquePointer?, cmd: COpaquePointer? ->
-        if (isSquareWindow(self)) {
-            0.0
-        } else {
-            origBottomCornerRadiusImp?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> Double>>()
-                ?.invoke(self, cmd)
-                ?: 16.0
-        }
-    }.reinterpret()
-
-    private val squareShouldRoundCornersImp: IMP = staticCFunction { self: COpaquePointer?, cmd: COpaquePointer? ->
-        if (isSquareWindow(self)) {
-            false
-        } else {
-            origShouldRoundCornersImp?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> Boolean>>()
-                ?.invoke(self, cmd)
-                ?: true
-        }
-    }.reinterpret()
-
-    private val squareCornerMaskImp: IMP = staticCFunction { self: COpaquePointer?, cmd: COpaquePointer? ->
-        if (isSquareWindow(self)) {
-            null
-        } else {
-            origCornerMaskImp?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> COpaquePointer?>>()
-                ?.invoke(self, cmd)
-        }
-    }.reinterpret()
-
-    fun installOverridesIfNeeded(hostInstance: MacosHostWindow) {
-        if (squareCornerHooksInstalled) return
-        val hostCls = object_getClass(hostInstance) ?: return
-        val superCls = class_getSuperclass(hostCls) ?: return
-        if (hostCls == superCls) return
-        squareCornerHooksInstalled = true
-        origCornerRadiusImp = installHostMethodOverride(hostCls, superCls, "_cornerRadius", squareCornerRadiusImp)
-        origTopCornerRadiusImp = installHostMethodOverride(hostCls, superCls, "_topCornerRadius", squareTopCornerRadiusImp)
-        origBottomCornerRadiusImp = installHostMethodOverride(hostCls, superCls, "_bottomCornerRadius", squareBottomCornerRadiusImp)
-        origShouldRoundCornersImp = installHostMethodOverride(hostCls, superCls, "_shouldRoundCornersForSurface", squareShouldRoundCornersImp)
-        origCornerMaskImp = installHostMethodOverride(hostCls, superCls, "_cornerMask", squareCornerMaskImp)
     }
 }

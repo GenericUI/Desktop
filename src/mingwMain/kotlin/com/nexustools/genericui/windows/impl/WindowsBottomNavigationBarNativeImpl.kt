@@ -44,7 +44,7 @@ import platform.windows.WS_VISIBLE
  * Retained Win32 segmented navigation bar (`"GenericUIBottomNavW"`) for `BottomNavigationBar`,
  * rendering evenly spaced navigation segments with keyboard/pointer selection.
  */
-class WindowsBottomNavigationBarNativeImpl(
+internal class WindowsBottomNavigationBarNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIBottomNavW")
 ) : DesktopBottomNavigationBarNativeImpl<Win32HwndHandle>(widget) {
 

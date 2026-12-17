@@ -3,6 +3,7 @@
 package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopSelectNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -43,7 +44,7 @@ import kotlin.math.max
  * [isComboBoxVariant] is `true`), honoring Win32's dropdown height contract (`cy = maxOf(h, 260)` and
  * `CB_SETITEMHEIGHT(-1, h - 6)`).
  */
-class WindowsSelectNativeImpl(
+internal class WindowsSelectNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("ComboBox")
 ) : DesktopSelectNativeImpl<Win32HwndHandle>(widget) {
 
@@ -209,6 +210,7 @@ class WindowsSelectNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused && isComboBoxVariant(), this)
         Win32RetainedControlSupport.syncOsFocusIfNeeded(this, nativeWidget.hwnd, focused)
     }
 
@@ -255,6 +257,7 @@ class WindowsSelectNativeImpl(
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         Win32RetainedControlSupport.onDispose(nativeWidget)
         super.dispose()
     }

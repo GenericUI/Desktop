@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  * Java Swing virtualized grid `JScrollPane` implementation of [LazyGridNativeImpl] with dynamic
  * column widths stretched across the actual viewport width, row-height measurement, and gaps.
  */
-class SwingLazyGridImpl : SwingBaseContainerNativeImpl(JScrollPane(), "d-grid overflow-auto"), LazyGridNativeImpl<JComponent> {
+internal class SwingLazyGridImpl : SwingBaseContainerNativeImpl(JScrollPane(), "d-grid overflow-auto"), LazyGridNativeImpl<JComponent> {
     override val nativeWidget: JScrollPane get() = super.nativeWidget as JScrollPane
     private val canvasPanel: LazyGridCanvasPanel = LazyGridCanvasPanel()
 

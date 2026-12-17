@@ -52,7 +52,7 @@ private object DefaultSwingStandardDialogHost : SwingStandardDialogHost
  * explicitly registered test responders in headless tests; fails fast with [IllegalStateException]
  * when headless without responders rather than returning silent hardcoded defaults.
  */
-class SwingStandardDialogsImpl internal constructor(
+internal class SwingStandardDialogsImpl internal constructor(
     private val dialogHost: SwingStandardDialogHost
 ) : StandardDialogsNativeImpl {
 

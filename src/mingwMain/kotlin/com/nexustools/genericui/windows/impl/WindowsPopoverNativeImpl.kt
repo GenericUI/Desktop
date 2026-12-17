@@ -22,7 +22,7 @@ import platform.windows.IsWindow
  * Retained Win32 popup container (`"GenericUIPopoverW"`) delegating anchored top-most native
  * `WS_POPUP` presentation and batched child `HWND` mounting to [Win32NativeWindowHost].
  */
-class WindowsPopoverNativeImpl(
+internal class WindowsPopoverNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIPopoverW")
 ) : DesktopPopoverNativeImpl<Win32HwndHandle>(widget) {
 

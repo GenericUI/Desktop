@@ -12,6 +12,7 @@ import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
@@ -22,7 +23,7 @@ import platform.windows.InvalidateRect
  * Retained Win32 panel container for `Drawer`, `Offcanvas`, `SideNav`, and `NavigationRail`
  * (`"GenericUIDrawerW"`), mounting child controls with elevated semantic surface chrome.
  */
-class WindowsDrawerNativeImpl(
+internal class WindowsDrawerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIDrawerW"),
     classPrefix: String = "offcanvas"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix) {
@@ -45,15 +46,15 @@ class WindowsDrawerNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            val fallbackBorder = if (dark) RgbaColor(62, 66, 75) else RgbaColor(222, 226, 230)
+            val osColors = Win32DwmUxThemeBridge.resolveChromeSurfaceColors(hwnd, dark)
             Win32StyledWidgetHelper.renderStyledSpecToHdc(
                 hwnd = hwnd,
                 hdc = hdc,
                 width = w,
                 height = h,
                 spec = StyledVisualSpec(
-                    backgroundColor = resolveDrawerSurfaceBg(dark, resolved.backgroundColor),
-                    borderColor = resolved.borderColor ?: fallbackBorder,
+                    backgroundColor = resolved.backgroundColor ?: osColors.background,
+                    borderColor = resolved.borderColor ?: osColors.border,
                     borderWidthPx = resolved.borderWidthPx ?: 1f,
                     borderRadiusPx = resolved.borderRadiusPx ?: 0f,
                     backgroundGradient = resolved.backgroundGradient,
@@ -70,16 +71,17 @@ class WindowsDrawerNativeImpl(
                 "GenericUISemanticSurfaceW",
                 dark
             )
-            resolveDrawerSurfaceBg(dark, resolved.backgroundColor)
+            resolved.backgroundColor ?: Win32DwmUxThemeBridge.resolveChromeSurfaceColors(nativeWidget.hwnd, dark).background
         }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
 
-    private fun resolveDrawerSurfaceBg(dark: Boolean, explicit: RgbaColor?): RgbaColor =
-        explicit ?: if (dark) RgbaColor(32, 35, 42) else RgbaColor(248, 249, 250)
-
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
-        val w = if ("navigation-rail" in nativeWidget.cachedAllClassTokens) 72 else 260
+        val tokens = nativeWidget.cachedAllClassTokens
+        val isRail = "gui-adaptive-navigation-rail" in tokens ||
+            "navigation-rail" in tokens ||
+            (nativeWidget.attributes["componentRole"] as? String)?.equals("navigation-rail", ignoreCase = true) == true
+        val w = if (isRail) 72 else 260
         return Size(w, (maxHeight?.toInt() ?: 400).coerceAtLeast(120))
     }
 

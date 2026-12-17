@@ -16,6 +16,7 @@ import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import kotlinx.cinterop.COpaquePointer
+import kotlin.math.roundToInt
 
 /**
  * Retained KDE custom-painted container (`KdeStyledContainerWidget`) rendering multi-stop CSS
@@ -23,7 +24,7 @@ import kotlinx.cinterop.COpaquePointer
  * and real preceding-sibling `QWidget::render` + 10-op `backdrop-filter` via
  * [LinuxBackdropFilterController].
  */
-open class KdeStyledContainerNativeImpl(
+internal open class KdeStyledContainerNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeStyledContainerWidget"),
     classPrefix: String = "styled-container",
     tagName: String = "div"

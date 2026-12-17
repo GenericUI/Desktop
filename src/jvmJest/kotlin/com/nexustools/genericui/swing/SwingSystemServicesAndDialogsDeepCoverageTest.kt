@@ -144,8 +144,10 @@ val swingSystemServicesAndDialogsDeepCoverageSuite: JestSuiteNode = jestSuite("S
             expect(SwingUserDirectoryNativeImpl.resolveHostAppCacheDirectory("MyApp").name.isNotEmpty()).toBe(true)
             expect(SwingUserDirectoryNativeImpl.resolveHostAppConfigDirectory("MyApp").name.isNotEmpty()).toBe(true)
 
-            // SwingFileBrowserDialogImpl (parentWindow = null -> never shows blocking modal)
-            val browser = SwingFileBrowserDialogImpl()
+            // SwingFileBrowserDialogImpl (headless fails fast; interactive host executes callbacks honestly)
+            val headlessBrowser = SwingFileBrowserDialogImpl(object : SwingFileChooserHost {
+                override fun canShowDialog(parentFrame: javax.swing.JFrame?): Boolean = false
+            })
             val sampleFile = File(tempRoot, "note.txt").apply { writeText("hello") }
             var selected: List<SelectedFile> = emptyList()
             var cancelledCount = 0
@@ -159,6 +161,28 @@ val swingSystemServicesAndDialogsDeepCoverageSuite: JestSuiteNode = jestSuite("S
                 }
             }
             val filter = FileTypeFilter("Text", listOf("*.txt", "md"))
+            var headlessUnsupported = false
+            try {
+                headlessBrowser.showFileBrowser(
+                    parentWindow = null,
+                    request = FileBrowserRequest(title = "Headless Save", mode = FileBrowserMode.SAVE_FILE),
+                    callback = cb
+                )
+            } catch (_: com.nexustools.genericui.exception.UnsupportedBackendCapabilityException) {
+                headlessUnsupported = true
+            }
+            expect(headlessUnsupported).toBe(true)
+            headlessBrowser.dispose()
+
+            var nextDialogResult = javax.swing.JFileChooser.APPROVE_OPTION
+            var nextSelection: List<File> = listOf(sampleFile, tempRoot)
+            val mockHost = object : SwingFileChooserHost {
+                override fun canShowDialog(parentFrame: javax.swing.JFrame?): Boolean = true
+                override fun showSaveDialog(chooser: javax.swing.JFileChooser, parent: java.awt.Component?): Int = nextDialogResult
+                override fun showOpenDialog(chooser: javax.swing.JFileChooser, parent: java.awt.Component?): Int = nextDialogResult
+                override fun selectedFiles(chooser: javax.swing.JFileChooser): List<File> = nextSelection
+            }
+            val browser = SwingFileBrowserDialogImpl(mockHost)
             browser.showFileBrowser(
                 parentWindow = null,
                 request = FileBrowserRequest(
@@ -172,12 +196,6 @@ val swingSystemServicesAndDialogsDeepCoverageSuite: JestSuiteNode = jestSuite("S
                 ),
                 callback = cb
             )
-            browser.showFileBrowser(
-                parentWindow = null,
-                request = FileBrowserRequest(title = "Folder", mode = FileBrowserMode.SELECT_FOLDER),
-                callback = cb
-            )
-            browser.approveSelection(listOf(sampleFile.absolutePath, tempRoot.absolutePath))
             expect(selected.size).toEqual(2)
             expect(selected[0].name).toEqual("note.txt")
             expect(selected[0].readText()).toEqual("hello")
@@ -186,8 +204,18 @@ val swingSystemServicesAndDialogsDeepCoverageSuite: JestSuiteNode = jestSuite("S
             expect(selected[1].isDirectory).toBe(true)
             expect(selected[1].listChildren().isNotEmpty()).toBe(true)
 
-            browser.approveSelection(emptyList())
-            browser.cancelSelection()
+            nextSelection = emptyList()
+            browser.showFileBrowser(
+                parentWindow = null,
+                request = FileBrowserRequest(title = "Folder", mode = FileBrowserMode.SELECT_FOLDER),
+                callback = cb
+            )
+            nextDialogResult = javax.swing.JFileChooser.CANCEL_OPTION
+            browser.showFileBrowser(
+                parentWindow = null,
+                request = FileBrowserRequest(title = "Cancel", mode = FileBrowserMode.OPEN_SINGLE_FILE),
+                callback = cb
+            )
             expect(cancelledCount).toEqual(2)
             browser.dispose()
 
@@ -360,14 +388,14 @@ val swingSystemServicesAndDialogsDeepCoverageSuite: JestSuiteNode = jestSuite("S
             expect(SwingApplicationImpl.isMacOs("Mac OS X")).toBe(true)
             expect(SwingApplicationImpl.isWindowsOs("Windows 11")).toBe(true)
             expect(SwingApplicationImpl.isLinuxOs("Linux")).toBe(true)
-            expect(SwingApplicationImpl.resolvePreferredSystemLafClassName("Linux", "javax.swing.plaf.metal.MetalLookAndFeel", true))
-                .toEqual("com.sun.java.swing.plaf.gtk.GTKLookAndFeel")
-            expect(SwingApplicationImpl.parseMacOsInterfaceStyleOutput("Dark")).toEqual(ThemeMode.DARK)
-            expect(SwingApplicationImpl.parseMacOsInterfaceStyleOutput("")).toEqual(ThemeMode.LIGHT)
-            expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("AppsUseLightTheme REG_DWORD 0x0")).toEqual(ThemeMode.DARK)
-            expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("AppsUseLightTheme REG_DWORD 1")).toEqual(ThemeMode.LIGHT)
-            expect(SwingApplicationImpl.parseGsettingsColorScheme("'prefer-dark'")).toEqual(ThemeMode.DARK)
-            expect(SwingApplicationImpl.parseGsettingsColorScheme("'prefer-light'")).toEqual(ThemeMode.LIGHT)
+            expect(SwingApplicationImpl.resolvePreferredSystemLafClassName("Linux", "javax.swing.plaf.metal.MetalLookAndFeel", "org.gtk.GTKLookAndFeel"))
+                .toEqual("org.gtk.GTKLookAndFeel")
+            val macDarkBytes = com.nexustools.knode.codecs.BinaryPlist.encode(mapOf("AppleInterfaceStyle" to "Dark"))
+            val macLightBytes = com.nexustools.knode.codecs.BinaryPlist.encode(emptyMap<String, Any>())
+            expect(SwingApplicationImpl.parseMacOsGlobalPreferencesPlist(macDarkBytes)).toEqual(ThemeMode.DARK)
+            expect(SwingApplicationImpl.parseMacOsGlobalPreferencesPlist(macLightBytes)).toEqual(ThemeMode.LIGHT)
+            expect(SwingApplicationImpl.parseGtkSettingsIni("gtk-theme-name=Adwaita-dark")).toEqual(ThemeMode.DARK)
+            expect(SwingApplicationImpl.parseGtkSettingsIni("gtk-theme-name=Adwaita")).toEqual(ThemeMode.LIGHT)
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("[General]\nColorScheme=BreezeDark\n")).toEqual(ThemeMode.DARK)
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("[General]\nColorScheme=Breeze\n")).toEqual(ThemeMode.LIGHT)
 
@@ -391,7 +419,7 @@ val swingSystemServicesAndDialogsDeepCoverageSuite: JestSuiteNode = jestSuite("S
             // SwingNetworkMonitorImpl & SwingUiThreadDispatcherNativeImpl
             var onlineVal = true
             val netChanges = mutableListOf<Boolean>()
-            val net = SwingNetworkMonitorImpl(pollIntervalMs = 5000L, onlineProbe = { onlineVal })
+            val net = SwingNetworkMonitorImpl(onlineProbe = { onlineVal })
             expect(net.isOnline()).toBe(true)
             net.setOnConnectivityChanged { netChanges.add(it) }
             onlineVal = false

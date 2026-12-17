@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  * Java Swing virtualized viewport `JScrollPane` implementation of [LazyListNativeImpl] with dynamic
  * item measurement, gaps, viewport-tracking sizing, and responsive item re-layout.
  */
-class SwingLazyListImpl : SwingBaseContainerNativeImpl(JScrollPane(), "list-group overflow-auto"), LazyListNativeImpl<JComponent> {
+internal class SwingLazyListImpl : SwingBaseContainerNativeImpl(JScrollPane(), "list-group overflow-auto"), LazyListNativeImpl<JComponent> {
     override val nativeWidget: JScrollPane get() = super.nativeWidget as JScrollPane
     private val canvasPanel: LazyListCanvasPanel = LazyListCanvasPanel()
 

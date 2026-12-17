@@ -33,6 +33,7 @@ import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.css.CssTransformOp
 import com.nexustools.genericui.style.layout.BrowserLayoutEngine
+import com.nexustools.knode.runtime.KNodePlatformLock
 import com.nexustools.genericui.style.layout.ComputedLayoutBox
 import com.nexustools.genericui.style.layout.IntrinsicSizeMeasurer
 import com.nexustools.genericui.style.layout.LayoutNodeAdapter
@@ -64,6 +65,9 @@ class DesktopContainerLayoutController(
     private class MeasureCacheEntry(
         val availW: Int,
         val availH: Int,
+        val vpW: Int,
+        val vpH: Int,
+        val dependsOnViewport: Boolean,
         val hasMaxWidth: Boolean,
         val hasMaxHeight: Boolean,
         val ignoreRootExplicitHeight: Boolean,
@@ -78,6 +82,9 @@ class DesktopContainerLayoutController(
     private class SnapshotCacheEntry(
         val viewportW: Int,
         val viewportH: Int,
+        val winVpW: Int,
+        val winVpH: Int,
+        val dependsOnViewport: Boolean,
         val isLayoutRoot: Boolean,
         val indefiniteCol: Boolean,
         val layeredHost: Boolean,
@@ -137,25 +144,40 @@ class DesktopContainerLayoutController(
 
     @kotlin.concurrent.Volatile
     private var logicalChildrenList: List<NativeImpl<*>> = emptyList()
-    private val logicalChildrenLock = kotlin.concurrent.AtomicInt(0)
+    private val logicalChildrenLock = KNodePlatformLock()
     private val activeMeasuringHosts: HashSet<DesktopBaseNativeImpl<*>> = HashSet()
     private var isLayingOut: Boolean = false
     private var measureIndefiniteColumnHeight: Boolean = false
+    @kotlin.concurrent.Volatile
     private var lastSortedByZOrder: List<DesktopBaseNativeImpl<*>> = emptyList()
+    @kotlin.concurrent.Volatile
+    private var lastNotifiedZOrder: List<DesktopBaseNativeImpl<*>> = emptyList()
+    @kotlin.concurrent.Volatile
     private var lastSortedZAttrVer: Long = -1L
     private val measureCache = arrayOfNulls<MeasureCacheEntry>(16)
     private var measureCacheCursor: Int = 0
     private val snapshotCache = HashMap<DesktopBaseNativeImpl<*>, Array<SnapshotCacheEntry?>>()
     private var snapshotSlotCursor: Int = 0
+    @kotlin.concurrent.Volatile
     private var lastLayoutW: Int = -1
+    @kotlin.concurrent.Volatile
     private var lastLayoutH: Int = -1
+    @kotlin.concurrent.Volatile
+    private var lastLayoutVpW: Int = -1
+    @kotlin.concurrent.Volatile
+    private var lastLayoutVpH: Int = -1
+    @kotlin.concurrent.Volatile
+    private var lastLayoutDependsOnViewport: Boolean = false
     private var lastHeightForWidthW: Int = -1
     private var lastHeightForWidthH: Int = -1
     private var lastHeightForWidthTreeVer: Long = -1L
     private var lastHeightForWidthSelfInteriorVer: Long = -1L
     private var lastHeightForWidthChildSubAttrVer: Long = -1L
+    @kotlin.concurrent.Volatile
     private var lastLayoutSubtreeVer: Long = -1L
+    @kotlin.concurrent.Volatile
     private var lastLayoutSelfInteriorAttrVer: Long = -1L
+    @kotlin.concurrent.Volatile
     private var lastLayoutChildSubAttrVer: Long = -1L
     private var lastChildCount: Int = -1
     private var lastLogicalCount: Int = -1
@@ -167,21 +189,19 @@ class DesktopContainerLayoutController(
     private var lastChildWasAbsolute: BooleanArray = BooleanArray(0)
     private var lastChildZIndices: IntArray = IntArray(0)
     private var lastChildAbsCache: Array<AbsChildLayoutCache?> = emptyArray()
+    @kotlin.concurrent.Volatile
+    private var fullLayoutEpoch: Long = 0L
+    private var lastChildFullLayoutEpochs: LongArray = LongArray(0)
+
+    internal fun currentFullLayoutEpoch(): Long = fullLayoutEpoch
     private var cachedHostLayeredFlag: Boolean = false
     private var cachedHostLayeredVer: Long = -1L
 
     var onZOrderUpdated: ((List<DesktopBaseNativeImpl<*>>) -> Unit)? = null
     var onLayoutCompleted: ((List<DesktopBaseNativeImpl<*>>) -> Unit)? = null
 
-    private inline fun <T> withLogicalChildrenLock(block: () -> T): T {
-        while (!logicalChildrenLock.compareAndSet(0, 1)) {
-        }
-        return try {
-            block()
-        } finally {
-            logicalChildrenLock.value = 0
-        }
-    }
+    private inline fun <T> withLogicalChildrenLock(block: () -> T): T =
+        logicalChildrenLock.withLock(block)
 
     init {
         logicalChildrenList = host.rawChildImplsSnapshot()
@@ -243,24 +263,30 @@ class DesktopContainerLayoutController(
     }
 
     fun invalidateZOrder() {
-        lastSortedByZOrder = emptyList()
-        lastSortedZAttrVer = -1L
+        fullLayoutEpoch++
+        withLogicalChildrenLock {
+            lastSortedByZOrder = emptyList()
+            lastNotifiedZOrder = emptyList()
+            lastSortedZAttrVer = -1L
+            lastLayoutW = -1
+            lastHeightForWidthW = -1
+        }
         measureCache.fill(null)
-        lastLayoutW = -1
-        lastHeightForWidthW = -1
         clearLastChildTracking()
     }
 
     fun resolveChildrenSortedByZIndex(): List<DesktopBaseNativeImpl<*>> {
-        if (logicalChildrenList.isEmpty()) return emptyList()
+        val snapshotChildren = logicalChildrenList
+        if (snapshotChildren.isEmpty()) return emptyList()
         val curZAttrVer = host.nativeWidget.subtreeAttrMutationVersion
-        if (lastSortedByZOrder.isNotEmpty() &&
+        val cachedOrder = lastSortedByZOrder
+        if (cachedOrder.isNotEmpty() &&
             lastSortedZAttrVer == curZAttrVer &&
-            lastSortedByZOrder.size == logicalChildrenList.size
+            cachedOrder.size == snapshotChildren.size
         ) {
-            return lastSortedByZOrder
+            return cachedOrder
         }
-        val children = logicalChildrenList.filterIsInstance<DesktopBaseNativeImpl<*>>()
+        val children = snapshotChildren.filterIsInstance<DesktopBaseNativeImpl<*>>()
         val sorted = if (children.size <= 1) {
             children
         } else {
@@ -280,8 +306,10 @@ class DesktopContainerLayoutController(
                     .map { it.value }
             }
         }
-        lastSortedByZOrder = sorted
-        lastSortedZAttrVer = curZAttrVer
+        withLogicalChildrenLock {
+            lastSortedByZOrder = sorted
+            lastSortedZAttrVer = curZAttrVer
+        }
         return sorted
     }
 
@@ -321,12 +349,17 @@ class DesktopContainerLayoutController(
                 return h
             }
         }
+        val packedVp = host.resolveViewportSizePacked()
+        val curWinVpW = (packedVp ushr 32).toInt().coerceAtLeast(1)
+        val curWinVpH = (packedVp and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
         val rootSnapshot = buildSnapshotFor(
             impl = host,
             viewportW = safeW,
             viewportH = 1,
             isLayoutRoot = true,
-            measureMode = true
+            measureMode = true,
+            knownWinVpW = curWinVpW,
+            knownWinVpH = curWinVpH
         )
         val explicitRootH = resolveRootExplicitHeight(host, rootSnapshot, 0)
         if (explicitRootH != null) {
@@ -367,7 +400,9 @@ class DesktopContainerLayoutController(
                 val engine = createEngine(
                     root = host,
                     measureMode = false,
-                    capturedSnapshots = capturedSnapshots
+                    capturedSnapshots = capturedSnapshots,
+                    knownWinVpW = curWinVpW,
+                    knownWinVpH = curWinVpH
                 )
                 val computeW = resolveRootExplicitWidth(host, rootSnapshot, safeW) ?: safeW
                 val layoutBox = engine.computeLayout(host, Rect(0, 0, computeW, safeMinH))
@@ -423,6 +458,8 @@ class DesktopContainerLayoutController(
                         applyComputedLayoutResult(
                             safeW = safeW,
                             safeH = safeMinH,
+                            curWinVpW = curWinVpW,
+                            curWinVpH = curWinVpH,
                             result = layoutBox,
                             capturedSnapshots = capturedSnapshots,
                             subVer = subTreeVer,
@@ -463,7 +500,9 @@ class DesktopContainerLayoutController(
                 val engine = createEngine(
                     root = host,
                     measureMode = true,
-                    capturedSnapshots = capturedSnapshots
+                    capturedSnapshots = capturedSnapshots,
+                    knownWinVpW = curWinVpW,
+                    knownWinVpH = curWinVpH
                 )
                 val computeW = resolveRootExplicitWidth(host, rootSnapshot, safeW) ?: safeW
                 val prevIndefiniteCol = measureIndefiniteColumnHeight
@@ -519,6 +558,11 @@ class DesktopContainerLayoutController(
         return try {
             val safeAvailW = (maxWidth?.roundToInt() ?: resolveReferenceWidthPx(host)).coerceAtLeast(1)
             val safeAvailH = (maxHeight?.roundToInt() ?: 0).coerceAtLeast(0)
+            val packedVp = host.resolveViewportSizePacked()
+            val curWinVpW = (packedVp ushr 32).toInt().coerceAtLeast(1)
+            val curWinVpH = (packedVp and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
+            val curWinVpWF = curWinVpW.toFloat()
+            val curWinVpHF = curWinVpH.toFloat()
             val hasMaxW = (maxWidth != null)
             val hasMaxH = (maxHeight != null)
             val subTreeVer = host.nativeWidget.subtreeMutationVersion
@@ -526,7 +570,8 @@ class DesktopContainerLayoutController(
             val childSubAttrVer = host.nativeWidget.childSubtreeAttrMutationVersion
             for (i in measureCache.indices) {
                 val entry = measureCache[i] ?: continue
-                if ((entry.availW == safeAvailW || (entry.widthIndependentAbove && safeAvailW >= entry.size.width)) &&
+                if ((!entry.dependsOnViewport || (entry.vpW == curWinVpW && entry.vpH == curWinVpH)) &&
+                    (entry.availW == safeAvailW || (entry.widthIndependentAbove && safeAvailW >= entry.size.width)) &&
                     entry.hasMaxWidth == hasMaxW &&
                     entry.ignoreRootExplicitHeight == ignoreRootExplicitHeight &&
                     entry.treeVer == subTreeVer &&
@@ -543,14 +588,18 @@ class DesktopContainerLayoutController(
                 root = host,
                 measureMode = true,
                 capturedSnapshots = capturedSnapshots,
-                capturedMeasured = capturedMeasured
+                capturedMeasured = capturedMeasured,
+                knownWinVpW = curWinVpW,
+                knownWinVpH = curWinVpH
             )
             val rootSnapshot = buildSnapshotFor(
                 impl = host,
                 viewportW = safeAvailW,
                 viewportH = safeAvailH.coerceAtLeast(1),
                 isLayoutRoot = true,
-                measureMode = true
+                measureMode = true,
+                knownWinVpW = curWinVpW,
+                knownWinVpH = curWinVpH
             )
             val explicitRootW = resolveRootExplicitWidth(host, rootSnapshot, safeAvailW)
             val explicitRootH = if (ignoreRootExplicitHeight) {
@@ -560,10 +609,13 @@ class DesktopContainerLayoutController(
             }
             if (explicitRootW != null && explicitRootH != null) {
                 val resultSize = Size(explicitRootW.coerceAtLeast(0), explicitRootH.coerceAtLeast(0))
+                val rootVpDep = hasAnyViewportDependency(host) ||
+                    rootSnapshot.width?.dependsOnViewport() == true ||
+                    rootSnapshot.height?.dependsOnViewport() == true
                 val hUnit = rootSnapshot.height?.unit
-                val isHIndep = hUnit != CssUnit.PERCENT && hUnit != CssUnit.VH
+                val isHIndep = hUnit != CssUnit.PERCENT && !rootVpDep
                 val isWIndepAbove = rootSnapshot.width?.unit != CssUnit.PERCENT &&
-                    rootSnapshot.width?.unit != CssUnit.VW &&
+                    !rootVpDep &&
                     !host.nativeWidget.hasWidthUtilityClass &&
                     !host.nativeWidget.hasResponsiveLayoutClass
                 if (host.nativeWidget.subtreeMutationVersion == subTreeVer &&
@@ -573,6 +625,9 @@ class DesktopContainerLayoutController(
                     measureCache[measureCacheCursor] = MeasureCacheEntry(
                         availW = safeAvailW,
                         availH = safeAvailH,
+                        vpW = curWinVpW,
+                        vpH = curWinVpH,
+                        dependsOnViewport = rootVpDep,
                         hasMaxWidth = hasMaxW,
                         hasMaxHeight = hasMaxH,
                         ignoreRootExplicitHeight = ignoreRootExplicitHeight,
@@ -642,7 +697,15 @@ class DesktopContainerLayoutController(
                         val child = children[i]
                         if (!child.isVisible()) continue
                         val cSnap = capturedSnapshots[child]
-                            ?: buildSnapshotFor(child, innerAvailW, refH, isLayoutRoot = false, measureMode = true)
+                            ?: buildSnapshotFor(
+                                child,
+                                innerAvailW,
+                                refH,
+                                isLayoutRoot = false,
+                                measureMode = true,
+                                knownWinVpW = curWinVpW,
+                                knownWinVpH = curWinVpH
+                            )
                         if (cSnap.display == CssDisplay.NONE) continue
                         if (cSnap.position == CssPosition.ABSOLUTE || cSnap.position == CssPosition.FIXED || cSnap.layerRole != null) continue
                         val box = childResults.getOrNull(i)
@@ -650,8 +713,8 @@ class DesktopContainerLayoutController(
                             ?.takeIf { !it.isAuto && !it.isNone && it.unit != CssUnit.PERCENT }
                             ?.resolvePx(
                                 referencePx = innerAvailW.toFloat(),
-                                viewportWidthPx = computeW.toFloat(),
-                                viewportHeightPx = refH.toFloat()
+                                viewportWidthPx = curWinVpWF,
+                                viewportHeightPx = curWinVpHF
                             )?.roundToInt()
                         val intrinsicW = explicitChildW
                             ?: capturedMeasured[child]?.width
@@ -689,52 +752,53 @@ class DesktopContainerLayoutController(
                 }
                 var unclampedW = naturalContentW + insetLeft + insetRight
                 rootSnapshot.minWidth?.takeIf { !it.isAuto && !it.isNone && it.unit != CssUnit.PERCENT }
-                    ?.resolvePx(referencePx = safeAvailW.toFloat(), viewportWidthPx = safeAvailW.toFloat(), viewportHeightPx = safeAvailH.toFloat())
+                    ?.resolvePx(referencePx = safeAvailW.toFloat(), viewportWidthPx = curWinVpWF, viewportHeightPx = curWinVpHF)
                     ?.roundToInt()?.let { minW -> if (unclampedW < minW) unclampedW = minW }
                 rootSnapshot.maxWidth?.takeIf { !it.isAuto && !it.isNone && (it.unit != CssUnit.PERCENT || safeAvailW > 0) }
-                    ?.resolvePx(referencePx = safeAvailW.toFloat(), viewportWidthPx = safeAvailW.toFloat(), viewportHeightPx = safeAvailH.toFloat())
+                    ?.resolvePx(referencePx = safeAvailW.toFloat(), viewportWidthPx = curWinVpWF, viewportHeightPx = curWinVpHF)
                     ?.roundToInt()?.let { maxW -> if (unclampedW > maxW) unclampedW = maxW }
                 unclampedW
             }.coerceAtLeast(if (explicitRootW == 0) 0 else 1)
 
             val outH = (explicitRootH ?: (contentUsedH + insetTop + insetBottom)).coerceAtLeast(if (explicitRootH == 0) 0 else 1)
             val resultSize = Size(outW, outH)
+            val subtreeVpDependent = hasAnyViewportDependency(host) ||
+                children.any { child -> child.isVisible() && hasAnyViewportDependency(child) }
             val isHeightIndependent = explicitRootH == null &&
-                rootSnapshot.height?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VH } &&
-                rootSnapshot.minHeight?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VH } &&
-                rootSnapshot.maxHeight?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VH } &&
+                !subtreeVpDependent &&
+                !isViewportRelativeLen(rootSnapshot.height) &&
+                !isViewportRelativeLen(rootSnapshot.minHeight) &&
+                !isViewportRelativeLen(rootSnapshot.maxHeight) &&
                 !host.nativeWidget.hasHeightUtilityClass &&
                 children.all { child ->
                     if (!child.isVisible()) return@all true
                     val cSnap = capturedSnapshots[child]
                     if (cSnap == null || cSnap.display == CssDisplay.NONE) return@all cSnap != null
                     !child.nativeWidget.hasHeightUtilityClass &&
-                        cSnap.height?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VH } &&
-                        cSnap.minHeight?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VH } &&
-                        cSnap.maxHeight?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VH }
+                        !isViewportRelativeLen(cSnap.height) &&
+                        !isViewportRelativeLen(cSnap.minHeight) &&
+                        !isViewportRelativeLen(cSnap.maxHeight)
                 }
             val isWidthIndependentAbove = outW < safeAvailW &&
-                (explicitRootW == null || (rootSnapshot.width?.unit != CssUnit.PERCENT && rootSnapshot.width?.unit != CssUnit.VW)) &&
+                !subtreeVpDependent &&
+                (explicitRootW == null || !isViewportRelativeLen(rootSnapshot.width)) &&
                 !host.nativeWidget.hasResponsiveLayoutClass &&
                 !host.nativeWidget.hasWidthUtilityClass &&
                 !isEffectivelyLayered(host.nativeWidget) &&
                 rootSnapshot.display != CssDisplay.GRID &&
                 !rootSnapshot.isGridRow &&
-                rootSnapshot.width?.unit != CssUnit.PERCENT &&
-                rootSnapshot.width?.unit != CssUnit.VW &&
-                rootSnapshot.minWidth?.unit != CssUnit.PERCENT &&
-                rootSnapshot.minWidth?.unit != CssUnit.VW &&
-                rootSnapshot.maxWidth?.unit != CssUnit.PERCENT &&
-                rootSnapshot.maxWidth?.unit != CssUnit.VW &&
+                !isViewportRelativeLen(rootSnapshot.width) &&
+                !isViewportRelativeLen(rootSnapshot.minWidth) &&
+                !isViewportRelativeLen(rootSnapshot.maxWidth) &&
                 !hasViewportRelativeSpacing(host.getComponentStyle(), host.resolveEffectiveStyle()) &&
                 children.all { child ->
                     if (!child.isVisible()) return@all true
                     val cSnap = capturedSnapshots[child]
                     if (cSnap == null || cSnap.display == CssDisplay.NONE) return@all cSnap != null
-                    cSnap.width?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VW && it != CssUnit.VH } &&
-                        cSnap.minWidth?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VW && it != CssUnit.VH } &&
-                        cSnap.maxWidth?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VW && it != CssUnit.VH } &&
-                        cSnap.flexBasis?.unit.let { it != CssUnit.PERCENT && it != CssUnit.VW && it != CssUnit.VH } &&
+                    !isViewportRelativeLen(cSnap.width) &&
+                        !isViewportRelativeLen(cSnap.minWidth) &&
+                        !isViewportRelativeLen(cSnap.maxWidth) &&
+                        !isViewportRelativeLen(cSnap.flexBasis) &&
                         cSnap.gridColSpan == null &&
                         cSnap.aspectRatio == null &&
                         !child.nativeWidget.hasResponsiveLayoutClass &&
@@ -748,6 +812,9 @@ class DesktopContainerLayoutController(
                 measureCache[measureCacheCursor] = MeasureCacheEntry(
                     availW = safeAvailW,
                     availH = safeAvailH,
+                    vpW = curWinVpW,
+                    vpH = curWinVpH,
+                    dependsOnViewport = subtreeVpDependent,
                     hasMaxWidth = hasMaxW,
                     hasMaxHeight = hasMaxH,
                     ignoreRootExplicitHeight = ignoreRootExplicitHeight,
@@ -779,6 +846,8 @@ class DesktopContainerLayoutController(
         val wasVis = lastChildWasVisible
         val wasAbs = lastChildWasAbsolute
         val zArr = lastChildZIndices
+        val fullEpochs = lastChildFullLayoutEpochs
+        if (fullEpochs.size < count) return false
         for (i in 0 until count) {
             val prevChild = refs[i] ?: return false
             val curRaw = logical[i]
@@ -792,7 +861,12 @@ class DesktopContainerLayoutController(
                 if (!isSameAbsChild) return false
                 continue
             }
-            if (cw.subtreeMutationVersion == subVers[i] && cw.subtreeAttrMutationVersion == subAttrVers[i]) {
+            val childFullEpochMatches = prevChild !is DesktopBaseContainerNativeImpl<*> ||
+                prevChild.currentFullLayoutEpoch() == fullEpochs[i]
+            if (cw.subtreeMutationVersion == subVers[i] &&
+                cw.subtreeAttrMutationVersion == subAttrVers[i] &&
+                childFullEpochMatches
+            ) {
                 continue
             }
             if (isSameAbsChild) {
@@ -800,6 +874,7 @@ class DesktopContainerLayoutController(
             }
             if (!wasAbs[i] &&
                 prevChild is DesktopBaseContainerNativeImpl<*> &&
+                childFullEpochMatches &&
                 cw.selfAttrMutationVersion == selfAttrVers[i] &&
                 cw.bounds.width > 0 &&
                 cw.bounds.height > 0 &&
@@ -825,6 +900,11 @@ class DesktopContainerLayoutController(
         val cb = resolveContainingBlockForPositionedChild(CssPosition.ABSOLUTE)
         isLayingOut = true
         return try {
+            val packedVp = host.resolveViewportSizePacked()
+            val curWinVpW = (packedVp ushr 32).toInt().coerceAtLeast(1)
+            val curWinVpH = (packedVp and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
+            val curWinVpWF = curWinVpW.toFloat()
+            val curWinVpHF = curWinVpH.toFloat()
             val wasVis = lastChildWasVisible
             for (i in 0 until count) {
                 val child = refs[i] ?: continue
@@ -870,7 +950,14 @@ class DesktopContainerLayoutController(
                             offsetY = offsetY
                         )
                         if (targetRect == null) {
-                            val posRes = computePositionedChildResult(cbTarget, child, targetW, targetH)
+                            val posRes = computePositionedChildResult(
+                                cbTarget,
+                                child,
+                                targetW,
+                                targetH,
+                                knownWinVpW = curWinVpW,
+                                knownWinVpH = curWinVpH
+                            )
                             if (posRes != null) {
                                 val rawRect = posRes.box.borderBox
                                 targetRect = if (offsetX != 0 || offsetY != 0) {
@@ -933,7 +1020,11 @@ class DesktopContainerLayoutController(
         }
     }
 
-    fun layoutInBounds(width: Float, height: Float): Boolean {
+    fun layoutInBounds(
+        width: Float,
+        height: Float,
+        beforeApplyChildren: ((children: List<DesktopBaseNativeImpl<*>>, rects: Array<Rect?>) -> Unit)? = null
+    ): Boolean {
         if (isLayingOut) return false
         val w = if (width > 0f) {
             width.roundToInt().takeIf { it > 0 }
@@ -960,30 +1051,44 @@ class DesktopContainerLayoutController(
         val safeW = (w ?: 1).coerceAtLeast(1)
         val safeH = (h ?: 1).coerceAtLeast(1)
 
+        val packedVp = host.resolveViewportSizePacked()
+        val curWinVpW = (packedVp ushr 32).toInt().coerceAtLeast(1)
+        val curWinVpH = (packedVp and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
         val subVer = host.nativeWidget.subtreeMutationVersion
         val selfInteriorVer = host.nativeWidget.selfInteriorLayoutAttrVersion
         val childSubAttrVer = host.nativeWidget.childSubtreeAttrMutationVersion
         if (safeW == lastLayoutW &&
             safeH == lastLayoutH &&
+            (!lastLayoutDependsOnViewport || (curWinVpW == lastLayoutVpW && curWinVpH == lastLayoutVpH)) &&
             subVer == lastLayoutSubtreeVer &&
             selfInteriorVer == lastLayoutSelfInteriorAttrVer &&
             childSubAttrVer == lastLayoutChildSubAttrVer
         ) {
             return false
         }
-        if (tryIncrementalAbsoluteRelayout(safeW, safeH)) {
+        if (beforeApplyChildren == null &&
+            (!lastLayoutDependsOnViewport || (curWinVpW == lastLayoutVpW && curWinVpH == lastLayoutVpH)) &&
+            tryIncrementalAbsoluteRelayout(safeW, safeH)
+        ) {
             return true
         }
         if (logicalChildrenList.isEmpty()) {
             if (lastSortedByZOrder.isNotEmpty()) {
-                lastSortedByZOrder = emptyList()
+                withLogicalChildrenLock {
+                    lastSortedByZOrder = emptyList()
+                }
                 onZOrderUpdated?.invoke(emptyList())
             }
             lastLayoutW = safeW
             lastLayoutH = safeH
+            lastLayoutVpW = curWinVpW
+            lastLayoutVpH = curWinVpH
+            lastLayoutDependsOnViewport = hasAnyViewportDependency(host)
             lastLayoutSubtreeVer = subVer
             lastLayoutSelfInteriorAttrVer = selfInteriorVer
             lastLayoutChildSubAttrVer = childSubAttrVer
+            fullLayoutEpoch++
+            clearLastChildTracking()
             onLayoutCompleted?.invoke(emptyList())
             return false
         }
@@ -991,16 +1096,25 @@ class DesktopContainerLayoutController(
         isLayingOut = true
         return try {
             val capturedSnapshots = HashMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>()
-            val engine = createEngine(host, measureMode = false, capturedSnapshots = capturedSnapshots)
+            val engine = createEngine(
+                host,
+                measureMode = false,
+                capturedSnapshots = capturedSnapshots,
+                knownWinVpW = curWinVpW,
+                knownWinVpH = curWinVpH
+            )
             val result = engine.computeLayout(host, Rect(0, 0, safeW, safeH))
             applyComputedLayoutResult(
                 safeW = safeW,
                 safeH = safeH,
+                curWinVpW = curWinVpW,
+                curWinVpH = curWinVpH,
                 result = result,
                 capturedSnapshots = capturedSnapshots,
                 subVer = subVer,
                 selfInteriorVer = selfInteriorVer,
-                childSubAttrVer = childSubAttrVer
+                childSubAttrVer = childSubAttrVer,
+                beforeApplyChildren = beforeApplyChildren
             )
             true
         } finally {
@@ -1011,14 +1125,18 @@ class DesktopContainerLayoutController(
     private fun applyComputedLayoutResult(
         safeW: Int,
         safeH: Int,
+        curWinVpW: Int,
+        curWinVpH: Int,
         result: ComputedLayoutBox,
         capturedSnapshots: Map<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>,
         subVer: Long,
         selfInteriorVer: Long,
-        childSubAttrVer: Long
+        childSubAttrVer: Long,
+        beforeApplyChildren: ((children: List<DesktopBaseNativeImpl<*>>, rects: Array<Rect?>) -> Unit)? = null
     ) {
+        fullLayoutEpoch++
         val rootSnap = capturedSnapshots[host]
-            ?: buildSnapshotFor(host, safeW, safeH, isLayoutRoot = true)
+            ?: buildSnapshotFor(host, safeW, safeH, isLayoutRoot = true, knownWinVpW = curWinVpW, knownWinVpH = curWinVpH)
         var maxContentRight = result.paddingBox.x
         var maxContentBottom = result.paddingBox.y
         for (cb in result.children) {
@@ -1043,10 +1161,13 @@ class DesktopContainerLayoutController(
         var needsZSort = false
         var positionedResultsByIdx: HashMap<Int, PositionedChildLayoutResult>? = null
 
+        val finalRects = arrayOfNulls<Rect>(children.size)
+        val resolvedTransforms = arrayOfNulls<CssTransform>(children.size)
+
         for (i in children.indices) {
             val child = children[i]
             val snap = capturedSnapshots[child]
-                ?: buildSnapshotFor(child, safeW, safeH, isLayoutRoot = false)
+                ?: buildSnapshotFor(child, safeW, safeH, isLayoutRoot = false, knownWinVpW = curWinVpW, knownWinVpH = curWinVpH)
             val rawBox = childBoxes.getOrNull(i)
             var targetRect = rawBox?.borderBox
             var effectiveZ = rawBox?.effectiveZIndex ?: snap.zIndex
@@ -1070,7 +1191,14 @@ class DesktopContainerLayoutController(
                     val ancH = ancImpl.nativeWidget.bounds.height.takeIf { it > 0 }
                         ?: resolveExplicitHeightPx(ancImpl)
                         ?: safeH
-                    val posRes = computePositionedChildResult(ancImpl, child, ancW, ancH)
+                    val posRes = computePositionedChildResult(
+                        ancImpl,
+                        child,
+                        ancW,
+                        ancH,
+                        knownWinVpW = curWinVpW,
+                        knownWinVpH = curWinVpH
+                    )
                     val ancBox = posRes?.box
                     if (ancBox != null) {
                         (positionedResultsByIdx ?: HashMap<Int, PositionedChildLayoutResult>().also {
@@ -1088,19 +1216,13 @@ class DesktopContainerLayoutController(
             }
 
             val resolvedTransform = resolveEffectiveTransform(child)
+            resolvedTransforms[i] = resolvedTransform
             if (targetRect != null && snap.display != CssDisplay.NONE && child.isVisible()) {
-                val finalRect = if (applyScaleToBounds && resolvedTransform != null) {
+                finalRects[i] = if (applyScaleToBounds && resolvedTransform != null) {
                     applyScaleAroundCenter(targetRect, resolvedTransform)
                 } else {
                     targetRect
                 }
-                child.setResolvedTransform(resolvedTransform)
-                child.setBounds(finalRect)
-                if (child is DesktopBaseContainerNativeImpl<*>) {
-                    child.layoutChildrenInBounds(finalRect.width.toFloat(), finalRect.height.toFloat())
-                }
-            } else {
-                child.setResolvedTransform(resolvedTransform)
             }
 
             if (i == 0) {
@@ -1115,6 +1237,23 @@ class DesktopContainerLayoutController(
             }
         }
 
+        val expectedChildSubAttrVer = if (beforeApplyChildren != null) {
+            beforeApplyChildren.invoke(children, finalRects)
+            host.nativeWidget.childSubtreeAttrMutationVersion
+        } else {
+            childSubAttrVer
+        }
+
+        for (i in children.indices) {
+            val child = children[i]
+            child.setResolvedTransform(resolvedTransforms[i])
+            val finalRect = finalRects[i] ?: continue
+            child.setBounds(finalRect)
+            if (child is DesktopBaseContainerNativeImpl<*>) {
+                child.layoutChildrenInBounds(finalRect.width.toFloat(), finalRect.height.toFloat())
+            }
+        }
+
         val nextSorted = if (!needsZSort || children.size <= 1) {
             children
         } else {
@@ -1123,24 +1262,36 @@ class DesktopContainerLayoutController(
                 .sortedWith(compareBy({ arr[it] }, { it }))
                 .map { children[it] }
         }
-        val prevSorted = lastSortedByZOrder
-        val orderChanged = prevSorted.size != nextSorted.size ||
-            prevSorted.indices.any { prevSorted[it] !== nextSorted[it] }
-        lastSortedByZOrder = nextSorted
+        val prevNotified = lastNotifiedZOrder
+        val orderChanged = prevNotified.size != nextSorted.size ||
+            prevNotified.indices.any { prevNotified[it] !== nextSorted[it] }
+        withLogicalChildrenLock {
+            lastSortedByZOrder = nextSorted
+            if (orderChanged) {
+                lastNotifiedZOrder = nextSorted
+            }
+        }
         if (orderChanged) {
             onZOrderUpdated?.invoke(nextSorted)
         }
         onLayoutCompleted?.invoke(nextSorted)
         if (host.nativeWidget.subtreeMutationVersion == subVer &&
             host.nativeWidget.selfInteriorLayoutAttrVersion == selfInteriorVer &&
-            host.nativeWidget.childSubtreeAttrMutationVersion == childSubAttrVer
+            host.nativeWidget.childSubtreeAttrMutationVersion == expectedChildSubAttrVer
         ) {
+            val subtreeVpDependent = hasAnyViewportDependency(host) ||
+                children.any { child -> child.isVisible() && hasAnyViewportDependency(child) }
             lastLayoutW = safeW
             lastLayoutH = safeH
+            lastLayoutVpW = curWinVpW
+            lastLayoutVpH = curWinVpH
+            lastLayoutDependsOnViewport = subtreeVpDependent
             lastLayoutSubtreeVer = subVer
             lastLayoutSelfInteriorAttrVer = selfInteriorVer
-            lastLayoutChildSubAttrVer = childSubAttrVer
-            lastSortedZAttrVer = host.nativeWidget.subtreeAttrMutationVersion
+            lastLayoutChildSubAttrVer = expectedChildSubAttrVer
+            withLogicalChildrenLock {
+                lastSortedZAttrVer = host.nativeWidget.subtreeAttrMutationVersion
+            }
             val cSize = children.size
             lastChildCount = cSize
             lastLogicalCount = logicalChildrenList.size
@@ -1153,6 +1304,7 @@ class DesktopContainerLayoutController(
                 lastChildWasAbsolute = BooleanArray(cSize)
                 lastChildZIndices = IntArray(cSize)
                 lastChildAbsCache = arrayOfNulls(cSize)
+                lastChildFullLayoutEpochs = LongArray(cSize)
             } else {
                 for (j in cSize until lastChildAbsCache.size) {
                     lastChildAbsCache[j] = null
@@ -1167,6 +1319,7 @@ class DesktopContainerLayoutController(
                 lastChildSubtreeVers[i] = cw.subtreeMutationVersion
                 lastChildSubtreeAttrVers[i] = cw.subtreeAttrMutationVersion
                 lastChildSelfAttrVers[i] = cw.selfAttrMutationVersion
+                lastChildFullLayoutEpochs[i] = (c as? DesktopBaseContainerNativeImpl<*>)?.currentFullLayoutEpoch() ?: 0L
                 val vis = c.isVisible() && cw.visible
                 lastChildWasVisible[i] = vis
                 val explicitAbsInsets = if (snap != null && vis) {
@@ -1250,7 +1403,9 @@ class DesktopContainerLayoutController(
         containingBlock: DesktopBaseNativeImpl<*>,
         child: DesktopBaseNativeImpl<*>,
         viewportWidthPx: Int,
-        viewportHeightPx: Int
+        viewportHeightPx: Int,
+        knownWinVpW: Int = -1,
+        knownWinVpH: Int = -1
     ): PositionedChildLayoutResult? {
         val safeW = viewportWidthPx.coerceAtLeast(1)
         val safeH = viewportHeightPx.coerceAtLeast(1)
@@ -1259,7 +1414,9 @@ class DesktopContainerLayoutController(
             containingBlock,
             measureMode = false,
             childSubset = listOf(child),
-            capturedSnapshots = captured
+            capturedSnapshots = captured,
+            knownWinVpW = knownWinVpW,
+            knownWinVpH = knownWinVpH
         )
         val rootResult = engine.computeLayout(containingBlock, Rect(0, 0, safeW, safeH))
         val childBox = rootResult.children.firstOrNull() ?: return null
@@ -1557,13 +1714,8 @@ class DesktopContainerLayoutController(
         return null
     }
 
-    private fun isWindowViewportHost(widget: DesktopNativeWidget): Boolean {
-        val impl = widget.attributes["nativeImpl"]
-        return impl is DesktopWindowNativeImpl<*> ||
-            impl is DesktopDialogWindowNativeImpl<*> ||
-            impl is DesktopDockWindowNativeImpl<*> ||
-            widget.attributes["genericuiWindowRootHost"] == true
-    }
+    private fun isWindowViewportHost(widget: DesktopNativeWidget): Boolean =
+        widget.isWindowRootHostFlag
 
     private fun resolveRawCssPosition(widget: DesktopNativeWidget): CssPosition = when (widget.effectivePosition()) {
         "relative" -> CssPosition.RELATIVE
@@ -1611,7 +1763,9 @@ class DesktopContainerLayoutController(
         measureMode: Boolean,
         childSubset: List<DesktopBaseNativeImpl<*>>? = null,
         capturedSnapshots: MutableMap<DesktopBaseNativeImpl<*>, LayoutStyleSnapshot>? = null,
-        capturedMeasured: MutableMap<DesktopBaseNativeImpl<*>, Size>? = null
+        capturedMeasured: MutableMap<DesktopBaseNativeImpl<*>, Size>? = null,
+        knownWinVpW: Int = -1,
+        knownWinVpH: Int = -1
     ): BrowserLayoutEngine<DesktopBaseNativeImpl<*>> {
         val adapter = object : LayoutNodeAdapter<DesktopBaseNativeImpl<*>> {
             override fun childrenOf(node: DesktopBaseNativeImpl<*>): List<DesktopBaseNativeImpl<*>> =
@@ -1626,9 +1780,11 @@ class DesktopContainerLayoutController(
                 viewportW = viewportWidthPx,
                 viewportH = viewportHeightPx,
                 isLayoutRoot = (node === root),
-                measureMode = measureMode
+                measureMode = measureMode,
+                knownWinVpW = knownWinVpW,
+                knownWinVpH = knownWinVpH
             ).also { snap ->
-                if (node !== root && capturedSnapshots != null) {
+                if (capturedSnapshots != null) {
                     capturedSnapshots[node] = snap
                 }
             }
@@ -1649,7 +1805,9 @@ class DesktopContainerLayoutController(
                     viewportW = availableWidthPx.coerceAtLeast(1),
                     viewportH = availableHeightPx.coerceAtLeast(1),
                     isLayoutRoot = false,
-                    measureMode = true
+                    measureMode = true,
+                    knownWinVpW = knownWinVpW,
+                    knownWinVpH = knownWinVpH
                 )
             } else {
                 null
@@ -1660,8 +1818,44 @@ class DesktopContainerLayoutController(
             val vertChrome = chromeSnap?.let {
                 it.padding.top + it.padding.bottom + it.border.top + it.border.bottom
             } ?: 0
-            val explicitCssW = if (cachedSnap != null) resolveNonPercentPx(cachedSnap.width)?.coerceAtLeast(0) else resolveExplicitCssWidthPx(node)
-            val explicitCssH = if (cachedSnap != null) resolveNonPercentPx(cachedSnap.height)?.coerceAtLeast(0) else resolveExplicitCssHeightPx(node)
+            val explicitCssW = if (cachedSnap != null) {
+                val widthLen = cachedSnap.width
+                if (widthLen == null || widthLen.isAuto || widthLen.isNone || widthLen.unit == CssUnit.PERCENT) {
+                    null
+                } else if (!widthLen.dependsOnViewport()) {
+                    resolveNonPercentPx(widthLen)?.coerceAtLeast(0)
+                } else if (knownWinVpW > 0 && knownWinVpH > 0) {
+                    resolveNonPercentPx(widthLen, knownWinVpW.toFloat(), knownWinVpH.toFloat())?.coerceAtLeast(0)
+                } else {
+                    val packedVp = node.resolveViewportSizePacked()
+                    resolveNonPercentPx(
+                        widthLen,
+                        (packedVp ushr 32).toInt().toFloat(),
+                        (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+                    )?.coerceAtLeast(0)
+                }
+            } else {
+                resolveExplicitCssWidthPx(node)
+            }
+            val explicitCssH = if (cachedSnap != null) {
+                val heightLen = cachedSnap.height
+                if (heightLen == null || heightLen.isAuto || heightLen.isNone || heightLen.unit == CssUnit.PERCENT) {
+                    null
+                } else if (!heightLen.dependsOnViewport()) {
+                    resolveNonPercentPx(heightLen)?.coerceAtLeast(0)
+                } else if (knownWinVpW > 0 && knownWinVpH > 0) {
+                    resolveNonPercentPx(heightLen, knownWinVpW.toFloat(), knownWinVpH.toFloat())?.coerceAtLeast(0)
+                } else {
+                    val packedVp = node.resolveViewportSizePacked()
+                    resolveNonPercentPx(
+                        heightLen,
+                        (packedVp ushr 32).toInt().toFloat(),
+                        (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+                    )?.coerceAtLeast(0)
+                }
+            } else {
+                resolveExplicitCssHeightPx(node)
+            }
             val expW = explicitCssW ?: node.nativeWidget.preferredSize?.width?.takeIf { it > 0 }
             val expH = explicitCssH ?: node.nativeWidget.preferredSize?.height?.takeIf { it > 0 }
             if (expW != null && expH != null) {
@@ -1731,7 +1925,7 @@ class DesktopContainerLayoutController(
     }
 
     private fun isViewportRelativeLen(len: CssLength?): Boolean =
-        len != null && (len.unit == CssUnit.PERCENT || len.unit == CssUnit.VW || len.unit == CssUnit.VH)
+        len != null && (len.dependsOnViewport() || len.unit == CssUnit.PERCENT)
 
     private fun isViewportRelativeEdges(edges: CssEdgeLengths?): Boolean =
         edges != null && (
@@ -1740,6 +1934,9 @@ class DesktopContainerLayoutController(
                 isViewportRelativeLen(edges.bottom) ||
                 isViewportRelativeLen(edges.left)
             )
+
+    private fun hasAnyViewportDependency(impl: DesktopBaseNativeImpl<*>): Boolean =
+        impl.hasViewportDependencyCached()
 
     private fun hasViewportRelativeSpacing(compStyle: ComponentStyle?, computed: ComputedStyle?): Boolean {
         if (compStyle != null && (
@@ -1786,16 +1983,44 @@ class DesktopContainerLayoutController(
         viewportW: Int,
         viewportH: Int,
         isLayoutRoot: Boolean,
-        measureMode: Boolean = false
+        measureMode: Boolean = false,
+        knownWinVpW: Int = -1,
+        knownWinVpH: Int = -1
     ): LayoutStyleSnapshot {
         val widget = impl.nativeWidget
-        if (!impl.isVisible() || !widget.visible || (!isLayoutRoot && widget.attributes["mountedInTitleBar"] == true)) {
+        if ((!isLayoutRoot && (!impl.isVisible() || !widget.visible || widget.isMountedInTitleBar)) ||
+            (isLayoutRoot && !isWindowViewportHost(widget) && (!impl.isVisible() || !widget.visible))
+        ) {
             return LayoutStyleSnapshot(display = CssDisplay.NONE)
         }
         val nodeAttrVer = widget.selfAttrMutationVersion
         val compStyle = impl.getComponentStyle()
         val computed = impl.resolveEffectiveStyle()
-        val viewportIndependent = !hasViewportRelativeSpacing(compStyle, computed)
+        val nodeDependsOnViewport = hasAnyViewportDependency(impl)
+        val viewportIndependent = !nodeDependsOnViewport
+        val winVpWF: Float
+        val winVpHF: Float
+        val winVpWInt: Int
+        val winVpHInt: Int
+        if (nodeDependsOnViewport) {
+            if (knownWinVpW > 0 && knownWinVpH > 0) {
+                winVpWInt = knownWinVpW
+                winVpHInt = knownWinVpH
+                winVpWF = knownWinVpW.toFloat()
+                winVpHF = knownWinVpH.toFloat()
+            } else {
+                val packedVp = impl.resolveViewportSizePacked()
+                winVpWInt = (packedVp ushr 32).toInt().coerceAtLeast(1)
+                winVpHInt = (packedVp and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
+                winVpWF = winVpWInt.toFloat()
+                winVpHF = winVpHInt.toFloat()
+            }
+        } else {
+            winVpWInt = -1
+            winVpHInt = -1
+            winVpWF = 1280f
+            winVpHF = 800f
+        }
         val hasHeightConstraint = measureMode && !isLayoutRoot && viewportH <= 1 && (
             compStyle?.height?.unit == CssUnit.PERCENT ||
                 compStyle?.minHeight?.unit == CssUnit.PERCENT ||
@@ -1855,6 +2080,8 @@ class DesktopContainerLayoutController(
                 if (entry != null &&
                     entry.viewportW == cacheKeyW &&
                     entry.viewportH == cacheKeyH &&
+                    (!nodeDependsOnViewport || (entry.winVpW == winVpWInt && entry.winVpH == winVpHInt)) &&
+                    entry.dependsOnViewport == nodeDependsOnViewport &&
                     entry.isLayoutRoot == isLayoutRoot &&
                     entry.indefiniteCol == flagIndefiniteCol &&
                     entry.layeredHost == flagLayeredHost &&
@@ -1963,6 +2190,9 @@ class DesktopContainerLayoutController(
                             slots[targetIdx] = SnapshotCacheEntry(
                                 viewportW = cacheKeyW,
                                 viewportH = cacheKeyH,
+                                winVpW = winVpWInt,
+                                winVpH = winVpHInt,
+                                dependsOnViewport = nodeDependsOnViewport,
                                 isLayoutRoot = true,
                                 indefiniteCol = false,
                                 layeredHost = false,
@@ -2247,9 +2477,10 @@ class DesktopContainerLayoutController(
             padding = defaultPadding
         }
 
+        val winVpCtx = CssResolveContext(viewportWidthPx = winVpWF, viewportHeightPx = winVpHF)
         val borderPx = (if (attrs.isNotEmpty()) safeToFloatOrNull(attrs["borderWidthPx"])?.roundToInt() else null)
-            ?: snapCompStyle?.borderWidth?.top?.resolvePx()?.roundToInt()
-            ?: computed?.borderWidth?.top?.resolvePx()?.roundToInt()
+            ?: snapCompStyle?.borderWidth?.top?.resolvePx(winVpCtx)?.roundToInt()
+            ?: computed?.borderWidth?.top?.resolvePx(winVpCtx)?.roundToInt()
             ?: 0
         if (borderPx > 0 && !hasStyleProp("border-width") && !hasStyleProp("border")) {
             ensureStyleProps()["border-width"] = pxStr(borderPx)
@@ -2271,8 +2502,22 @@ class DesktopContainerLayoutController(
                 }
             }
         }
-        val baseVpWKey = if (hasVpDepStyle) viewportW else if (widget.hasResponsiveLayoutClass) responsiveBreakpointTier(viewportW) else -1
-        val baseVpHKey = if (hasVpDepStyle) viewportH else -1
+        var packedBaseVp = -1L
+        if (hasVpDepStyle && (winVpWInt <= 0 || winVpHInt <= 0)) {
+            packedBaseVp = impl.resolveViewportSizePacked()
+        }
+        val resolvedWinVpW = if (hasVpDepStyle) {
+            if (winVpWInt > 0) winVpWInt else (packedBaseVp ushr 32).toInt().coerceAtLeast(1)
+        } else {
+            -1
+        }
+        val resolvedWinVpH = if (hasVpDepStyle) {
+            if (winVpHInt > 0) winVpHInt else (packedBaseVp and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
+        } else {
+            -1
+        }
+        val baseVpWKey = if (hasVpDepStyle) resolvedWinVpW else if (widget.hasResponsiveLayoutClass) responsiveBreakpointTier(viewportW) else -1
+        val baseVpHKey = if (hasVpDepStyle) resolvedWinVpH else -1
         val extraAttrs: List<String?>? = if (attrs.isNotEmpty()) {
             val aLayered = attrs["isLayeredHost"]?.equals("true", ignoreCase = true) == true
             val a0 = attrs["layerSizingMode"]
@@ -2325,7 +2570,8 @@ class DesktopContainerLayoutController(
             vpH = baseVpHKey,
             extraAttrs = extraAttrs
         )
-        val baseSnap = baseSnapSharedCache[baseKey] ?: LayoutStyleSnapshot.fromAttributesAndStyles(
+        val cachedBaseSnap = baseSnapSharedCacheLock.withLock { baseSnapSharedCache[baseKey] }
+        val baseSnap = cachedBaseSnap ?: LayoutStyleSnapshot.fromAttributesAndStyles(
             tagName = normalizedTag,
             classes = classes,
             attributes = attrs,
@@ -2333,14 +2579,16 @@ class DesktopContainerLayoutController(
             explicitBounds = Rect(0, 0, expW ?: 0, expH ?: 0),
             padding = padding,
             margin = margin,
-            visible = impl.isVisible() && widget.visible,
-            viewportWidthPx = viewportW,
-            viewportHeightPx = viewportH
+            visible = true,
+            viewportWidthPx = if (hasVpDepStyle) resolvedWinVpW else viewportW,
+            viewportHeightPx = if (hasVpDepStyle) resolvedWinVpH else viewportH
         ).also { computedSnap ->
-            if (baseSnapSharedCache.size >= 2048) {
-                baseSnapSharedCache.clear()
+            baseSnapSharedCacheLock.withLock {
+                if (baseSnapSharedCache.size >= 2048) {
+                    baseSnapSharedCache.clear()
+                }
+                baseSnapSharedCache[baseKey] = computedSnap
             }
-            baseSnapSharedCache[baseKey] = computedSnap
         }
         val snapResult = overlayTypedStylesOntoSnapshot(
             base = baseSnap,
@@ -2349,6 +2597,8 @@ class DesktopContainerLayoutController(
             sheet = computed,
             viewportW = viewportW,
             viewportH = viewportH,
+            winVpWF = winVpWF,
+            winVpHF = winVpHF,
             isLayoutRoot = isLayoutRoot,
             measureMode = measureMode,
             defaultPadding = padding
@@ -2363,6 +2613,9 @@ class DesktopContainerLayoutController(
             cacheSlots[targetIdx] = SnapshotCacheEntry(
                 viewportW = cacheKeyW,
                 viewportH = cacheKeyH,
+                winVpW = winVpWInt,
+                winVpH = winVpHInt,
+                dependsOnViewport = nodeDependsOnViewport,
                 isLayoutRoot = isLayoutRoot,
                 indefiniteCol = flagIndefiniteCol,
                 layeredHost = flagLayeredHost,
@@ -2501,23 +2754,46 @@ class DesktopContainerLayoutController(
         else -> null
     }
 
-    private fun resolveNonPercentPx(len: CssLength?): Int? {
+    private fun resolveNonPercentPx(
+        len: CssLength?,
+        viewportWidthPx: Float = 1280f,
+        viewportHeightPx: Float = 800f
+    ): Int? {
         if (len == null || len.isAuto || len.isNone || len.unit == CssUnit.PERCENT) return null
-        return len.resolvePx()?.roundToInt()
+        val ctx = CssResolveContext(viewportWidthPx = viewportWidthPx, viewportHeightPx = viewportHeightPx)
+        return len.resolvePx(ctx)?.roundToInt()
     }
 
     private fun resolveExplicitCssWidthPx(impl: DesktopBaseNativeImpl<*>): Int? {
         val len = parseCssLengthAttr(impl.nativeWidget.attributes["styleWidth"])
             ?: impl.getComponentStyle()?.width
             ?: impl.resolveEffectiveStyle()?.width
-        return resolveNonPercentPx(len)?.coerceAtLeast(0)
+            ?: return null
+        if (!len.dependsOnViewport()) {
+            return resolveNonPercentPx(len, 1280f, 800f)?.coerceAtLeast(0)
+        }
+        val packedVp = impl.resolveViewportSizePacked()
+        return resolveNonPercentPx(
+            len,
+            (packedVp ushr 32).toInt().toFloat(),
+            (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+        )?.coerceAtLeast(0)
     }
 
     private fun resolveExplicitCssHeightPx(impl: DesktopBaseNativeImpl<*>): Int? {
         val len = parseCssLengthAttr(impl.nativeWidget.attributes["styleHeight"])
             ?: impl.getComponentStyle()?.height
             ?: impl.resolveEffectiveStyle()?.height
-        return resolveNonPercentPx(len)?.coerceAtLeast(0)
+            ?: return null
+        if (!len.dependsOnViewport()) {
+            return resolveNonPercentPx(len, 1280f, 800f)?.coerceAtLeast(0)
+        }
+        val packedVp = impl.resolveViewportSizePacked()
+        return resolveNonPercentPx(
+            len,
+            (packedVp ushr 32).toInt().toFloat(),
+            (packedVp and 0xFFFFFFFFL).toInt().toFloat()
+        )?.coerceAtLeast(0)
     }
 
     private fun resolveExplicitWidthPx(impl: DesktopBaseNativeImpl<*>): Int? {
@@ -2699,14 +2975,16 @@ class DesktopContainerLayoutController(
         sheet: ComputedStyle?,
         viewportW: Int,
         viewportH: Int,
+        winVpWF: Float,
+        winVpHF: Float,
         isLayoutRoot: Boolean,
         measureMode: Boolean,
         defaultPadding: EdgeInsets
     ): LayoutStyleSnapshot {
         val snap = impl.getStyleSnapshot()
         val ctx = CssResolveContext(
-            viewportWidthPx = viewportW.toFloat(),
-            viewportHeightPx = viewportH.toFloat()
+            viewportWidthPx = winVpWF,
+            viewportHeightPx = winVpHF
         )
         fun pickLen(
             prop: CssProperty,
@@ -2776,8 +3054,8 @@ class DesktopContainerLayoutController(
         val effLeft = if (isLayoutRoot) null else pickLen(CssProperty.LEFT, comp?.left, sheet?.left, base.left)
 
         val effBorder = run {
-            val compEdges = comp?.borderWidth?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
-            val sheetEdges = sheet?.borderWidth?.toEdgeInsets(viewportW.toFloat(), viewportH.toFloat())
+            val compEdges = comp?.borderWidth?.toEdgeInsets(ctx, viewportW.toFloat(), viewportH.toFloat())
+            val sheetEdges = sheet?.borderWidth?.toEdgeInsets(ctx, viewportW.toFloat(), viewportH.toFloat())
             val t = comp?.borderTopWidth?.resolvePx(ctx)?.roundToInt()
                 ?: compEdges?.top
                 ?: sheet?.borderTopWidth?.resolvePx(ctx)?.roundToInt()
@@ -2977,6 +3255,7 @@ class DesktopContainerLayoutController(
         private val PX_STRINGS = Array(129) { "${it}px" }
         private fun pxStr(px: Int): String = if (px in 0..128) PX_STRINGS[px] else "${px}px"
 
+        private val baseSnapSharedCacheLock = KNodePlatformLock()
         private val baseSnapSharedCache = HashMap<BaseSnapCacheKey, LayoutStyleSnapshot>(512)
         private val INDEFINITE_HEIGHT_PERCENT_PROPS = listOf("height", "min-height", "max-height")
         private val INDEFINITE_HEIGHT_UTILITY_CLASSES = setOf("h-100", "h-75", "h-50", "h-25", "mh-100")

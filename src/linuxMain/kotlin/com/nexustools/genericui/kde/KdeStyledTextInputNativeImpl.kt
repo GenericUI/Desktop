@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
  * `backdrop-filter` via [KdePainterSupport.paintStyledSurface] around a transparent, borderless
  * child Qt6 `QLineEdit` or `QPlainTextEdit`.
  */
-open class KdeStyledTextInputNativeImpl(
+internal open class KdeStyledTextInputNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KdeStyledTextInput"),
     multiline: Boolean = false,
     classPrefix: String = if (multiline) "styled-textarea" else "styled-textfield"
@@ -161,15 +161,38 @@ open class KdeStyledTextInputNativeImpl(
                 }
                 false
             }
+            onKeyPress = { _, info ->
+                if (!nativeWidget.enabled) {
+                    false
+                } else {
+                    val kEv = KdePainterSupport.toKeyEvent(info, this@KdeStyledTextInputNativeImpl)
+                    invokeDirectKeyDown(kEv)
+                    if (kEv.isPropagationStopped || kEv.isDefaultPrevented) {
+                        true
+                    } else {
+                        val winImpl = KdePainterSupport.findAncestorWindowImpl(nativeWidget)
+                        winImpl != null && winImpl.dispatchShortcutKeyDown(kEv)
+                    }
+                }
+            }
+            onKeyRelease = { _, info ->
+                if (!nativeWidget.enabled) {
+                    false
+                } else {
+                    val kEv = KdePainterSupport.toKeyEvent(info, this@KdeStyledTextInputNativeImpl)
+                    invokeDirectKeyUp(kEv)
+                    kEv.isPropagationStopped || kEv.isDefaultPrevented
+                }
+            }
             onFocusIn = { _ ->
-                InputFocusManager.setEditableInputFocused(true)
+                InputFocusManager.setEditableInputFocused(true, this@KdeStyledTextInputNativeImpl)
                 if (nativeWidget.isEffectivelyFocusable()) {
                     setFocusedState(true)
                 }
                 nativeWidget.requestRepaint()
             }
             onFocusOut = { _ ->
-                InputFocusManager.setEditableInputFocused(false)
+                InputFocusManager.setEditableInputFocused(false, this@KdeStyledTextInputNativeImpl)
                 setFocusedState(false)
                 nativeWidget.requestRepaint()
             }
@@ -278,7 +301,7 @@ open class KdeStyledTextInputNativeImpl(
                 color = fg,
                 fontSizePx = 11.5f,
                 fontWeight = 600,
-                fontFamily = computed?.fontFamily,
+                fontFamily = computed?.fontFamily?.resolvedPrimaryName(),
                 alignmentFlags = KdeDynamicBindings.ALIGN_LEFT or KdeDynamicBindings.ALIGN_VCENTER
             )
         }
@@ -337,6 +360,7 @@ open class KdeStyledTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused, this)
         KdePainterSupport.syncWidgetFocus(this, isFocusedState(), editorPtr ?: nativeWidget.qWidgetPtr)
         nativeWidget.requestRepaint()
     }
@@ -386,6 +410,7 @@ open class KdeStyledTextInputNativeImpl(
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         editorPtr = null
         nativeWidget.destroyQWidget()
         super.dispose()

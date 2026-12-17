@@ -25,7 +25,7 @@ import platform.windows.SetWindowTextW
  * Retained Win32 modal/modeless dialog `HWND` implementation (`"GenericUIWin32HostWindowW"`)
  * wiring [DesktopContainerLayoutController] and live child `HWND` mounting cleanly.
  */
-class WindowsDialogWindowNativeImpl(
+internal class WindowsDialogWindowNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle(
         win32ClassName = "GenericUIWin32HostWindowW",
         dwStyle = Win32HwndHandle.WS_POPUP or Win32HwndHandle.WS_CAPTION or Win32HwndHandle.WS_SYSMENU or Win32HwndHandle.WS_THICKFRAME,

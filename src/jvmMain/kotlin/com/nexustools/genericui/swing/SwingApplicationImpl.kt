@@ -11,18 +11,26 @@ import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.theme.SystemThemeDetector
 import com.nexustools.genericui.style.theme.ThemeConfig
 import com.nexustools.genericui.window.IWindow
+import com.nexustools.knode.codecs.BinaryPlist
+import java.awt.AWTError
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
+import java.awt.Toolkit
 import java.awt.Window
+import java.io.File
+import java.io.IOException
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.WeakHashMap
 import java.util.concurrent.locks.ReentrantLock
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
+import javax.swing.UnsupportedLookAndFeelException
 import kotlin.concurrent.withLock
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Java Swing [ApplicationNativeImpl] (`:desktop:swing`).
@@ -144,7 +152,13 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
         disposed = true
         SwingSystemTrayImpl.disposeAll()
         windows.toList().forEach {
-            try { it.close() } catch (_: Throwable) {}
+            try {
+                it.close()
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                System.err.println("SwingApplicationImpl: failed closing window during dispose: ${ex.message}")
+            }
         }
         windows.clear()
         wakeHeadlessWaiters()
@@ -181,7 +195,10 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             if (root == null) return
             try {
                 SwingUtilities.updateComponentTreeUI(root)
-            } catch (_: Throwable) {
+            } catch (ex: HeadlessException) {
+                System.err.println("SwingApplicationImpl: component UI update skipped in headless environment: ${ex.message}")
+            } catch (ex: RuntimeException) {
+                System.err.println("SwingApplicationImpl: failed updating component tree UI: ${ex.message}")
             }
             repaintComponentHierarchy(root)
         }
@@ -191,7 +208,6 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                 headlessLoopCondition.signalAll()
             }
         }
-        private const val GTK_LAF_CLASS: String = "com.sun.java.swing.plaf.gtk.GTKLookAndFeel"
 
         private val NATIVE_CONTROL_PRESERVED_KEYS = listOf(
             "Button.background",
@@ -220,6 +236,9 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
         @Volatile
         private var nativeDefaultsCaptured: Boolean = false
 
+        @Volatile
+        private var pristineLafPanelBackground: Color? = null
+
         private val pristineNativeControlDefaults = linkedMapOf<String, Any?>()
 
         @Volatile
@@ -246,42 +265,50 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
         internal fun resolvePreferredSystemLafClassName(
             osName: String,
             systemLafClassName: String?,
-            gtkAvailable: Boolean
+            gtkLafClassName: String? = findInstalledGtkLookAndFeelClassName()
         ): String? {
             val trimmed = systemLafClassName?.trim()?.takeIf { it.isNotEmpty() }
-            if (isLinuxOs(osName) && gtkAvailable) {
+            if (isLinuxOs(osName) && !gtkLafClassName.isNullOrBlank()) {
                 val isCrossPlatformMetal = trimmed == null ||
                     "MetalLookAndFeel" in trimmed ||
                     "CrossPlatform" in trimmed
                 if (isCrossPlatformMetal) {
-                    return GTK_LAF_CLASS
+                    return gtkLafClassName
                 }
             }
             return trimmed
         }
 
-        internal fun parseMacOsInterfaceStyleOutput(output: String?): ThemeMode =
-            if (output?.trim().orEmpty().contains("dark", ignoreCase = true)) ThemeMode.DARK else ThemeMode.LIGHT
-
-        internal fun parseWindowsAppsUseLightThemeOutput(output: String?): ThemeMode? {
-            val text = output?.trim().orEmpty()
-            if (text.isEmpty()) return null
-            val match = Regex("AppsUseLightTheme\\s+REG_DWORD\\s+(0x[0-9a-fA-F]+|\\d+)", RegexOption.IGNORE_CASE)
-                .find(text) ?: return null
-            val token = match.groupValues[1].lowercase()
-            val value = if (token.startsWith("0x")) {
-                token.removePrefix("0x").toIntOrNull(16)
-            } else {
-                token.toIntOrNull()
-            } ?: return null
-            return if (value == 0) ThemeMode.DARK else ThemeMode.LIGHT
+        internal fun parseMacOsGlobalPreferencesPlist(bytes: ByteArray): ThemeMode? {
+            val root = BinaryPlist.decodeValueOrNull(bytes) ?: return null
+            val style = root["AppleInterfaceStyle"]?.asString()?.trim().orEmpty()
+            return if (style.contains("dark", ignoreCase = true)) ThemeMode.DARK else ThemeMode.LIGHT
         }
 
-        internal fun parseGsettingsColorScheme(output: String?): ThemeMode? {
-            val lower = output?.trim()?.trim('\'', '"')?.lowercase().orEmpty()
+        internal fun parseGtkSettingsIni(content: String?): ThemeMode? {
+            if (content.isNullOrBlank()) return null
+            var preferDark: Boolean? = null
+            var themeNameDark: Boolean? = null
+            for (rawLine in content.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.startsWith("#") || line.startsWith(";") || line.startsWith("[")) continue
+                val eq = line.indexOf('=')
+                if (eq <= 0) continue
+                val key = line.substring(0, eq).trim()
+                val value = line.substring(eq + 1).trim().trim('"', '\'')
+                if (key.equals("gtk-application-prefer-dark-theme", ignoreCase = true)) {
+                    preferDark = value.equals("true", ignoreCase = true) || value == "1"
+                } else if (key.equals("gtk-theme-name", ignoreCase = true)) {
+                    if (value.contains("dark", ignoreCase = true)) {
+                        themeNameDark = true
+                    } else if (value.isNotEmpty()) {
+                        themeNameDark = false
+                    }
+                }
+            }
             return when {
-                "prefer-dark" in lower || lower == "dark" -> ThemeMode.DARK
-                "prefer-light" in lower || lower == "light" -> ThemeMode.LIGHT
+                preferDark == true || themeNameDark == true -> ThemeMode.DARK
+                preferDark == false || themeNameDark == false -> ThemeMode.LIGHT
                 else -> null
             }
         }
@@ -316,22 +343,19 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             cachedSystemThemeTimestampMs = 0L
         }
 
-        private fun isGtkLookAndFeelAvailable(): Boolean {
-            if (UIManager.getInstalledLookAndFeels().any { it.className == GTK_LAF_CLASS }) {
-                return true
-            }
-            return try {
-                Class.forName(GTK_LAF_CLASS, false, SwingApplicationImpl::class.java.classLoader)
-                true
-            } catch (_: Throwable) {
-                false
-            }
-        }
+        internal fun findInstalledGtkLookAndFeelClassName(): String? =
+            UIManager.getInstalledLookAndFeels()
+                .firstOrNull { info ->
+                    info.name.contains("GTK", ignoreCase = true) ||
+                        info.className.endsWith(".GTKLookAndFeel")
+                }
+                ?.className
 
         private fun capturePristineNativeControlDefaults() {
             if (nativeDefaultsCaptured) return
             nativeDefaultsCaptured = true
             val defaults = UIManager.getLookAndFeelDefaults()
+            pristineLafPanelBackground = defaults.getColor("Panel.background") ?: UIManager.getColor("Panel.background")
             for (key in NATIVE_CONTROL_PRESERVED_KEYS) {
                 pristineNativeControlDefaults[key] = defaults[key] ?: UIManager.get(key)
             }
@@ -346,19 +370,10 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
             }
         }
 
-        private fun runProcessStdout(command: List<String>, timeoutMs: Long = 400L): String? = try {
-            val proc = ProcessBuilder(command).redirectErrorStream(false).start()
-            val finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                null
-            } else if (proc.exitValue() != 0) {
-                null
-            } else {
-                proc.inputStream.bufferedReader().use { it.readText() }
-            }
-        } catch (_: Throwable) {
-            null
+        private fun detectThemeFromLafDefaults(): ThemeMode? {
+            val panelBg = pristineLafPanelBackground ?: return null
+            val luma = (0.2126 * panelBg.red + 0.7152 * panelBg.green + 0.0722 * panelBg.blue) / 255.0
+            return if (luma < 0.45) ThemeMode.DARK else ThemeMode.LIGHT
         }
 
         /**
@@ -385,23 +400,46 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                 if (isMacOs(osName) && System.getProperty("apple.awt.application.appearance").isNullOrBlank()) {
                     System.setProperty("apple.awt.application.appearance", "system")
                 }
-                val systemLaf = try { UIManager.getSystemLookAndFeelClassName() } catch (_: Throwable) { null }
+                val systemLaf = try {
+                    UIManager.getSystemLookAndFeelClassName()
+                } catch (ex: SecurityException) {
+                    System.err.println("SwingApplicationImpl: system LAF query denied: ${ex.message}")
+                    null
+                } catch (err: AWTError) {
+                    System.err.println("SwingApplicationImpl: toolkit error querying system LAF: ${err.message}")
+                    null
+                }
                 val preferredLaf = resolvePreferredSystemLafClassName(
                     osName = osName,
                     systemLafClassName = systemLaf,
-                    gtkAvailable = isLinuxOs(osName) && isGtkLookAndFeelAvailable()
+                    gtkLafClassName = if (isLinuxOs(osName)) findInstalledGtkLookAndFeelClassName() else null
                 )
                 var installed = false
                 if (!preferredLaf.isNullOrBlank()) {
                     installed = try {
                         UIManager.setLookAndFeel(preferredLaf)
                         true
-                    } catch (_: Throwable) {
+                    } catch (ex: UnsupportedLookAndFeelException) {
+                        System.err.println("SwingApplicationImpl: unsupported LAF '$preferredLaf': ${ex.message}")
+                        false
+                    } catch (ex: ClassNotFoundException) {
+                        System.err.println("SwingApplicationImpl: LAF class '$preferredLaf' not found: ${ex.message}")
+                        false
+                    } catch (ex: ReflectiveOperationException) {
+                        System.err.println("SwingApplicationImpl: failed instantiating LAF '$preferredLaf': ${ex.message}")
                         false
                     }
                 }
                 if (!installed && !systemLaf.isNullOrBlank() && systemLaf != preferredLaf) {
-                    try { UIManager.setLookAndFeel(systemLaf) } catch (_: Throwable) {}
+                    try {
+                        UIManager.setLookAndFeel(systemLaf)
+                    } catch (ex: UnsupportedLookAndFeelException) {
+                        System.err.println("SwingApplicationImpl: unsupported fallback LAF '$systemLaf': ${ex.message}")
+                    } catch (ex: ClassNotFoundException) {
+                        System.err.println("SwingApplicationImpl: fallback LAF '$systemLaf' not found: ${ex.message}")
+                    } catch (ex: ReflectiveOperationException) {
+                        System.err.println("SwingApplicationImpl: failed instantiating fallback LAF '$systemLaf': ${ex.message}")
+                    }
                 }
                 capturePristineNativeControlDefaults()
             }
@@ -414,60 +452,84 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                 return cached
             }
             val osName = System.getProperty("os.name").orEmpty()
-            val detected = try {
-                when {
-                    isWindowsOs(osName) -> {
-                        val output = runProcessStdout(
-                            listOf(
-                                "reg",
-                                "query",
-                                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                                "/v",
-                                "AppsUseLightTheme"
-                            )
-                        )
-                        parseWindowsAppsUseLightThemeOutput(output) ?: ThemeMode.LIGHT
-                    }
-                    isMacOs(osName) -> {
-                        val output = runProcessStdout(listOf("defaults", "read", "-g", "AppleInterfaceStyle"))
-                        parseMacOsInterfaceStyleOutput(output)
-                    }
-                    else -> {
-                        val colorSchemeOut = runProcessStdout(
-                            listOf("gsettings", "get", "org.gnome.desktop.interface", "color-scheme")
-                        )
-                        val parsedScheme = parseGsettingsColorScheme(colorSchemeOut)
-                        if (parsedScheme != null) {
-                            parsedScheme
-                        } else {
-                            val gsettingsGtkOut = runProcessStdout(
-                                listOf("gsettings", "get", "org.gnome.desktop.interface", "gtk-theme")
-                            )
-                            val gtkTheme = System.getenv("GTK_THEME").orEmpty()
-                            if (gsettingsGtkOut?.contains("dark", ignoreCase = true) == true ||
-                                gtkTheme.contains("dark", ignoreCase = true)
-                            ) {
-                                ThemeMode.DARK
-                            } else {
-                                val userHome = System.getProperty("user.home").orEmpty()
-                                val kdeTheme = if (userHome.isNotEmpty()) {
-                                    val kdeFile = java.io.File(userHome, ".config/kdeglobals")
-                                    if (kdeFile.isFile) {
-                                        val content = try { kdeFile.readText() } catch (_: Throwable) { null }
-                                        parseKdeGlobalsTheme(content)
-                                    } else {
-                                        null
-                                    }
-                                } else {
-                                    null
-                                }
-                                kdeTheme ?: ThemeMode.LIGHT
+            val userHome = System.getProperty("user.home").orEmpty()
+            val detected = when {
+                isMacOs(osName) -> {
+                    val plistMode = if (userHome.isNotEmpty()) {
+                        val plistFile = File(userHome, "Library/Preferences/.GlobalPreferences.plist")
+                        if (plistFile.isFile) {
+                            try {
+                                parseMacOsGlobalPreferencesPlist(plistFile.readBytes())
+                            } catch (ex: IOException) {
+                                System.err.println("SwingApplicationImpl: failed reading macOS preferences plist: ${ex.message}")
+                                null
+                            } catch (ex: SecurityException) {
+                                System.err.println("SwingApplicationImpl: access denied reading macOS preferences plist: ${ex.message}")
+                                null
                             }
+                        } else {
+                            null
                         }
+                    } else {
+                        null
+                    }
+                    plistMode ?: detectThemeFromLafDefaults() ?: ThemeMode.LIGHT
+                }
+                isWindowsOs(osName) -> {
+                    val winHighContrast = try {
+                        Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on") as? Boolean
+                    } catch (err: AWTError) {
+                        System.err.println("SwingApplicationImpl: toolkit unavailable checking Windows theme property: ${err.message}")
+                        null
+                    }
+                    if (winHighContrast == true) {
+                        ThemeMode.DARK
+                    } else {
+                        detectThemeFromLafDefaults() ?: ThemeMode.LIGHT
                     }
                 }
-            } catch (_: Throwable) {
-                ThemeMode.LIGHT
+                else -> {
+                    val gtkEnv = System.getenv("GTK_THEME").orEmpty()
+                    if (gtkEnv.contains("dark", ignoreCase = true)) {
+                        ThemeMode.DARK
+                    } else {
+                        val xdgConfigHome = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
+                            ?: if (userHome.isNotEmpty()) File(userHome, ".config").path else ""
+                        var configTheme: ThemeMode? = null
+                        if (xdgConfigHome.isNotEmpty()) {
+                            for (rel in listOf("gtk-4.0/settings.ini", "gtk-3.0/settings.ini")) {
+                                val iniFile = File(xdgConfigHome, rel)
+                                if (iniFile.isFile) {
+                                    configTheme = try {
+                                        parseGtkSettingsIni(iniFile.readText())
+                                    } catch (ex: IOException) {
+                                        System.err.println("SwingApplicationImpl: failed reading GTK settings '${iniFile.path}': ${ex.message}")
+                                        null
+                                    } catch (ex: SecurityException) {
+                                        System.err.println("SwingApplicationImpl: denied reading GTK settings '${iniFile.path}': ${ex.message}")
+                                        null
+                                    }
+                                    if (configTheme != null) break
+                                }
+                            }
+                            if (configTheme == null) {
+                                val kdeFile = File(xdgConfigHome, "kdeglobals")
+                                if (kdeFile.isFile) {
+                                    configTheme = try {
+                                        parseKdeGlobalsTheme(kdeFile.readText())
+                                    } catch (ex: IOException) {
+                                        System.err.println("SwingApplicationImpl: failed reading kdeglobals: ${ex.message}")
+                                        null
+                                    } catch (ex: SecurityException) {
+                                        System.err.println("SwingApplicationImpl: denied reading kdeglobals: ${ex.message}")
+                                        null
+                                    }
+                                }
+                            }
+                        }
+                        configTheme ?: detectThemeFromLafDefaults() ?: ThemeMode.LIGHT
+                    }
+                }
             }
             cachedSystemTheme = detected
             cachedSystemThemeTimestampMs = now
@@ -514,7 +576,8 @@ class SwingApplicationImpl : ApplicationNativeImpl<String> {
                         refreshWindowComponentTree(menuBarComp)
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (ex: RuntimeException) {
+                System.err.println("SwingApplicationImpl: failed refreshing Swing theme across open windows: ${ex.message}")
             }
         }
 

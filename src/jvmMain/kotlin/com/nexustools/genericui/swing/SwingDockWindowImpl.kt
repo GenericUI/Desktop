@@ -6,6 +6,7 @@ import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import java.awt.BorderLayout
 import java.awt.Dialog
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.event.WindowListener
@@ -17,7 +18,7 @@ import javax.swing.WindowConstants
 /**
  * Java Swing utility `JDialog` floating dock window implementation of [DockWindowNativeImpl].
  */
-class SwingDockWindowImpl : SwingBaseContainerNativeImpl(
+internal class SwingDockWindowImpl : SwingBaseContainerNativeImpl(
     JPanel(BorderLayout()),
     "dock-window"
 ), DockWindowNativeImpl<JComponent> {
@@ -135,7 +136,10 @@ class SwingDockWindowImpl : SwingBaseContainerNativeImpl(
             if (jDialog?.isVisible == true) {
                 jDialog?.toFront()
             }
-        } catch (_: Throwable) {
+        } catch (ex: SecurityException) {
+            System.err.println("SwingDockWindowImpl: denied bringing dock dialog to front: ${ex.message}")
+        } catch (ex: HeadlessException) {
+            System.err.println("SwingDockWindowImpl: headless error bringing dock dialog to front: ${ex.message}")
         }
     }
 
@@ -170,7 +174,10 @@ class SwingDockWindowImpl : SwingBaseContainerNativeImpl(
             dialog.removeWindowListener(windowClosingListener)
             dialog.isVisible = false
             dialog.dispose()
-        } catch (_: Throwable) {
+        } catch (ex: SecurityException) {
+            System.err.println("SwingDockWindowImpl: denied disposing dock dialog: ${ex.message}")
+        } catch (ex: HeadlessException) {
+            System.err.println("SwingDockWindowImpl: headless error disposing dock dialog: ${ex.message}")
         }
     }
 }

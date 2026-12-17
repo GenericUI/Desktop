@@ -3,6 +3,7 @@
 package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopTextInputNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -26,7 +27,7 @@ import platform.windows.WS_VSCROLL
 /**
  * Retained Win32 `"RICHEDIT50W"` (`Msftedit.dll`) rich text editor implementation.
  */
-class WindowsRichTextEditorNativeImpl(
+internal class WindowsRichTextEditorNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("RICHEDIT50W")
 ) : DesktopTextInputNativeImpl<Win32HwndHandle>(widget, multiline = true) {
 
@@ -116,7 +117,14 @@ class WindowsRichTextEditorNativeImpl(
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
 
+    override fun setFocusedState(focused: Boolean) {
+        super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused, this)
+        Win32RetainedControlSupport.syncOsFocusIfNeeded(this, nativeWidget.hwnd, focused)
+    }
+
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         Win32RetainedControlSupport.onDispose(nativeWidget)
         super.dispose()
     }

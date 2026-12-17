@@ -24,7 +24,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 top navigation bar mounting `GtkOverlay(headerSurface + GtkCustomLayout row)`
  * with optional brand title/icon and child nav items.
  */
-class GtkNavbarNativeImpl(
+internal class GtkNavbarNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("AdwHeaderBar")
 ) : DesktopNavbarNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -109,5 +109,7 @@ class GtkNavbarNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 }

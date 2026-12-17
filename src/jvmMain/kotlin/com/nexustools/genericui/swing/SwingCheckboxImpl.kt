@@ -11,7 +11,7 @@ import javax.swing.JToggleButton
 /**
  * Java Swing `JCheckBox` / `JRadioButton` implementation of [CheckboxNativeImpl].
  */
-class SwingCheckboxImpl(
+internal class SwingCheckboxImpl(
     switchStyle: Boolean = false,
     radioStyle: Boolean = false
 ) : SwingBaseNativeImpl(

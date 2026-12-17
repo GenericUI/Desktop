@@ -28,6 +28,8 @@ import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssCustomCursor
 import com.nexustools.genericui.style.css.CssResolveContext
 import com.nexustools.genericui.style.css.StyledVisualSpec
+import com.nexustools.genericui.system.input.WindowInputHooks
+import com.nexustools.genericui.window.WindowChromeRole
 import com.nexustools.genericui.windows.impl.WindowsButtonNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsContainerNativeImpl
 import com.nexustools.genericui.windows.impl.WindowsLazyListNativeImpl
@@ -200,6 +202,7 @@ import platform.windows.WM_LBUTTONDOWN
 import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_MBUTTONDOWN
 import platform.windows.WM_MBUTTONUP
+import platform.windows.WM_MENUCHAR
 import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
 import platform.windows.WM_MOUSEWHEEL
@@ -213,6 +216,9 @@ import platform.windows.WM_SETCURSOR
 import platform.windows.WM_SETFOCUS
 import platform.windows.WM_SETFONT
 import platform.windows.WM_SIZE
+import platform.windows.WM_SYSCHAR
+import platform.windows.WM_SYSKEYDOWN
+import platform.windows.WM_SYSKEYUP
 import platform.windows.WM_VSCROLL
 import platform.windows.WPARAM
 import platform.windows.WS_CHILD
@@ -253,8 +259,10 @@ object Win32ControlMessageRouter {
     private val viewportParkedHandles = HashSet<Win32HwndHandle>()
     private val culledBoundsDirtyHandles = HashSet<Win32HwndHandle>()
     private val registeredCustomClasses = HashSet<String>()
-    private val cachedUiFonts = HashMap<String, HFONT>()
-    private val cachedCtlColorBrushes = HashMap<UInt, HBRUSH>()
+    private const val MAX_CACHED_UI_FONTS = 128
+    private const val MAX_CACHED_CTLCOLOR_BRUSHES = 256
+    private val cachedUiFonts = Win32LruGdiCache<String, HFONT>(MAX_CACHED_UI_FONTS) { DeleteObject(it) }
+    private val cachedCtlColorBrushes = Win32LruGdiCache<UInt, HBRUSH>(MAX_CACHED_CTLCOLOR_BRUSHES) { DeleteObject(it) }
     private var sharedTooltipHwnd: HWND? = null
     private var parkingHwnd: HWND? = null
     private var nextControlId: Int = 0x1000
@@ -267,6 +275,8 @@ object Win32ControlMessageRouter {
     private var lastCursorIdKey: Long = 0L
     private var lastBnClickedHwnd: HWND? = null
     private var wheelConsumedByChild: Boolean = false
+    private var suppressWheelListenerBubble: Boolean = false
+    private var suppressChildHostTitleBarNcHitTest: Boolean = false
     private val activeWmSizeHwnds = HashSet<Long>()
     private val pendingReentryWmSizeByHwnd = HashMap<Long, Pair<Int, Int>>()
     internal var batchingHostLayoutDepth: Int = 0
@@ -1175,6 +1185,10 @@ object Win32ControlMessageRouter {
             Win32ScrollViewCompositor.invalidateBackbufferForHwnd(hwnd)
             Win32LayeredStageHostHwnd.unregisterStageHost(hwnd)
             Win32StyledWidgetHelper.invalidateAncestorBackgroundCache(hwnd)
+            Win32KeyTranslator.clearSuppressedSysChar(hwnd)
+            if (handle.isNativeEditTarget) {
+                InputFocusManager.setEditableInputFocused(false, handle.ownerImpl ?: hwndKey)
+            }
             removeTooltipTool(hwnd)
             if (hoveredEntry === handle) hoveredEntry = null
             if (activePressEntry === handle) activePressEntry = null
@@ -1329,7 +1343,9 @@ object Win32ControlMessageRouter {
                 }
                 continue
             }
-            entries.add(ChildPos(impl, handle, hwnd, x, y, w, h, handle.desiredZIndex, idx, needsShow))
+            val effZ = impl.nativeWidget.effectiveZIndex()
+            handle.desiredZIndex = effZ
+            entries.add(ChildPos(impl, handle, hwnd, x, y, w, h, effZ, idx, needsShow))
         }
         if (entries.isEmpty()) return
 
@@ -2148,12 +2164,20 @@ object Win32ControlMessageRouter {
      * do not override size or weight.
      */
     internal fun resolveUiFontForImpl(impl: DesktopBaseNativeImpl<*>): HFONT? {
-        val compStyle = impl.getComponentStyle()
-        val effectiveStyle = impl.resolveEffectiveStyle()
-        val styledSpec = impl.nativeWidget.attributes["styledVisuals"] as? StyledVisualSpec
         val textImpl = impl as? DesktopTextNativeImpl<*>
+        val allowTypographyCss = impl.acceptsTypographyStyles()
+        val compStyle = if (allowTypographyCss) impl.getComponentStyle() else null
+        val effectiveStyle = if (allowTypographyCss) impl.resolveEffectiveStyle() else null
+        val styledSpec = if (impl.acceptsAestheticSkinStyles()) {
+            impl.nativeWidget.attributes["styledVisuals"] as? StyledVisualSpec
+        } else {
+            null
+        }
         val snapshot = impl.getStyleSnapshot()
+        val (vpW, vpH) = impl.resolveViewportSizePx()
         val fontCtx = CssResolveContext(
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
             densityScale = Win32OverflowScrollController.resolveDensityScale(impl.nativeWidget.let { (it as? Win32HwndHandle)?.hwnd })
         )
         val fontSize = (
@@ -2170,10 +2194,10 @@ object Win32ControlMessageRouter {
         val weight = styledSpec?.fontWeightNumeric
             ?: compStyle?.fontWeightNumeric
             ?: effectiveStyle?.fontWeightNumeric
-            ?: snapshot.fontWeight?.numericWeight
+            ?: (if (allowTypographyCss) snapshot.fontWeight?.numericWeight else null)
             ?: textImpl?.defaultSemanticFontWeight()
             ?: 400
-        val italic = (compStyle?.fontStyle ?: effectiveStyle?.fontStyle) == CssFontStyle.ITALIC
+        val italic = allowTypographyCss && (compStyle?.fontStyle ?: effectiveStyle?.fontStyle) == CssFontStyle.ITALIC
         return obtainUiFont(fontFamily, fontSize, weight, italic)
     }
 
@@ -2285,7 +2309,7 @@ object Win32ControlMessageRouter {
         italic: Boolean = false
     ): HFONT? {
         val key = "$fontFamily|$fontSizePx|$fontWeight|$italic"
-        cachedUiFonts[key]?.let { return it }
+        cachedUiFonts.get(key)?.let { return it }
         val winWeight = when {
             fontWeight >= 700 -> FW_BOLD
             fontWeight >= 600 -> FW_SEMIBOLD
@@ -2306,11 +2330,42 @@ object Win32ControlMessageRouter {
             5u, // CLEARTYPE_QUALITY
             0u,
             fontFamily
-        ) ?: GetStockObject(DEFAULT_GUI_FONT)?.reinterpret()
+        )
         if (created != null) {
-            cachedUiFonts[key] = created
+            cachedUiFonts.put(key, created) { candidateFont ->
+                entriesByHwnd.values.none { it.fontHandle == candidateFont }
+            }
+            return created
         }
-        return created
+        return GetStockObject(DEFAULT_GUI_FONT)?.reinterpret()
+    }
+
+    private fun dispatchCommandWithButtonClickBubbling(
+        entry: Win32HwndHandle,
+        notifyCode: Int,
+        wParam: WPARAM,
+        lParam: LPARAM
+    ) {
+        entry.onCommandCallback?.invoke(notifyCode, wParam, lParam)
+        val owner = entry.ownerImpl
+        val isNativeButtonOrDropdown = entry.actualWin32ClassName == "Button" &&
+            (owner is DesktopButtonNativeImpl<*> || owner is DesktopDropdownNativeImpl<*>)
+        if (notifyCode != BN_CLICKED || !isNativeButtonOrDropdown || owner == null) {
+            return
+        }
+        if (!owner.nativeWidget.enabled || owner.isPointerInteractionDisabled()) {
+            return
+        }
+        var curWidget: DesktopNativeWidget? = entry.parentWidget
+        while (curWidget != null) {
+            val curHandle = curWidget as? Win32HwndHandle
+            val curImpl = (curWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: curHandle?.ownerImpl
+            if (curImpl != null && curImpl.nativeWidget.enabled && !curImpl.isPointerInteractionDisabled()) {
+                curImpl.invokeDirectClick()
+            }
+            curWidget = curWidget.parentWidget
+        }
     }
 
     /**
@@ -2332,7 +2387,7 @@ object Win32ControlMessageRouter {
                 if (notifyCode == BN_CLICKED) {
                     lastBnClickedHwnd = childHwnd
                 }
-                entry.onCommandCallback?.invoke(notifyCode, wParam, lParam)
+                dispatchCommandWithButtonClickBubbling(entry, notifyCode, wParam, lParam)
                 0L
             }
 
@@ -2455,9 +2510,9 @@ object Win32ControlMessageRouter {
     }
 
     internal fun obtainCachedSolidBrush(colorRef: UInt): HBRUSH? {
-        cachedCtlColorBrushes[colorRef]?.let { return it }
+        cachedCtlColorBrushes.get(colorRef)?.let { return it }
         val created = CreateSolidBrush(colorRef) ?: return null
-        cachedCtlColorBrushes[colorRef] = created
+        cachedCtlColorBrushes.put(colorRef, created)
         return created
     }
 
@@ -2561,7 +2616,13 @@ object Win32ControlMessageRouter {
             clientPtY = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
         }
 
-        val targetChild = findDeepestHitChildHwnd(rootHwnd, clientPtX, clientPtY)
+        val prevSuppressNcHit = suppressChildHostTitleBarNcHitTest
+        val targetChild = try {
+            suppressChildHostTitleBarNcHitTest = true
+            findDeepestHitChildHwnd(rootHwnd, clientPtX, clientPtY)
+        } finally {
+            suppressChildHostTitleBarNcHitTest = prevSuppressNcHit
+        }
         if (targetChild == null || targetChild == rootHwnd) return null
 
         val forwardedLParam = if (isWheelMsg) {
@@ -2638,7 +2699,7 @@ object Win32ControlMessageRouter {
                 targetEntry.effectiveEnabled &&
                 targetEntry.ownerImpl?.isEnabled() == true
             ) {
-                targetEntry.onCommandCallback?.invoke(BN_CLICKED, 0uL, targetChild.toLong())
+                dispatchCommandWithButtonClickBubbling(targetEntry, BN_CLICKED, 0uL, targetChild.toLong())
             }
             return res
         }
@@ -2954,15 +3015,28 @@ object Win32ControlMessageRouter {
             handleReflectedParentMessage(hwnd, msg, wParam, lParam)?.let { return it }
         }
 
+        val msgInt = msg.toInt()
+        val isWheelMsg = msgInt == WM_MOUSEWHEEL || msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG
+        var wheelBubbledHere = false
+        if (isWheelMsg && !suppressWheelListenerBubble && entry != null) {
+            wheelBubbledHere = true
+            val ev = buildWheelEvent(hwnd, msgInt, wParam, lParam)
+            forEachWheelBubbleTarget(entry, hwnd, ev) { impl, localEv ->
+                impl.invokeDirectWheel(localEv)
+            }
+            if (ev.isPropagationStopped) {
+                wheelConsumedByChild = true
+                return 0L
+            }
+        }
+
         entry?.customMessageCallback?.invoke(hwnd, msg, wParam, lParam)?.let { res ->
-            val m = msg.toInt()
-            if (m == WM_MOUSEWHEEL || m == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG) {
+            if (isWheelMsg) {
                 wheelConsumedByChild = true
             }
             return res
         }
 
-        val msgInt = msg.toInt()
         when (msgInt) {
             WM_NCDESTROY -> {
                 val hwndKey = hwnd.toLong()
@@ -3041,7 +3115,9 @@ object Win32ControlMessageRouter {
                 }
                 val screenX = (lParam and 0xFFFFL).toShort().toInt()
                 val screenY = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
-                Win32NativeWindowHost.childHwndNcHitTest(hwnd, screenX, screenY)?.let { return it }
+                if (!suppressChildHostTitleBarNcHitTest) {
+                    Win32NativeWindowHost.childHwndNcHitTest(hwnd, screenX, screenY)?.let { return it }
+                }
                 if (isCustomClass && entry?.ownerImpl != null) {
                     val owner = entry.ownerImpl
                     // Transparent layout containers with no paint/border/background or click/hover
@@ -3276,9 +3352,11 @@ object Win32ControlMessageRouter {
                     return 0L
                 }
                 val owner = entry?.ownerImpl
-                owner?.setFocusedState(true)
+                Win32RetainedControlSupport.withFocusTransition {
+                    owner?.setFocusedState(true)
+                }
                 if (entry?.isNativeEditTarget == true) {
-                    InputFocusManager.setEditableInputFocused(true)
+                    InputFocusManager.setEditableInputFocused(true, entry.ownerImpl ?: hwnd.toLong())
                 }
                 if (entry != null) {
                     Win32ScrollViewCompositor.invalidateBackbufferContent()
@@ -3291,9 +3369,11 @@ object Win32ControlMessageRouter {
 
             WM_KILLFOCUS -> {
                 val owner = entry?.ownerImpl
-                owner?.setFocusedState(false)
+                Win32RetainedControlSupport.withFocusTransition {
+                    owner?.setFocusedState(false)
+                }
                 if (entry?.isNativeEditTarget == true) {
-                    InputFocusManager.setEditableInputFocused(false)
+                    InputFocusManager.setEditableInputFocused(false, entry.ownerImpl ?: hwnd.toLong())
                 }
                 if (entry != null) {
                     Win32ScrollViewCompositor.invalidateBackbufferContent()
@@ -3304,46 +3384,90 @@ object Win32ControlMessageRouter {
                 return null
             }
 
-            WM_KEYDOWN -> {
-                val owner = entry?.ownerImpl
-                if (owner != null) {
-                    val vk = (wParam and 0xFFFFuL).toInt()
-                    val isRepeat = (lParam and (1L shl 30)) != 0L
-                    owner.dispatchKeyDown(
-                        KeyEvent(
-                            key = virtualKeyToName(vk),
-                            keyCode = vk,
-                            isRepeat = isRepeat,
-                            isTargetTextInput = entry?.isNativeEditTarget == true
-                        )
-                    )
+            WM_KEYDOWN, WM_SYSKEYDOWN -> {
+                val vk = (wParam and 0xFFFFuL).toInt()
+                val isSysKey = msgInt == WM_SYSKEYDOWN
+                val isTargetTextInput = entry?.isNativeEditTarget == true || Win32KeyTranslator.isHwndTextInput(hwnd)
+                val keyEv = Win32KeyTranslator.translate(
+                    vk = vk,
+                    lParam = lParam,
+                    isTargetTextInput = isTargetTextInput,
+                    isKeyDown = true
+                )
+                val startImpl = entry?.ownerImpl
+                if (startImpl == null || startImpl.nativeWidget.enabled) {
+                    val rootHwnd = GetAncestor(hwnd, GA_ROOT.toUInt())
+                    val winImpl = Win32NativeWindowHost.resolveWindowForHwnd(rootHwnd)
+                    if (winImpl != null && winImpl.dispatchShortcutKeyDown(keyEv)) {
+                        if (isSysKey) {
+                            Win32KeyTranslator.markSuppressedSysChar(hwnd, rootHwnd)
+                        }
+                        return 0L
+                    }
+                    if (WindowInputHooks.dispatchGlobalKeyEvent(keyEv)) {
+                        if (isSysKey) {
+                            Win32KeyTranslator.markSuppressedSysChar(hwnd, rootHwnd)
+                        }
+                        return 0L
+                    }
+                    if (entry != null) {
+                        forEachKeyBubbleTarget(entry, keyEv) { impl, ev ->
+                            impl.invokeDirectKeyDown(ev)
+                        }
+                    }
+                }
+                if (entry != null) {
                     Win32ScrollViewCompositor.invalidateBackbufferContent()
                     if (entry.actualWin32ClassName == "Button") {
                         Win32RetainedControlPaintCache.invalidate(hwnd)
                     }
-                } else if (entry != null) {
-                    Win32ScrollViewCompositor.invalidateBackbufferContent()
+                }
+                if (keyEv.isDefaultPrevented || (isSysKey && keyEv.isPropagationStopped)) {
+                    if (isSysKey) {
+                        Win32KeyTranslator.markSuppressedSysChar(hwnd, GetAncestor(hwnd, GA_ROOT.toUInt()))
+                    }
+                    return 0L
                 }
                 return null
             }
 
-            WM_KEYUP -> {
-                val owner = entry?.ownerImpl
-                if (owner != null) {
-                    val vk = (wParam and 0xFFFFuL).toInt()
-                    owner.dispatchKeyUp(
-                        KeyEvent(
-                            key = virtualKeyToName(vk),
-                            keyCode = vk,
-                            isTargetTextInput = entry?.isNativeEditTarget == true
+            WM_KEYUP, WM_SYSKEYUP -> {
+                if (msgInt == WM_SYSKEYUP) {
+                    Win32KeyTranslator.clearSuppressedSysChar(hwnd, GetAncestor(hwnd, GA_ROOT.toUInt()))
+                }
+                if (entry != null) {
+                    val startImpl = entry.ownerImpl
+                    if (startImpl == null || startImpl.nativeWidget.enabled) {
+                        val vk = (wParam and 0xFFFFuL).toInt()
+                        val isTargetTextInput = entry.isNativeEditTarget || Win32KeyTranslator.isHwndTextInput(hwnd)
+                        val keyEv = Win32KeyTranslator.translate(
+                            vk = vk,
+                            lParam = lParam,
+                            isTargetTextInput = isTargetTextInput,
+                            isKeyDown = false
                         )
-                    )
+                        forEachKeyBubbleTarget(entry, keyEv) { impl, ev ->
+                            impl.invokeDirectKeyUp(ev)
+                        }
+                    }
                     Win32ScrollViewCompositor.invalidateBackbufferContent()
                     if (entry.actualWin32ClassName == "Button") {
                         Win32RetainedControlPaintCache.invalidate(hwnd)
                     }
-                } else if (entry != null) {
-                    Win32ScrollViewCompositor.invalidateBackbufferContent()
+                }
+                return null
+            }
+
+            WM_SYSCHAR -> {
+                if (Win32KeyTranslator.consumeSuppressedSysChar(hwnd)) {
+                    return 0L
+                }
+                return null
+            }
+
+            WM_MENUCHAR -> {
+                if (Win32KeyTranslator.consumeSuppressedMenuChar(hwnd)) {
+                    return (1L shl 16)
                 }
                 return null
             }
@@ -3458,35 +3582,10 @@ object Win32ControlMessageRouter {
                         ev
                     }
                     PointerDragManager.notifyGlobalPointerMove(dragEv, coordinatesAreTargetLocal = false)
-                } else if (isCustomClass && entry != null) {
-                    var curWidget: DesktopNativeWidget? = entry
-                    while (curWidget != null) {
-                        val curHandle = curWidget as? Win32HwndHandle ?: break
-                        if (!curHandle.actualWin32ClassName.startsWith("GenericUI")) break
-                        val curImpl = curHandle.ownerImpl ?: break
-                        if (!curImpl.nativeWidget.enabled || curImpl.isPointerInteractionDisabled()) break
-                        if (curImpl.hasPointerMoveListener()) {
-                            val ev = obtainPointerEv()
-                            val targetHwnd = curHandle.hwnd
-                            val localEv = if (targetHwnd != null && targetHwnd != hwnd && IsWindow(targetHwnd) != 0) {
-                                memScoped {
-                                    val pt = alloc<POINT>()
-                                    pt.x = ev.x.roundToInt()
-                                    pt.y = ev.y.roundToInt()
-                                    MapWindowPoints(hwnd, targetHwnd, pt.ptr, 1u)
-                                    ev.copy(x = pt.x.toFloat(), y = pt.y.toFloat())
-                                }
-                            } else {
-                                ev
-                            }
-                            curImpl.dispatchPointerMove(localEv)
-                        }
-                        curWidget = curWidget.parentWidget
-                    }
-                } else {
-                    val owner = entry?.ownerImpl
-                    if (owner != null && owner.hasPointerMoveListener()) {
-                        owner.dispatchPointerMove(obtainPointerEv())
+                } else if (entry != null && hasPointerMoveListenerInBubbleChain(entry)) {
+                    forEachPointerBubbleTarget(entry, hwnd, obtainPointerEv()) { _, impl, localEv ->
+                        impl.invokeDirectPointerMove(localEv)
+                        true
                     }
                 }
                 return if (isCustomClass) 0L else null
@@ -3531,22 +3630,44 @@ object Win32ControlMessageRouter {
                     pressStartClientY = y
                     if (entry.isNativeEditTarget && entry.isEffectivelyFocusable()) {
                         SetFocus(hwnd)
-                        InputFocusManager.setEditableInputFocused(true)
+                        InputFocusManager.setEditableInputFocused(true, entry.ownerImpl ?: hwnd.toLong())
                     }
                     if (isCustomClass) {
                         SetCapture(hwnd)
                     }
                     val ev = buildPointerEvent(hwnd, wParam, lParam, button = 0)
-                    if (isCustomClass) {
-                        forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
-                            impl.setActivePressedState(true)
-                            impl.dispatchPointerDown(localEv)
-                            true
+                    val startImpl = entry.ownerImpl
+                    val startCanInteract = startImpl == null ||
+                        (startImpl.nativeWidget.enabled && !startImpl.isPointerInteractionDisabled())
+                    if (startCanInteract && !DesktopNativeWidget.interceptPopupPointerDown(ev.x, ev.y, entry)) {
+                        var crossedWindowControl = false
+                        forEachPointerBubbleTarget(entry, hwnd, ev) { curHandle, impl, localEv ->
+                            val chromeRole = (impl.nativeWidget.attributes["data-window-chrome-role"] as? String)
+                                ?.trim()
+                                ?.lowercase()
+                            val isTitleBar = chromeRole == WindowChromeRole.TITLE_BAR.attributeValue
+                            if (crossedWindowControl && isTitleBar) {
+                                false
+                            } else {
+                                val handleChromeRole = (curHandle?.attributes?.get("data-window-chrome-role") as? String)
+                                    ?.trim()
+                                    ?.lowercase()
+                                val isWindowControl = curHandle?.attributes?.containsKey("data-window-control") == true ||
+                                    impl.nativeWidget.attributes.containsKey("data-window-control") ||
+                                    chromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
+                                    chromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
+                                    chromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue ||
+                                    handleChromeRole == WindowChromeRole.CLOSE_BUTTON.attributeValue ||
+                                    handleChromeRole == WindowChromeRole.MINIMIZE_BUTTON.attributeValue ||
+                                    handleChromeRole == WindowChromeRole.MAXIMIZE_BUTTON.attributeValue
+                                if (isWindowControl) {
+                                    crossedWindowControl = true
+                                }
+                                impl.setActivePressedState(true)
+                                impl.invokeDirectPointerDown(localEv)
+                                true
+                            }
                         }
-                    } else {
-                        val owner = entry.ownerImpl
-                        owner?.setActivePressedState(true)
-                        owner?.dispatchPointerDown(ev)
                     }
                     if (isCustomClass && entry.actualWin32ClassName.startsWith("GenericUI")) {
                         InvalidateRect(hwnd, null, 0)
@@ -3580,42 +3701,38 @@ object Win32ControlMessageRouter {
                         val dragEv = ev.copy(screenX = b.x.toFloat() + x.toFloat(), screenY = b.y.toFloat() + y.toFloat())
                         PointerDragManager.notifyGlobalPointerUp(dragEv, coordinatesAreTargetLocal = false)
                     }
-                    if (isCustomClass) {
-                        forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
-                            impl.setActivePressedState(false)
-                            impl.dispatchPointerUp(localEv)
+                    clearPressedStateAlongAncestors(entry)
+                    val startCanInteract = owner.nativeWidget.enabled && !owner.isPointerInteractionDisabled()
+                    if (startCanInteract && !DesktopNativeWidget.interceptPopupPointerUp(ev.x, ev.y, entry)) {
+                        forEachPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
+                            impl.invokeDirectPointerUp(localEv)
                             true
                         }
-                    } else {
-                        owner.setActivePressedState(false)
-                        owner.dispatchPointerUp(ev)
                     }
                     val suppressed = suppressNextLeftClickForEntry === entry
                     if (suppressed) {
                         suppressNextLeftClickForEntry = null
                     }
-                    // For custom retained child HWNDs, fire click strictly on WM_LBUTTONUP within drag threshold.
-                    // Standard Win32 controls (like Button) fire BN_CLICKED via WM_COMMAND -> dispatchClick().
-                    if (isCustomClass && !wasDragging && !suppressed && withinClickDistance &&
+                    // Bubble click through all ancestors like HTML. Native Button/Dropdown fires its own
+                    // click via WM_COMMAND (BN_CLICKED) after WM_LBUTTONUP, and dispatchCommandWithButtonClickBubbling
+                    // bubbles click to ancestors afterward so child executes before ancestors.
+                    val isNativeButtonOrDropdown = !isCustomClass &&
+                        entry.actualWin32ClassName == "Button" &&
+                        (owner is DesktopButtonNativeImpl<*> || owner is DesktopDropdownNativeImpl<*>)
+                    if (!isNativeButtonOrDropdown &&
+                        startCanInteract && !wasDragging && !suppressed && withinClickDistance &&
                         !DesktopNativeWidget.interceptPopupClick(ev.x, ev.y, entry)
                     ) {
-                        forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, _ ->
-                            if (impl.hasClickListener()) {
-                                impl.dispatchClick()
-                                false
+                        val isNativeStatic = !isCustomClass && entry.actualWin32ClassName == "Static"
+                        forEachPointerBubbleTarget(entry, hwnd, ev.copy()) { _, impl, _ ->
+                            if (impl === owner && isNativeStatic) {
+                                (impl as? WindowsTextNativeImpl)?.dispatchStaticClickFromPointerUp()
+                                    ?: impl.invokeDirectClick()
                             } else {
-                                true
+                                impl.invokeDirectClick()
                             }
+                            true
                         }
-                    } else if (!isCustomClass &&
-                        entry.actualWin32ClassName == "Static" &&
-                        !wasDragging &&
-                        !suppressed &&
-                        withinClickDistance &&
-                        !DesktopNativeWidget.interceptPopupClick(ev.x, ev.y, entry) &&
-                        owner.hasClickListener()
-                    ) {
-                        (owner as? WindowsTextNativeImpl)?.dispatchStaticClickFromPointerUp() ?: owner.dispatchClick()
                     }
                     if (isCustomClass && entry.actualWin32ClassName.startsWith("GenericUI")) {
                         InvalidateRect(hwnd, null, 0)
@@ -3636,14 +3753,15 @@ object Win32ControlMessageRouter {
 
             WM_LBUTTONDBLCLK -> {
                 if (entry != null) {
-                    if (isCustomClass) {
-                        val ev = buildPointerEvent(hwnd, wParam, lParam, button = 0)
-                        forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, _ ->
-                            impl.dispatchDoubleClick()
+                    val ev = buildPointerEvent(hwnd, wParam, lParam, button = 0)
+                    val startImpl = entry.ownerImpl
+                    val startCanInteract = startImpl == null ||
+                        (startImpl.nativeWidget.enabled && !startImpl.isPointerInteractionDisabled())
+                    if (startCanInteract && !DesktopNativeWidget.interceptPopupClick(ev.x, ev.y, entry)) {
+                        forEachPointerBubbleTarget(entry, hwnd, ev) { _, impl, _ ->
+                            impl.invokeDirectDoubleClick()
                             true
                         }
-                    } else {
-                        entry.ownerImpl?.dispatchDoubleClick()
                     }
                     suppressNextLeftClickForEntry = entry
                 }
@@ -3652,64 +3770,67 @@ object Win32ControlMessageRouter {
 
             WM_RBUTTONDOWN, WM_MBUTTONDOWN -> {
                 val button = if (msgInt == WM_RBUTTONDOWN) 2 else 1
-                val ev = buildPointerEvent(hwnd, wParam, lParam, button)
-                if (isCustomClass && entry != null) {
-                    forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
-                        impl.dispatchPointerDown(localEv)
-                        true
+                if (entry != null) {
+                    val ev = buildPointerEvent(hwnd, wParam, lParam, button)
+                    val startImpl = entry.ownerImpl
+                    val startCanInteract = startImpl == null ||
+                        (startImpl.nativeWidget.enabled && !startImpl.isPointerInteractionDisabled())
+                    if (startCanInteract && !DesktopNativeWidget.interceptPopupPointerDown(ev.x, ev.y, entry)) {
+                        forEachPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
+                            impl.invokeDirectPointerDown(localEv)
+                            true
+                        }
                     }
-                } else {
-                    entry?.ownerImpl?.dispatchPointerDown(ev)
                 }
                 return if (isCustomClass) 0L else null
             }
 
             WM_RBUTTONUP, WM_MBUTTONUP -> {
                 val button = if (msgInt == WM_RBUTTONUP) 2 else 1
-                val ev = buildPointerEvent(hwnd, wParam, lParam, button)
-                if (isCustomClass && entry != null) {
-                    forEachCustomPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
-                        impl.dispatchPointerUp(localEv)
-                        if (msgInt == WM_RBUTTONUP) {
-                            impl.dispatchContextMenu(localEv)
+                if (entry != null) {
+                    val ev = buildPointerEvent(hwnd, wParam, lParam, button)
+                    val startImpl = entry.ownerImpl
+                    val startCanInteract = startImpl == null ||
+                        (startImpl.nativeWidget.enabled && !startImpl.isPointerInteractionDisabled())
+                    if (startCanInteract && !DesktopNativeWidget.interceptPopupPointerUp(ev.x, ev.y, entry)) {
+                        forEachPointerBubbleTarget(entry, hwnd, ev) { _, impl, localEv ->
+                            impl.invokeDirectPointerUp(localEv)
+                            true
                         }
-                        true
-                    }
-                } else {
-                    entry?.ownerImpl?.dispatchPointerUp(ev)
-                    if (msgInt == WM_RBUTTONUP) {
-                        entry?.ownerImpl?.dispatchContextMenu(ev)
+                        if (msgInt == WM_RBUTTONUP) {
+                            forEachPointerBubbleTarget(entry, hwnd, ev.copy()) { _, impl, localEv ->
+                                impl.invokeDirectContextMenu(localEv)
+                                true
+                            }
+                        }
                     }
                 }
                 return if (isCustomClass) 0L else null
             }
 
             WM_MOUSEWHEEL, Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG -> {
-                val delta = ((wParam.toLong() ushr 16).toShort().toInt()) / 120f
-                val screenX = (lParam and 0xFFFFL).toShort().toInt()
-                val screenY = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
-                val clientPt = memScoped {
-                    val pt = alloc<POINT>()
-                    pt.x = screenX
-                    pt.y = screenY
-                    ScreenToClient(hwnd, pt.ptr)
-                    pt.x to pt.y
+                if (entry != null && !wheelBubbledHere && !suppressWheelListenerBubble) {
+                    val ev = buildWheelEvent(hwnd, msgInt, wParam, lParam)
+                    forEachWheelBubbleTarget(entry, hwnd, ev) { impl, localEv ->
+                        impl.invokeDirectWheel(localEv)
+                    }
+                    if (ev.isPropagationStopped) {
+                        wheelConsumedByChild = true
+                        return 0L
+                    }
                 }
-                val keys = (wParam and 0xFFFFuL).toInt()
-                val isHorz = msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG
-                val ev = WheelEvent(
-                    x = clientPt.first.toFloat(),
-                    y = clientPt.second.toFloat(),
-                    deltaX = if (isHorz) delta * 48f else 0f,
-                    deltaY = if (isHorz) 0f else -delta * 48f,
-                    shiftKey = (keys and MK_SHIFT) != 0,
-                    ctrlKey = (keys and MK_CONTROL) != 0
-                )
-                entry?.ownerImpl?.dispatchWheel(ev)
                 val parent = GetParent(hwnd)
                 val parentEntry = parent?.takeIf { IsWindow(it) != 0 }?.let { entriesByHwnd[it.toLong()] }
                 if (parent != null && parentEntry != null && (parentEntry.dwStyle and WS_CHILD.toLong()) != 0L) {
-                    return SendMessageW(parent, msg, wParam, lParam)
+                    val prevSuppress = suppressWheelListenerBubble
+                    if (wheelBubbledHere) {
+                        suppressWheelListenerBubble = true
+                    }
+                    return try {
+                        SendMessageW(parent, msg, wParam, lParam)
+                    } finally {
+                        suppressWheelListenerBubble = prevSuppress
+                    }
                 }
                 return if (isCustomClass) 0L else null
             }
@@ -3825,33 +3946,157 @@ object Win32ControlMessageRouter {
         return true
     }
 
-    private inline fun forEachCustomPointerBubbleTarget(
+    private fun clearPressedStateAlongAncestors(startEntry: Win32HwndHandle) {
+        var curWidget: DesktopNativeWidget? = startEntry
+        while (curWidget != null) {
+            val curImpl = (curWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: (curWidget as? Win32HwndHandle)?.ownerImpl
+            curImpl?.setActivePressedState(false)
+            curWidget = curWidget.parentWidget
+        }
+    }
+
+    private fun hasPointerMoveListenerInBubbleChain(startEntry: Win32HwndHandle): Boolean {
+        val startImpl = startEntry.ownerImpl
+        if (startImpl != null && (!startImpl.nativeWidget.enabled || startImpl.isPointerInteractionDisabled())) {
+            return false
+        }
+        var curWidget: DesktopNativeWidget? = startEntry
+        while (curWidget != null) {
+            val curHandle = curWidget as? Win32HwndHandle
+            val curImpl = (curWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: curHandle?.ownerImpl
+            if (curImpl != null && curImpl.nativeWidget.enabled && !curImpl.isPointerInteractionDisabled() && curImpl.hasPointerMoveListener()) {
+                return true
+            }
+            curWidget = curWidget.parentWidget
+        }
+        return false
+    }
+
+    private fun translateEventCoords(
+        eventHwnd: HWND,
+        targetHwnd: HWND?,
+        x: Float,
+        y: Float
+    ): Pair<Float, Float> {
+        if (targetHwnd == null || targetHwnd == eventHwnd || IsWindow(targetHwnd) == 0) {
+            return x to y
+        }
+        return memScoped {
+            val pt = alloc<POINT>()
+            pt.x = x.roundToInt()
+            pt.y = y.roundToInt()
+            MapWindowPoints(eventHwnd, targetHwnd, pt.ptr, 1u)
+            pt.x.toFloat() to pt.y.toFloat()
+        }
+    }
+
+    private inline fun forEachPointerBubbleTarget(
         startEntry: Win32HwndHandle,
         eventHwnd: HWND,
         event: PointerEvent,
-        visitor: (handle: Win32HwndHandle, impl: DesktopBaseNativeImpl<*>, localEvent: PointerEvent) -> Boolean
+        visitor: (handle: Win32HwndHandle?, impl: DesktopBaseNativeImpl<*>, localEvent: PointerEvent) -> Boolean
     ) {
+        val startImpl = startEntry.ownerImpl
+        if (startImpl != null && (!startImpl.nativeWidget.enabled || startImpl.isPointerInteractionDisabled())) {
+            return
+        }
         var curWidget: DesktopNativeWidget? = startEntry
         while (curWidget != null) {
-            val curHandle = curWidget as? Win32HwndHandle ?: break
-            if (!curHandle.actualWin32ClassName.startsWith("GenericUI")) break
-            val curImpl = curHandle.ownerImpl ?: break
-            if (!curImpl.nativeWidget.enabled || curImpl.isPointerInteractionDisabled()) break
-            val targetHwnd = curHandle.hwnd
-            val localEv = if (targetHwnd != null && targetHwnd != eventHwnd && IsWindow(targetHwnd) != 0) {
-                memScoped {
-                    val pt = alloc<POINT>()
-                    pt.x = event.x.roundToInt()
-                    pt.y = event.y.roundToInt()
-                    MapWindowPoints(eventHwnd, targetHwnd, pt.ptr, 1u)
-                    event.copy(x = pt.x.toFloat(), y = pt.y.toFloat())
+            val curHandle = curWidget as? Win32HwndHandle
+            val curImpl = (curWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: curHandle?.ownerImpl
+            if (curImpl != null && curImpl.nativeWidget.enabled && !curImpl.isPointerInteractionDisabled()) {
+                val (lx, ly) = translateEventCoords(eventHwnd, curHandle?.hwnd, event.x, event.y)
+                val localEv = if (lx == event.x && ly == event.y) event else event.copy(x = lx, y = ly)
+                val keepGoing = visitor(curHandle, curImpl, localEv)
+                if (localEv.isPropagationStopped) {
+                    event.stopPropagation()
                 }
-            } else {
-                event
+                if (!keepGoing || localEv.isPropagationStopped || event.isPropagationStopped) {
+                    break
+                }
             }
-            if (!visitor(curHandle, curImpl, localEv)) break
             curWidget = curWidget.parentWidget
         }
+    }
+
+    private inline fun forEachWheelBubbleTarget(
+        startEntry: Win32HwndHandle,
+        eventHwnd: HWND,
+        event: WheelEvent,
+        visitor: (impl: DesktopBaseNativeImpl<*>, localEvent: WheelEvent) -> Unit
+    ) {
+        val startImpl = startEntry.ownerImpl
+        if (startImpl != null && (!startImpl.nativeWidget.enabled || startImpl.isPointerInteractionDisabled())) {
+            return
+        }
+        var curWidget: DesktopNativeWidget? = startEntry
+        while (curWidget != null) {
+            val curHandle = curWidget as? Win32HwndHandle
+            val curImpl = (curWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: curHandle?.ownerImpl
+            if (curImpl != null && curImpl.nativeWidget.enabled && !curImpl.isPointerInteractionDisabled()) {
+                val (lx, ly) = translateEventCoords(eventHwnd, curHandle?.hwnd, event.x, event.y)
+                val localEv = if (lx == event.x && ly == event.y) event else event.copy(x = lx, y = ly)
+                visitor(curImpl, localEv)
+                if (localEv.isPropagationStopped) {
+                    event.stopPropagation()
+                }
+                if (localEv.isPropagationStopped || event.isPropagationStopped) {
+                    break
+                }
+            }
+            curWidget = curWidget.parentWidget
+        }
+    }
+
+    private inline fun forEachKeyBubbleTarget(
+        startEntry: Win32HwndHandle,
+        event: KeyEvent,
+        visitor: (impl: DesktopBaseNativeImpl<*>, event: KeyEvent) -> Unit
+    ) {
+        val startImpl = startEntry.ownerImpl
+        if (startImpl != null && !startImpl.nativeWidget.enabled) {
+            return
+        }
+        var curWidget: DesktopNativeWidget? = startEntry
+        while (curWidget != null) {
+            val curHandle = curWidget as? Win32HwndHandle
+            val curImpl = (curWidget.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>)
+                ?: curHandle?.ownerImpl
+            if (curImpl != null && curImpl.nativeWidget.enabled) {
+                visitor(curImpl, event)
+                if (event.isPropagationStopped) {
+                    break
+                }
+            }
+            curWidget = curWidget.parentWidget
+        }
+    }
+
+    private fun buildWheelEvent(hwnd: HWND, msgInt: Int, wParam: WPARAM, lParam: LPARAM): WheelEvent {
+        val delta = ((wParam.toLong() ushr 16).toShort().toInt()) / 120f
+        val screenX = (lParam and 0xFFFFL).toShort().toInt()
+        val screenY = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
+        val clientPt = memScoped {
+            val pt = alloc<POINT>()
+            pt.x = screenX
+            pt.y = screenY
+            ScreenToClient(hwnd, pt.ptr)
+            pt.x to pt.y
+        }
+        val keys = (wParam and 0xFFFFuL).toInt()
+        val isHorz = msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG
+        return WheelEvent(
+            x = clientPt.first.toFloat(),
+            y = clientPt.second.toFloat(),
+            deltaX = if (isHorz) delta * 48f else 0f,
+            deltaY = if (isHorz) 0f else -delta * 48f,
+            shiftKey = (keys and MK_SHIFT) != 0,
+            ctrlKey = (keys and MK_CONTROL) != 0
+        )
     }
 
     private fun buildPointerEvent(hwnd: HWND, wParam: WPARAM, lParam: LPARAM, button: Int): PointerEvent {
@@ -3939,23 +4184,6 @@ object Win32ControlMessageRouter {
 
     private fun DesktopBaseNativeImpl<*>.pointerEventsNone(): Boolean =
         (nativeWidget.attributes["pointerEvents"] as? String)?.equals("none", ignoreCase = true) == true
-
-    private fun virtualKeyToName(vk: Int): String = when (vk) {
-        0x08 -> "Backspace"
-        0x09 -> "Tab"
-        0x0D -> "Enter"
-        0x1B -> "Escape"
-        0x20 -> " "
-        0x25 -> "ArrowLeft"
-        0x26 -> "ArrowUp"
-        0x27 -> "ArrowRight"
-        0x28 -> "ArrowDown"
-        0x2E -> "Delete"
-        in 0x30..0x39 -> vk.toChar().toString()
-        in 0x41..0x5A -> vk.toChar().lowercase()
-        in 0x70..0x7B -> "F${vk - 0x6F}"
-        else -> "Key$vk"
-    }
 }
 
 private fun win32RetainedCustomChildWndProc(

@@ -3,6 +3,7 @@
 package com.nexustools.genericui.windows.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopTextInputNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -30,7 +31,7 @@ import platform.windows.WS_VSCROLL
 /**
  * Retained Win32 monospace `"Edit"` (`ES_MULTILINE`) implementation for `CodeEditor`.
  */
-class WindowsCodeEditorNativeImpl(
+internal class WindowsCodeEditorNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Edit")
 ) : DesktopTextInputNativeImpl<Win32HwndHandle>(widget, multiline = true) {
 
@@ -124,7 +125,14 @@ class WindowsCodeEditorNativeImpl(
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
     }
 
+    override fun setFocusedState(focused: Boolean) {
+        super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused, this)
+        Win32RetainedControlSupport.syncOsFocusIfNeeded(this, nativeWidget.hwnd, focused)
+    }
+
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         Win32RetainedControlSupport.onDispose(nativeWidget)
         super.dispose()
     }

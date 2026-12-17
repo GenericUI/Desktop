@@ -12,8 +12,9 @@ import com.nexustools.knode.KNode
 import com.nexustools.knode.io.KNodeReadable
 import com.nexustools.knode.modules.stream.KNodeStream
 import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CFunction
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.cstr
@@ -30,6 +31,7 @@ import platform.Foundation.dataWithContentsOfFile
 import platform.posix.RTLD_DEFAULT
 import platform.posix.RTLD_LAZY
 import platform.posix.RTLD_NOLOAD
+import platform.posix.dlclose
 import platform.posix.dlopen
 import platform.posix.dlsym
 
@@ -44,6 +46,12 @@ private typealias NativeResLookupFn = CFunction<(CPointer<ByteVar>?, CPointer<In
 open class MacosResourceResolverImpl(
     private val bundle: NSBundle = NSBundle.mainBundle
 ) : ResourceResolverNativeImpl {
+    private companion object {
+        private val sharedLock = AppleReentrantLock()
+        private val sharedLookupSymbols = HashMap<String, CPointer<NativeResLookupFn>?>()
+        private val sharedOpenedDylibHandles = LinkedHashMap<String, COpaquePointer>()
+    }
+
     private val lock = AppleReentrantLock()
     private var disposedState = false
 
@@ -129,32 +137,65 @@ open class MacosResourceResolverImpl(
         }
     }
 
-    private fun resolveLookupSymbol(resId: ResourceID): CPointer<NativeResLookupFn>? {
-        val symName = resId.nativeGroupLookupSymbol
-        val defaultPtr = dlsym(RTLD_DEFAULT, symName)
-        if (defaultPtr != null) {
-            return defaultPtr.reinterpret()
-        }
-        val groupId = resId.nativeLibraryGroupId.trim()
-        if (groupId.isNotEmpty()) {
-            val dylibName = "lib$groupId.dylib"
-            val candidates = buildList {
-                bundle.privateFrameworksPath?.let { add("$it/$dylibName") }
-                bundle.bundlePath.let { add("$it/Contents/Frameworks/$dylibName") }
-                add("@rpath/$dylibName")
-                add(dylibName)
+    private fun resolveLookupSymbol(resId: ResourceID): CPointer<NativeResLookupFn>? =
+        resolveLookupSymbol(resId.nativeLibraryGroupId)
+
+    private fun resolveLookupSymbol(groupId: String): CPointer<NativeResLookupFn>? {
+        if (isDisposed) return null
+        val normalizedGroup = groupId.trim()
+        val symName = ResourceID.lookupSymbolForGroup(normalizedGroup)
+        val cacheKey = "${bundle.bundlePath}:$symName"
+        sharedLock.withLock {
+            if (sharedLookupSymbols.containsKey(cacheKey)) {
+                return sharedLookupSymbols[cacheKey]
             }
-            for (path in candidates) {
-                val handle = dlopen(path, RTLD_LAZY or RTLD_NOLOAD) ?: dlopen(path, RTLD_LAZY)
-                if (handle != null) {
-                    val fnPtr = dlsym(handle, symName)
-                    if (fnPtr != null) {
-                        return fnPtr.reinterpret()
+            val defaultPtr = dlsym(RTLD_DEFAULT, symName)
+            if (defaultPtr != null) {
+                val fn = defaultPtr.reinterpret<NativeResLookupFn>()
+                sharedLookupSymbols[cacheKey] = fn
+                return fn
+            }
+            val mainHandle = dlopen(null, RTLD_LAZY)
+            if (mainHandle != null) {
+                try {
+                    dlsym(mainHandle, symName)?.let { ptr ->
+                        val fn = ptr.reinterpret<NativeResLookupFn>()
+                        sharedLookupSymbols[cacheKey] = fn
+                        return fn
                     }
+                } finally {
+                    dlclose(mainHandle)
                 }
             }
+            if (normalizedGroup.isNotEmpty() && !normalizedGroup.equals("app", ignoreCase = true)) {
+                val dylibName = "lib$normalizedGroup.dylib"
+                val candidates = buildList {
+                    bundle.privateFrameworksPath?.let { add("$it/$dylibName") }
+                    bundle.bundlePath.let { add("$it/Contents/Frameworks/$dylibName") }
+                    add("@rpath/$dylibName")
+                    add(dylibName)
+                }
+                for (path in candidates) {
+                    val existingLoaded = dlopen(path, RTLD_LAZY or RTLD_NOLOAD)
+                    val newlyOpened = if (existingLoaded == null) dlopen(path, RTLD_LAZY) else null
+                    val handle = existingLoaded ?: newlyOpened ?: continue
+                    val fnPtr = dlsym(handle, symName)
+                    if (fnPtr != null) {
+                        val fn = fnPtr.reinterpret<NativeResLookupFn>()
+                        if (newlyOpened != null) {
+                            sharedOpenedDylibHandles[path] = newlyOpened
+                        } else if (existingLoaded != null) {
+                            dlclose(existingLoaded)
+                        }
+                        sharedLookupSymbols[cacheKey] = fn
+                        return fn
+                    }
+                    dlclose(handle)
+                }
+            }
+            sharedLookupSymbols[cacheKey] = null
+            return null
         }
-        return null
     }
 
     private fun hasEmbeddedSymbolEntry(resId: ResourceID, key: String): Boolean {
@@ -166,13 +207,31 @@ open class MacosResourceResolverImpl(
         }
     }
 
-    internal fun lookupEmbeddedAppBytes(key: String): ByteArray? {
+    internal fun parseEmbeddedResourceKey(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("res://", ignoreCase = true)) {
+            val key = trimmed.substring(6).trim().trimStart('/')
+            return if (key.isNotEmpty()) "app" to key else null
+        }
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return null
+        val group = trimmed.substring(0, colon)
+        val key = trimmed.substring(colon + 1).trim()
+        if (group.length < 2 || '/' in group || '\\' in group) return null
+        if (group.lowercase() in setOf("file", "http", "https", "data", "blob")) return null
+        if (key.isEmpty() || key.startsWith("//")) return null
+        return group to key
+    }
+
+    internal open fun lookupEmbeddedResourceBytes(group: String, key: String): ByteArray? =
+        lookupEmbeddedBytes(key, group)
+
+    internal open fun lookupEmbeddedBytes(key: String, group: String = "app"): ByteArray? {
+        if (isDisposed) return null
         val normalizedKey = key.trim()
         if (normalizedKey.isEmpty()) return null
-        val fnPtr = dlsym(RTLD_DEFAULT, "genericui_res_lookup_app")
-            ?: dlopen(null, RTLD_LAZY)?.let { dlsym(it, "genericui_res_lookup_app") }
-            ?: return null
-        val lookupFn: CPointer<NativeResLookupFn> = fnPtr.reinterpret()
+        val lookupFn = resolveLookupSymbol(group) ?: return null
         return memScoped {
             val outSize = alloc<IntVar>()
             outSize.value = 0
@@ -181,6 +240,9 @@ open class MacosResourceResolverImpl(
             if (size <= 0) ByteArray(0) else dataPtr.readBytes(size)
         }
     }
+
+    internal open fun lookupEmbeddedAppBytes(key: String): ByteArray? =
+        lookupEmbeddedBytes(key, "app")
 
     private fun loadEmbeddedBytes(resId: ResourceID, key: String): ByteArray? {
         val lookupFn = resolveLookupSymbol(resId) ?: return null

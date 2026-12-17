@@ -804,8 +804,8 @@ val swingWave3DeepCoverageSuite: JestSuiteNode = jestSuite("SwingWave3DeepCovera
             val linuxTheme = SwingApplicationImpl.detectJvmSystemTheme()
             expect(linuxTheme == ThemeMode.LIGHT || linuxTheme == ThemeMode.DARK).toBe(true)
 
-            expect(SwingApplicationImpl.resolvePreferredSystemLafClassName("Windows 11", "WinLaf", false)).toBe("WinLaf")
-            expect(SwingApplicationImpl.resolvePreferredSystemLafClassName("Linux", "Metal", false)).toBe("Metal")
+            expect(SwingApplicationImpl.resolvePreferredSystemLafClassName("Windows 11", "WinLaf", null)).toBe("WinLaf")
+            expect(SwingApplicationImpl.resolvePreferredSystemLafClassName("Linux", "Metal", null)).toBe("Metal")
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("LookAndFeelPackage=org.kde.breezedark.desktop")).toBe(ThemeMode.DARK)
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("ColorScheme=LightTheme")).toBe(ThemeMode.LIGHT)
         } finally {

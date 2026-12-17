@@ -52,7 +52,7 @@ internal object SwingSurfacePaintUtil {
         var cur: Component? = component
         while (cur != null) {
             if (cur is JComponent) {
-                val attr = (cur.getClientProperty("data-titlebar-theme") as? String)?.trim()?.lowercase()
+                val attr = (cur.getClientProperty("data-surface-theme") as? String)?.trim()?.lowercase()
                 when (attr) {
                     "dark" -> return true
                     "light" -> return false
@@ -104,6 +104,7 @@ internal object SwingSurfacePaintUtil {
         nativeImpl: SwingBaseNativeImpl,
         isDark: Boolean
     ): StyledVisualSpec? {
+        if (!nativeImpl.allowsSystemAestheticStyles()) return null
         val fromStyles = StyledVisualSpec.fromComponentAndComputed(
             componentStyle = nativeImpl.currentComponentStyleForSurface(),
             computedStyle = nativeImpl.currentComputedStyleForSurface(),

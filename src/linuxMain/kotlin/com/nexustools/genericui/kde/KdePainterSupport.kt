@@ -4,6 +4,7 @@ package com.nexustools.genericui.kde
 
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
+import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
 import com.nexustools.genericui.enums.css.CssBorderStyle
 import com.nexustools.genericui.enums.css.CssCursor
 import com.nexustools.genericui.event.InputFocusManager
@@ -26,6 +27,7 @@ import com.nexustools.genericui.style.gradient.Gradient.Gradient
 import com.nexustools.genericui.style.gradient.Gradient.LinearGradient
 import com.nexustools.genericui.style.gradient.Gradient.RadialGradient
 import com.nexustools.genericui.system.style.SemanticSurfacePaintSpec
+import com.nexustools.genericui.threading.GenericUiThreading
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.get
@@ -41,6 +43,18 @@ import kotlin.math.roundToInt
  * event translation.
  */
 internal object KdePainterSupport {
+
+    private var focusTransitionDepth: Int = 0
+    private val activeBackdropRenderWidgets = HashSet<Long>()
+
+    private fun <T> withFocusTransition(block: () -> T): T {
+        focusTransitionDepth++
+        return try {
+            block()
+        } finally {
+            focusTransitionDepth--
+        }
+    }
 
     fun paintStyledSurface(
         widgetPtr: COpaquePointer,
@@ -292,150 +306,157 @@ internal object KdePainterSupport {
         opacity: Float
     ) {
         if (widthPx <= 0 || heightPx <= 0) return
-
-        // Walk ancestor chain from target up to root window
-        val path = ArrayList<COpaquePointer>(8)
-        var cur: COpaquePointer? = widgetPtr
-        while (cur != null) {
-            path.add(cur)
-            cur = KdeDynamicBindings.getQObjectParentPtr(cur)
-        }
-        if (path.size < 2) return
-        path.reverse() // [rootWindow, ..., parent, widgetPtr]
-
-        // Compute target origin relative to rootWindow
-        var offsetX = 0
-        var offsetY = 0
-        for (i in 1 until path.size) {
-            offsetX += KdeDynamicBindings.getWidgetX(path[i])
-            offsetY += KdeDynamicBindings.getWidgetY(path[i])
-        }
-
-        val pads = LinuxBackdropFilterController.computeHaloPadding(filter)
-        val padLeft = pads[0]
-        val padTop = pads[1]
-        val padRight = pads[2]
-        val padBottom = pads[3]
-        val rootW = KdeDynamicBindings.getWidgetWidth(path[0]).coerceAtLeast(offsetX + widthPx)
-        val rootH = KdeDynamicBindings.getWidgetHeight(path[0]).coerceAtLeast(offsetY + heightPx)
-
-        val capX0 = (offsetX - padLeft).coerceIn(0, rootW)
-        val capY0 = (offsetY - padTop).coerceIn(0, rootH)
-        val capX1 = (offsetX + widthPx + padRight).coerceIn(capX0 + 1, max(capX0 + 1, rootW))
-        val capY1 = (offsetY + heightPx + padBottom).coerceIn(capY0 + 1, max(capY0 + 1, rootH))
-        val capW = (capX1 - capX0).coerceAtLeast(1)
-        val capH = (capY1 - capY0).coerceAtLeast(1)
-
-        val capImage = KdeDynamicBindings.createQImage(capW, capH, KdeDynamicBindings.IMAGE_FORMAT_ARGB32_PREMULTIPLIED)
+        val targetAddr = widgetPtr.rawValue.toLong()
+        if (!activeBackdropRenderWidgets.add(targetAddr)) return
         try {
-            KdeDynamicBindings.fillQImage(capImage, 0x00000000u)
-            KdeDynamicBindings.withQPainter(capImage) { capPainter ->
-                fun renderAncestorsAndPrecedingSiblings(depth: Int, nodeGlobalX: Int, nodeGlobalY: Int) {
-                    val node = path[depth]
-                    val nodeW = KdeDynamicBindings.getWidgetWidth(node)
-                    val nodeH = KdeDynamicBindings.getWidgetHeight(node)
-                    if (nodeW <= 0 || nodeH <= 0) return
+            // Walk ancestor chain from target up to root window
+            val path = ArrayList<COpaquePointer>(8)
+            var cur: COpaquePointer? = widgetPtr
+            while (cur != null) {
+                path.add(cur)
+                cur = KdeDynamicBindings.getQObjectParentPtr(cur)
+            }
+            if (path.size < 2) return
+            path.reverse() // [rootWindow, ..., parent, widgetPtr]
 
-                    // Intersection of capture rect [capX0..capX1, capY0..capY1] with node bounds
-                    val ix0 = max(capX0, nodeGlobalX)
-                    val iy0 = max(capY0, nodeGlobalY)
-                    val ix1 = min(capX1, nodeGlobalX + nodeW)
-                    val iy1 = min(capY1, nodeGlobalY + nodeH)
-                    if (ix1 > ix0 && iy1 > iy0) {
-                        KdeDynamicBindings.renderWidgetIntoPainter(
-                            widget = node,
-                            painter = capPainter,
-                            targetOffsetX = ix0 - capX0,
-                            targetOffsetY = iy0 - capY0,
-                            srcX = ix0 - nodeGlobalX,
-                            srcY = iy0 - nodeGlobalY,
-                            srcW = ix1 - ix0,
-                            srcH = iy1 - iy0,
-                            renderFlags = KdeDynamicBindings.RENDER_DRAW_WINDOW_BACKGROUND
-                        )
-                    }
+            // Compute target origin relative to rootWindow
+            var offsetX = 0
+            var offsetY = 0
+            for (i in 1 until path.size) {
+                offsetX += KdeDynamicBindings.getWidgetX(path[i])
+                offsetY += KdeDynamicBindings.getWidgetY(path[i])
+            }
 
-                    if (depth + 1 >= path.size) return
-                    val nextOnPath = path[depth + 1]
-                    val children = KdeDynamicBindings.getQObjectChildPointers(node)
-                    for (child in children) {
-                        if (child.rawValue == nextOnPath.rawValue) break
-                        if (!KdeDynamicBindings.isWidgetVisible(child)) continue
-                        val cw = KdeDynamicBindings.getWidgetWidth(child)
-                        val ch = KdeDynamicBindings.getWidgetHeight(child)
-                        if (cw <= 0 || ch <= 0) continue
-                        val cgx = nodeGlobalX + KdeDynamicBindings.getWidgetX(child)
-                        val cgy = nodeGlobalY + KdeDynamicBindings.getWidgetY(child)
-                        val sx0 = max(capX0, cgx)
-                        val sy0 = max(capY0, cgy)
-                        val sx1 = min(capX1, cgx + cw)
-                        val sy1 = min(capY1, cgy + ch)
-                        if (sx1 > sx0 && sy1 > sy0) {
+            val pads = LinuxBackdropFilterController.computeHaloPadding(filter)
+            val padLeft = pads[0]
+            val padTop = pads[1]
+            val padRight = pads[2]
+            val padBottom = pads[3]
+            val rootW = KdeDynamicBindings.getWidgetWidth(path[0]).coerceAtLeast(offsetX + widthPx)
+            val rootH = KdeDynamicBindings.getWidgetHeight(path[0]).coerceAtLeast(offsetY + heightPx)
+
+            val capX0 = (offsetX - padLeft).coerceIn(0, rootW)
+            val capY0 = (offsetY - padTop).coerceIn(0, rootH)
+            val capX1 = (offsetX + widthPx + padRight).coerceIn(capX0 + 1, max(capX0 + 1, rootW))
+            val capY1 = (offsetY + heightPx + padBottom).coerceIn(capY0 + 1, max(capY0 + 1, rootH))
+            val capW = (capX1 - capX0).coerceAtLeast(1)
+            val capH = (capY1 - capY0).coerceAtLeast(1)
+
+            val capImage = KdeDynamicBindings.createQImage(capW, capH, KdeDynamicBindings.IMAGE_FORMAT_ARGB32_PREMULTIPLIED)
+            try {
+                KdeDynamicBindings.fillQImage(capImage, 0x00000000u)
+                KdeDynamicBindings.withQPainter(capImage) { capPainter ->
+                    fun renderAncestorsAndPrecedingSiblings(depth: Int, nodeGlobalX: Int, nodeGlobalY: Int) {
+                        if (depth >= path.size - 1) return
+                        val node = path[depth]
+                        if (node.rawValue.toLong() in activeBackdropRenderWidgets) return
+                        val nodeW = KdeDynamicBindings.getWidgetWidth(node)
+                        val nodeH = KdeDynamicBindings.getWidgetHeight(node)
+                        if (nodeW <= 0 || nodeH <= 0) return
+
+                        // Intersection of capture rect [capX0..capX1, capY0..capY1] with node bounds
+                        val ix0 = max(capX0, nodeGlobalX)
+                        val iy0 = max(capY0, nodeGlobalY)
+                        val ix1 = min(capX1, nodeGlobalX + nodeW)
+                        val iy1 = min(capY1, nodeGlobalY + nodeH)
+                        if (ix1 > ix0 && iy1 > iy0) {
                             KdeDynamicBindings.renderWidgetIntoPainter(
-                                widget = child,
+                                widget = node,
                                 painter = capPainter,
-                                targetOffsetX = sx0 - capX0,
-                                targetOffsetY = sy0 - capY0,
-                                srcX = sx0 - cgx,
-                                srcY = sy0 - cgy,
-                                srcW = sx1 - sx0,
-                                srcH = sy1 - sy0,
-                                renderFlags = KdeDynamicBindings.RENDER_DRAW_WINDOW_BACKGROUND or KdeDynamicBindings.RENDER_DRAW_CHILDREN
+                                targetOffsetX = ix0 - capX0,
+                                targetOffsetY = iy0 - capY0,
+                                srcX = ix0 - nodeGlobalX,
+                                srcY = iy0 - nodeGlobalY,
+                                srcW = ix1 - ix0,
+                                srcH = iy1 - iy0,
+                                renderFlags = KdeDynamicBindings.RENDER_DRAW_WINDOW_BACKGROUND
                             )
                         }
+
+                        val nextOnPath = path[depth + 1]
+                        val children = KdeDynamicBindings.getQObjectChildPointers(node)
+                        for (child in children) {
+                            if (child.rawValue == nextOnPath.rawValue) break
+                            if (child.rawValue.toLong() in activeBackdropRenderWidgets) continue
+                            if (!KdeDynamicBindings.isWidgetVisible(child)) continue
+                            val cw = KdeDynamicBindings.getWidgetWidth(child)
+                            val ch = KdeDynamicBindings.getWidgetHeight(child)
+                            if (cw <= 0 || ch <= 0) continue
+                            val cgx = nodeGlobalX + KdeDynamicBindings.getWidgetX(child)
+                            val cgy = nodeGlobalY + KdeDynamicBindings.getWidgetY(child)
+                            val sx0 = max(capX0, cgx)
+                            val sy0 = max(capY0, cgy)
+                            val sx1 = min(capX1, cgx + cw)
+                            val sy1 = min(capY1, cgy + ch)
+                            if (sx1 > sx0 && sy1 > sy0) {
+                                KdeDynamicBindings.renderWidgetIntoPainter(
+                                    widget = child,
+                                    painter = capPainter,
+                                    targetOffsetX = sx0 - capX0,
+                                    targetOffsetY = sy0 - capY0,
+                                    srcX = sx0 - cgx,
+                                    srcY = sy0 - cgy,
+                                    srcW = sx1 - sx0,
+                                    srcH = sy1 - sy0,
+                                    renderFlags = KdeDynamicBindings.RENDER_DRAW_WINDOW_BACKGROUND or KdeDynamicBindings.RENDER_DRAW_CHILDREN
+                                )
+                            }
+                        }
+
+                        val nextGx = nodeGlobalX + KdeDynamicBindings.getWidgetX(nextOnPath)
+                        val nextGy = nodeGlobalY + KdeDynamicBindings.getWidgetY(nextOnPath)
+                        renderAncestorsAndPrecedingSiblings(depth + 1, nextGx, nextGy)
                     }
 
-                    val nextGx = nodeGlobalX + KdeDynamicBindings.getWidgetX(nextOnPath)
-                    val nextGy = nodeGlobalY + KdeDynamicBindings.getWidgetY(nextOnPath)
-                    renderAncestorsAndPrecedingSiblings(depth + 1, nextGx, nextGy)
+                    renderAncestorsAndPrecedingSiblings(0, 0, 0)
                 }
 
-                renderAncestorsAndPrecedingSiblings(0, 0, 0)
-            }
+                val bitsPtr = KdeDynamicBindings.qImageBits(capImage)?.reinterpret<ByteVar>() ?: return
+                val stride = KdeDynamicBindings.qImageBytesPerLine(capImage).takeIf { it > 0 } ?: (capW * 4)
+                val regionX = (offsetX - capX0).coerceIn(0, capW)
+                val regionY = (offsetY - capY0).coerceIn(0, capH)
+                val regionW = min(widthPx, capW - regionX).coerceAtLeast(1)
+                val regionH = min(heightPx, capH - regionY).coerceAtLeast(1)
 
-            val bitsPtr = KdeDynamicBindings.qImageBits(capImage)?.reinterpret<ByteVar>() ?: return
-            val stride = KdeDynamicBindings.qImageBytesPerLine(capImage).takeIf { it > 0 } ?: (capW * 4)
-            val regionX = (offsetX - capX0).coerceIn(0, capW)
-            val regionY = (offsetY - capY0).coerceIn(0, capH)
-            val regionW = min(widthPx, capW - regionX).coerceAtLeast(1)
-            val regionH = min(heightPx, capH - regionY).coerceAtLeast(1)
-
-            val applied = LinuxBackdropFilterController.shared.applyToPremulBgraPointer(
-                filter = filter,
-                dataPtr = bitsPtr,
-                strideBytes = stride,
-                bufferWidth = capW,
-                bufferHeight = capH,
-                regionX = regionX,
-                regionY = regionY,
-                regionWidth = regionW,
-                regionHeight = regionH,
-                cornerRadiusPx = uniformRadius,
-                componentOpacity = opacity
-            )
-
-            if (applied) {
-                KdeDynamicBindings.painterSave(painterPtr)
-                KdeDynamicBindings.withQPainterPath { clipPath ->
-                    KdeDynamicBindings.pathAddRoundedRect(clipPath, 0.0, 0.0, widthPx.toDouble(), heightPx.toDouble(), tl, tr, br, bl)
-                    KdeDynamicBindings.painterSetClipPath(painterPtr, clipPath, KdeDynamicBindings.CLIP_INTERSECT)
-                }
-                KdeDynamicBindings.painterDrawImageRect(
-                    painterPtr,
-                    0.0,
-                    0.0,
-                    regionW.toDouble(),
-                    regionH.toDouble(),
-                    capImage,
-                    regionX.toDouble(),
-                    regionY.toDouble(),
-                    regionW.toDouble(),
-                    regionH.toDouble()
+                val applied = LinuxBackdropFilterController.shared.applyToPremulBgraPointer(
+                    filter = filter,
+                    dataPtr = bitsPtr,
+                    strideBytes = stride,
+                    bufferWidth = capW,
+                    bufferHeight = capH,
+                    regionX = regionX,
+                    regionY = regionY,
+                    regionWidth = regionW,
+                    regionHeight = regionH,
+                    cornerRadiusPx = uniformRadius,
+                    componentOpacity = opacity
                 )
-                KdeDynamicBindings.painterRestore(painterPtr)
+
+                if (applied) {
+                    KdeDynamicBindings.painterSave(painterPtr)
+                    KdeDynamicBindings.withQPainterPath { clipPath ->
+                        KdeDynamicBindings.pathAddRoundedRect(clipPath, 0.0, 0.0, widthPx.toDouble(), heightPx.toDouble(), tl, tr, br, bl)
+                        KdeDynamicBindings.painterSetClipPath(painterPtr, clipPath, KdeDynamicBindings.CLIP_INTERSECT)
+                    }
+                    KdeDynamicBindings.painterDrawImageRect(
+                        painterPtr,
+                        0.0,
+                        0.0,
+                        regionW.toDouble(),
+                        regionH.toDouble(),
+                        capImage,
+                        regionX.toDouble(),
+                        regionY.toDouble(),
+                        regionW.toDouble(),
+                        regionH.toDouble()
+                    )
+                    KdeDynamicBindings.painterRestore(painterPtr)
+                }
+            } finally {
+                KdeDynamicBindings.destroyQImage(capImage)
             }
         } finally {
-            KdeDynamicBindings.destroyQImage(capImage)
+            activeBackdropRenderWidgets.remove(targetAddr)
         }
     }
 
@@ -504,103 +525,168 @@ internal object KdePainterSupport {
             if (onClose != null) {
                 this.onClose = onClose
             }
-            this.onMousePress = { wPtr, info ->
+            this.onMousePress = { _, info ->
                 val pEv = toPointerEvent(info)
                 val popupConsumed = PopupMouseCaptureManager.interceptPointerDown(pEv.screenX, pEv.screenY, impl.nativeWidget)
                 if (popupConsumed) {
                     pressStartedInside = false
                     true
+                } else if (!impl.nativeWidget.enabled || impl.isPointerInteractionDisabled()) {
+                    pressStartedInside = false
+                    false
                 } else {
                     if (info.button == 1) {
                         pressStartedInside = true
                         onPressedChanged?.invoke(true)
                     }
-                    impl.dispatchPointerDown(pEv)
+                    impl.invokeDirectPointerDown(pEv)
+                    var stopped = pEv.isPropagationStopped
                     if (info.button == 2 /*Qt::RightButton*/) {
-                        impl.dispatchContextMenu(pEv)
+                        val ctxEv = pEv.copy()
+                        impl.invokeDirectContextMenu(ctxEv)
+                        if (ctxEv.isPropagationStopped) {
+                            stopped = true
+                        }
                     }
-                    false
+                    stopped
                 }
             }
             this.onMouseMove = { _, info ->
                 val pEv = toPointerEvent(info)
-                PointerDragManager.notifyGlobalPointerMove(pEv)
-                impl.dispatchPointerMove(pEv)
-                false
+                if (PointerDragManager.isDragging) {
+                    PointerDragManager.notifyGlobalPointerMove(pEv)
+                    true
+                } else if (!impl.nativeWidget.enabled || impl.isPointerInteractionDisabled()) {
+                    false
+                } else {
+                    impl.invokeDirectPointerMove(pEv)
+                    pEv.isPropagationStopped
+                }
             }
             this.onMouseRelease = { wPtr, info ->
                 val pEv = toPointerEvent(info)
-                PointerDragManager.notifyGlobalPointerUp(pEv)
+                if (PointerDragManager.isDragging) {
+                    PointerDragManager.notifyGlobalPointerUp(pEv)
+                }
                 val popupConsumed = PopupMouseCaptureManager.interceptPointerUp(pEv.screenX, pEv.screenY, impl.nativeWidget)
                 val wasPressed = pressStartedInside
                 pressStartedInside = false
                 if (info.button == 1) onPressedChanged?.invoke(false)
                 if (popupConsumed) {
                     true
+                } else if (!impl.nativeWidget.enabled || impl.isPointerInteractionDisabled()) {
+                    false
                 } else {
-                    impl.dispatchPointerUp(pEv)
+                    impl.invokeDirectPointerUp(pEv)
+                    var clickSwallowed = false
                     if (dispatchLeftClickOnRelease && wasPressed && info.button == 1) {
                         val w = KdeDynamicBindings.getWidgetWidth(wPtr)
                         val h = KdeDynamicBindings.getWidgetHeight(wPtr)
                         if (info.localX in 0f..w.toFloat() && info.localY in 0f..h.toFloat()) {
-                            val clickSwallowed = PopupMouseCaptureManager.interceptClick(pEv.screenX, pEv.screenY, impl.nativeWidget)
+                            clickSwallowed = PopupMouseCaptureManager.interceptClick(pEv.screenX, pEv.screenY, impl.nativeWidget)
                             if (!clickSwallowed) {
-                                impl.dispatchClick()
+                                impl.invokeDirectClick()
                             }
                         }
                     }
-                    false
+                    pEv.isPropagationStopped || clickSwallowed
                 }
             }
             this.onMouseDoubleClick = { _, info ->
-                val pEv = toPointerEvent(info)
-                impl.dispatchPointerDown(pEv)
-                if (info.button == 1) impl.dispatchDoubleClick()
-                false
+                if (!impl.nativeWidget.enabled || impl.isPointerInteractionDisabled()) {
+                    false
+                } else {
+                    val pEv = toPointerEvent(info)
+                    impl.invokeDirectPointerDown(pEv)
+                    if (!pEv.isPropagationStopped && info.button == 1) {
+                        impl.invokeDirectDoubleClick()
+                    }
+                    pEv.isPropagationStopped
+                }
             }
             this.onWheel = { _, info ->
-                val wEv = WheelEvent(
-                    x = info.localX,
-                    y = info.localY,
-                    deltaX = info.deltaX,
-                    deltaY = info.deltaY,
-                    shiftKey = (info.modifiers and 0x02000000) != 0,
-                    ctrlKey = (info.modifiers and 0x04000000) != 0,
-                    altKey = (info.modifiers and 0x08000000) != 0,
-                    metaKey = (info.modifiers and 0x10000000) != 0
-                )
-                impl.dispatchWheel(wEv)
-                false
+                if (!impl.nativeWidget.enabled || impl.isPointerInteractionDisabled()) {
+                    false
+                } else {
+                    val wEv = WheelEvent(
+                        x = info.localX,
+                        y = info.localY,
+                        deltaX = info.deltaX,
+                        deltaY = info.deltaY,
+                        shiftKey = (info.modifiers and 0x02000000) != 0,
+                        ctrlKey = (info.modifiers and 0x04000000) != 0,
+                        altKey = (info.modifiers and 0x08000000) != 0,
+                        metaKey = (info.modifiers and 0x10000000) != 0
+                    )
+                    impl.invokeDirectWheel(wEv)
+                    wEv.isPropagationStopped
+                }
             }
             this.onEnter = { _ ->
-                onHoverChanged?.invoke(true)
-                impl.dispatchPointerEnter(PointerEvent())
+                if (impl.nativeWidget.enabled && !impl.isPointerInteractionDisabled()) {
+                    onHoverChanged?.invoke(true)
+                    impl.dispatchPointerEnter(PointerEvent())
+                }
             }
             this.onLeave = { _ ->
                 onHoverChanged?.invoke(false)
                 impl.dispatchPointerLeave(PointerEvent())
             }
             this.onKeyPress = { _, info ->
-                impl.dispatchKeyDown(toKeyEvent(info, impl))
-                false
+                if (!impl.nativeWidget.enabled) {
+                    false
+                } else {
+                    val kEv = toKeyEvent(info, impl)
+                    if (impl is DesktopWindowNativeImpl<*>) {
+                        if (impl is KdeWindowNativeImpl) {
+                            impl.dispatchWindowKeyDown(kEv, dispatchToDescendants = false)
+                        } else {
+                            impl.dispatchShortcutKeyDown(kEv) || run {
+                                impl.invokeDirectKeyDown(kEv)
+                                kEv.isPropagationStopped || kEv.isDefaultPrevented
+                            }
+                        }
+                    } else {
+                        impl.invokeDirectKeyDown(kEv)
+                        if (kEv.isPropagationStopped || kEv.isDefaultPrevented) {
+                            true
+                        } else {
+                            val winImpl = findAncestorWindowImpl(impl.nativeWidget)
+                            winImpl != null && winImpl.dispatchShortcutKeyDown(kEv)
+                        }
+                    }
+                }
             }
             this.onKeyRelease = { _, info ->
-                impl.dispatchKeyUp(toKeyEvent(info, impl))
-                false
+                if (!impl.nativeWidget.enabled) {
+                    false
+                } else {
+                    val kEv = toKeyEvent(info, impl)
+                    if (impl is DesktopWindowNativeImpl<*>) {
+                        impl.invokeDirectKeyUp(kEv)
+                    } else {
+                        impl.invokeDirectKeyUp(kEv)
+                    }
+                    kEv.isPropagationStopped || kEv.isDefaultPrevented
+                }
             }
             this.onFocusIn = { _ ->
                 if (impl.nativeWidget.attributes["isTextInputComponent"] == true) {
-                    InputFocusManager.setEditableInputFocused(true)
+                    InputFocusManager.setEditableInputFocused(true, impl)
                 }
                 if (impl.nativeWidget.isEffectivelyFocusable()) {
-                    impl.setFocusedState(true)
+                    withFocusTransition {
+                        impl.setFocusedState(true)
+                    }
                 }
             }
             this.onFocusOut = { _ ->
                 if (impl.nativeWidget.attributes["isTextInputComponent"] == true) {
-                    InputFocusManager.setEditableInputFocused(false)
+                    InputFocusManager.setEditableInputFocused(false, impl)
                 }
-                impl.setFocusedState(false)
+                withFocusTransition {
+                    impl.setFocusedState(false)
+                }
             }
         }
     }
@@ -610,14 +696,19 @@ internal object KdePainterSupport {
         focused: Boolean,
         targetPtr: COpaquePointer? = impl.nativeWidget.qWidgetPtr
     ) {
+        if (focusTransitionDepth > 0) return
         val ptr = targetPtr ?: return
         val effective = focused && impl.nativeWidget.enabled && impl.isFocusable() && impl.nativeWidget.isEffectivelyFocusable()
         if (effective) {
             if (!KdeDynamicBindings.hasWidgetFocus(ptr)) {
-                KdeDynamicBindings.setWidgetFocus(ptr, true)
+                withFocusTransition {
+                    KdeDynamicBindings.setWidgetFocus(ptr, true)
+                }
             }
         } else if (KdeDynamicBindings.hasWidgetFocus(ptr)) {
-            KdeDynamicBindings.setWidgetFocus(ptr, false)
+            withFocusTransition {
+                KdeDynamicBindings.setWidgetFocus(ptr, false)
+            }
         }
     }
 
@@ -642,26 +733,58 @@ internal object KdePainterSupport {
         )
     }
 
+    internal fun findAncestorWindowImpl(widget: DesktopNativeWidget?): KdeWindowNativeImpl? {
+        var cur: DesktopNativeWidget? = widget
+        while (cur != null) {
+            val owner = cur.attributes["nativeImpl"]
+            if (owner is KdeWindowNativeImpl) return owner
+            cur = cur.parentWidget
+        }
+        return null
+    }
+
     fun toKeyEvent(info: KdeVTableBridge.KeyEventInfo, impl: DesktopBaseNativeImpl<*>?): KeyEvent {
-        val keyStr = mapQtKeyToName(info.qtKey, info.text)
+        val shiftKey = (info.modifiers and 0x02000000) != 0
+        val ctrlKey = (info.modifiers and 0x04000000) != 0
+        val altKey = (info.modifiers and 0x08000000) != 0
+        val metaKey = (info.modifiers and 0x10000000) != 0
+        val keyStr = mapQtKeyToName(
+            qtKey = info.qtKey,
+            text = info.text,
+            ctrlKey = ctrlKey,
+            altKey = altKey,
+            metaKey = metaKey,
+            shiftKey = shiftKey
+        )
+        val isTextInput = (impl?.nativeWidget?.attributes?.get("isTextInputComponent") == true) ||
+            InputFocusManager.isTypingInTextInput
         return KeyEvent(
             key = keyStr,
             code = keyStr,
             keyCode = info.qtKey,
-            shiftKey = (info.modifiers and 0x02000000) != 0,
-            ctrlKey = (info.modifiers and 0x04000000) != 0,
-            altKey = (info.modifiers and 0x08000000) != 0,
-            metaKey = (info.modifiers and 0x10000000) != 0,
-            isTargetTextInput = impl?.nativeWidget?.attributes?.get("isTextInputComponent") == true
+            shiftKey = shiftKey,
+            ctrlKey = ctrlKey,
+            altKey = altKey,
+            metaKey = metaKey,
+            isTargetTextInput = isTextInput
         )
     }
 
-    private fun mapQtKeyToName(qtKey: Int, text: String): String = when (qtKey) {
+    internal fun mapQtKeyToName(
+        qtKey: Int,
+        text: String,
+        ctrlKey: Boolean = false,
+        altKey: Boolean = false,
+        metaKey: Boolean = false,
+        shiftKey: Boolean = false
+    ): String = when (qtKey) {
         0x01000000 -> "Escape"
-        0x01000001 -> "Tab"
+        0x01000001, 0x01000002 -> "Tab"
         0x01000003 -> "Backspace"
         0x01000004, 0x01000005 -> "Enter"
+        0x01000006 -> "Insert"
         0x01000007 -> "Delete"
+        0x01000008 -> "Pause"
         0x01000010 -> "Home"
         0x01000011 -> "End"
         0x01000012 -> "ArrowLeft"
@@ -670,7 +793,35 @@ internal object KdePainterSupport {
         0x01000015 -> "ArrowDown"
         0x01000016 -> "PageUp"
         0x01000017 -> "PageDown"
-        else -> text.ifEmpty { if (qtKey in 32..126) qtKey.toChar().toString() else "Key_$qtKey" }
+        0x01000020 -> "Shift"
+        0x01000021 -> "Control"
+        0x01000022 -> "Meta"
+        0x01000023 -> "Alt"
+        0x01000024 -> "CapsLock"
+        in 0x01000030..0x01000047 -> "F${(qtKey - 0x01000030) + 1}"
+        0x20 -> " "
+        else -> {
+            val firstCode = text.firstOrNull()?.code ?: -1
+            val hasShortcutMod = ctrlKey || altKey || metaKey
+            val usableText = if (
+                text.isNotEmpty() &&
+                firstCode >= 0x20 &&
+                firstCode != 0x7F &&
+                !(hasShortcutMod && firstCode < 0x20)
+            ) {
+                text
+            } else {
+                ""
+            }
+            if (usableText.isNotEmpty()) {
+                usableText
+            } else if (qtKey in 32..126) {
+                val ch = qtKey.toChar()
+                if (ch in 'A'..'Z' && !shiftKey) ch.lowercase() else ch.toString()
+            } else {
+                "Key_$qtKey"
+            }
+        }
     }
 
     fun applyCommonWidgetProperties(impl: DesktopBaseNativeImpl<KdeWidgetHandle>, handle: KdeWidgetHandle) {

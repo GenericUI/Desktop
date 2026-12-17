@@ -108,7 +108,7 @@ val swingWave6WindowDeepSuite: JestSuiteNode = jestSuite("SwingWave6WindowDeepTe
                     }
                     dragHeader.setAttribute("data-window-drag-region", "true")
                     titleRegion.setAttribute("data-window-chrome-role", "title-bar")
-                    protectedCtrl.setAttribute("data-window-control", "close")
+                    protectedCtrl.setAttribute("data-window-chrome-role", com.nexustools.genericui.window.WindowChromeRole.CLOSE_BUTTON.attributeValue)
                     clickChild.setOnClick { }
                     closeBtn.setText("X")
 

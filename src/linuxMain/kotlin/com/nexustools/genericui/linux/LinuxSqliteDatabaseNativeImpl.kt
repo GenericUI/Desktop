@@ -12,7 +12,6 @@ import com.nexustools.genericui.util.db.DatabaseRecord
 import com.nexustools.genericui.util.db.DatabaseTableSchema
 import com.nexustools.genericui.util.db.DatabaseValue
 import com.nexustools.knode.buffer.KNodeBuffer
-import com.nexustools.knode.buffer.KNodeByteOrder
 import com.nexustools.knode.io.KNodeReadable
 import com.nexustools.knode.io.KNodeWritable
 import com.nexustools.knode.loop.KNodeEventLoop
@@ -20,6 +19,7 @@ import com.nexustools.knode.modules.stream.KNodeStream
 import com.nexustools.knode.modules.stream.Readable
 import com.nexustools.knode.promise.KNodePromise
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -160,7 +160,7 @@ class LinuxSqliteDatabaseNativeImpl(
         val tableName = DatabaseQuerySqlTranslator.sanitizeIdentifier(table)
         return executeOnDbQueue { db ->
             val blob = readBlobBytesSync(db, tableName, key) ?: return@executeOnDbQueue null
-            KNodeBuffer.wrap(blob, byteOrder = KNodeByteOrder.LITTLE_ENDIAN)
+            KNodeBuffer.wrap(blob)
         }
     }
 
@@ -520,7 +520,9 @@ class LinuxSqliteDatabaseNativeImpl(
         } catch (t: Throwable) {
             try {
                 executeRawUpdate(db, "ROLLBACK")
-            } catch (_: Throwable) {
+            } catch (rollbackErr: Throwable) {
+                if (rollbackErr is CancellationException) throw rollbackErr
+                t.addSuppressed(rollbackErr)
             }
             throw t
         }
@@ -929,23 +931,43 @@ private class LinuxSqliteReadable(
 ) : Readable() {
     private val lock = LinuxReentrantLock()
     private var readOffset = 0L
+    private var readingInFlight = false
 
     override fun constructRead(size: Int) {
         val toRead = size.coerceIn(1024, 65536)
+        val shouldStart = lock.withLock {
+            if (readingInFlight || isDisposed || isEnded) {
+                false
+            } else {
+                readingInFlight = true
+                true
+            }
+        }
+        if (!shouldStart) return
         val loop = KNodeEventLoop.current()
         CoroutineScope(loop.callbackDispatcher).launch {
-            val offset = lock.withLock { readOffset }
-            val chunkBytes = try {
-                readSlice(offset, toRead)
-            } catch (t: Throwable) {
-                destroy(t)
-                return@launch
-            }
-            if (chunkBytes == null || chunkBytes.isEmpty()) {
-                push(null)
-            } else {
-                lock.withLock { readOffset += chunkBytes.size }
-                push(KNodeBuffer.wrap(chunkBytes, byteOrder = KNodeByteOrder.LITTLE_ENDIAN))
+            try {
+                while (!isDisposed && !isEnded) {
+                    val offset = lock.withLock { readOffset }
+                    val chunkBytes = try {
+                        readSlice(offset, toRead)
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        destroy(t)
+                        return@launch
+                    }
+                    if (chunkBytes == null || chunkBytes.isEmpty()) {
+                        push(null)
+                        return@launch
+                    }
+                    lock.withLock { readOffset += chunkBytes.size }
+                    val wantMore = push(KNodeBuffer.wrap(chunkBytes))
+                    if (!wantMore) {
+                        return@launch
+                    }
+                }
+            } finally {
+                lock.withLock { readingInFlight = false }
             }
         }
     }

@@ -88,13 +88,20 @@ internal object KdeVTableBridge {
         var onClose: ((widget: COpaquePointer) -> Boolean)? = null
         var onUserEvent: (() -> Unit)? = null
         var onNativeDestroyed: (() -> Unit)? = null
+        internal val nativeDestroyListeners: MutableList<() -> Unit> = ArrayList(2)
         val signalHandlers: HashMap<Int, (COpaquePointer?) -> Unit> = HashMap()
+        val destroyHandlers: HashMap<Int, () -> Unit> = HashMap()
+
+        fun addOnNativeDestroyed(listener: () -> Unit) {
+            nativeDestroyListeners.add(listener)
+        }
     }
 
     private class PeerEntry(
         val ptr: COpaquePointer,
         val originalVtable: Long,
         val isWidget: Boolean,
+        var hookMask: Int,
         val hooks: PeerHooks
     ) {
         var nativeDestroyed: Boolean = false
@@ -113,6 +120,9 @@ internal object KdeVTableBridge {
     private val focusableChecksByAddr = HashMap<Long, () -> Boolean>(256)
     private val destroyedAddrs = HashSet<Long>(256)
     private val patchedVtables = HashMap<VTableCacheKey, Long>(64)
+    private val signalSlotsBySender = HashMap<Long, MutableList<Int>>(256)
+    private val destroyWatchSlotsBySender = HashMap<Long, Int>(256)
+    private val watchedDestroySenders = HashSet<Long>(256)
 
     fun registerWidgetFocusableCheck(widget: COpaquePointer?, check: () -> Boolean) {
         val addr = widget?.rawValue?.toLong() ?: return
@@ -132,6 +142,7 @@ internal object KdeVTableBridge {
         val addr = ptr?.rawValue?.toLong() ?: return
         lock.withLock {
             destroyedAddrs.remove(addr)
+            cleanupSenderSignalsLocked(addr)
         }
     }
 
@@ -139,40 +150,41 @@ internal object KdeVTableBridge {
     private var nextSlotId = FIRST_CUSTOM_SLOT_ID
     private var sharedSignalProxyPtr: COpaquePointer? = null
 
-    // Discovered Qt6 QObject slot indices
-    private var objSlotQtMetacall: Int = 2
-    private var objSlotD1: Int = 3
-    private var objSlotD0: Int = 4
-    private var objSlotEvent: Int = 5
+    // Discovered Qt6 QObject slot indices (resolved dynamically via dlsym)
+    private var objSlotQtMetacall: Int = -1
+    private var objSlotD1: Int = -1
+    private var objSlotD0: Int = -1
+    private var objSlotEvent: Int = -1
 
-    // Discovered Qt6 QWidget primary vtable slot indices
-    private var wSlotQtMetacall: Int = 2
-    private var wSlotD1: Int = 3
-    private var wSlotD0: Int = 4
-    private var wSlotEvent: Int = 5
-    private var wSlotDevType: Int = 12
-    private var wSlotSizeHint: Int = 14
-    private var wSlotMinSizeHint: Int = 15
-    private var wSlotMousePress: Int = 19
-    private var wSlotMouseRelease: Int = 20
-    private var wSlotMouseDblClick: Int = 21
-    private var wSlotMouseMove: Int = 22
-    private var wSlotWheel: Int = 23
-    private var wSlotKeyPress: Int = 24
-    private var wSlotKeyRelease: Int = 25
-    private var wSlotFocusIn: Int = 26
-    private var wSlotFocusOut: Int = 27
-    private var wSlotEnter: Int = 28
-    private var wSlotLeave: Int = 29
-    private var wSlotPaint: Int = 30
-    private var wSlotResize: Int = 32
-    private var wSlotClose: Int = 33
+    // Discovered Qt6 QWidget primary vtable slot indices (resolved dynamically via dlsym)
+    private var wSlotQtMetacall: Int = -1
+    private var wSlotD1: Int = -1
+    private var wSlotD0: Int = -1
+    private var wSlotEvent: Int = -1
+    private var wSlotDevType: Int = -1
+    private var wSlotSizeHint: Int = -1
+    private var wSlotMinSizeHint: Int = -1
+    private var wSlotMousePress: Int = -1
+    private var wSlotMouseRelease: Int = -1
+    private var wSlotMouseDblClick: Int = -1
+    private var wSlotMouseMove: Int = -1
+    private var wSlotWheel: Int = -1
+    private var wSlotKeyPress: Int = -1
+    private var wSlotKeyRelease: Int = -1
+    private var wSlotFocusIn: Int = -1
+    private var wSlotFocusOut: Int = -1
+    private var wSlotEnter: Int = -1
+    private var wSlotLeave: Int = -1
+    private var wSlotPaint: Int = -1
+    private var wSlotResize: Int = -1
+    private var wSlotClose: Int = -1
 
     var verifiedPaintDeviceOffset: Long = 16L
         private set
 
     fun ensureInitialized(): Boolean = lock.withLock {
         if (initialized) return true
+        KdeDynamicBindings.ensureLoaded()
         KdeDynamicBindings.ensureQApplication()
 
         val probeObj = KdeDynamicBindings.createQObject(null)
@@ -180,34 +192,34 @@ internal object KdeVTableBridge {
         try {
             val objVptr = probeObj.reinterpret<LongVar>()[0]
             val objTable = objVptr.toCPointer<LongVar>()!!
-            objSlotQtMetacall = findSlot(objTable, 12, KdeDynamicBindings.symQObjectQtMetacall, 2)
-            objSlotD1 = findSlot(objTable, 12, KdeDynamicBindings.symQObjectD1, 3)
-            objSlotD0 = findSlot(objTable, 12, KdeDynamicBindings.symQObjectD0, 4)
-            objSlotEvent = findSlot(objTable, 12, KdeDynamicBindings.symQObjectEvent, 5)
+            objSlotQtMetacall = findSlot(objTable, 16, KdeDynamicBindings.symQObjectQtMetacall, "QObject::qt_metacall")
+            objSlotD1 = findSlot(objTable, 16, KdeDynamicBindings.symQObjectD1, "QObject::~QObject(D1)")
+            objSlotD0 = findSlot(objTable, 16, KdeDynamicBindings.symQObjectD0, "QObject::~QObject(D0)")
+            objSlotEvent = findSlot(objTable, 16, KdeDynamicBindings.symQObjectEvent, "QObject::event")
 
             val wVptr = probeWidget.reinterpret<LongVar>()[0]
             val wTable = wVptr.toCPointer<LongVar>()!!
-            wSlotQtMetacall = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetQtMetacall, 2)
-            wSlotD1 = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetD1, 3)
-            wSlotD0 = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetD0, 4)
-            wSlotEvent = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetEvent, 5)
-            wSlotDevType = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetDevType, 12)
-            wSlotSizeHint = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetSizeHint, 14)
-            wSlotMinSizeHint = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetMinSizeHint, 15)
-            wSlotMousePress = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetMousePress, 19)
-            wSlotMouseRelease = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetMouseRelease, 20)
-            wSlotMouseDblClick = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetMouseDoubleClick, 21)
-            wSlotMouseMove = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetMouseMove, 22)
-            wSlotWheel = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetWheel, 23)
-            wSlotKeyPress = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetKeyPress, 24)
-            wSlotKeyRelease = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetKeyRelease, 25)
-            wSlotFocusIn = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetFocusIn, 26)
-            wSlotFocusOut = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetFocusOut, 27)
-            wSlotEnter = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetEnter, 28)
-            wSlotLeave = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetLeave, 29)
-            wSlotPaint = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetPaintEvent, 30)
-            wSlotResize = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetResizeEvent, 32)
-            wSlotClose = findSlot(wTable, 55, KdeDynamicBindings.symQWidgetClose, 33)
+            wSlotQtMetacall = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetQtMetacall, "QWidget::qt_metacall")
+            wSlotD1 = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetD1, "QWidget::~QWidget(D1)")
+            wSlotD0 = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetD0, "QWidget::~QWidget(D0)")
+            wSlotEvent = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetEvent, "QWidget::event")
+            wSlotDevType = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetDevType, "QWidget::devType")
+            wSlotSizeHint = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetSizeHint, "QWidget::sizeHint")
+            wSlotMinSizeHint = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetMinSizeHint, "QWidget::minimumSizeHint")
+            wSlotMousePress = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetMousePress, "QWidget::mousePressEvent")
+            wSlotMouseRelease = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetMouseRelease, "QWidget::mouseReleaseEvent")
+            wSlotMouseDblClick = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetMouseDoubleClick, "QWidget::mouseDoubleClickEvent")
+            wSlotMouseMove = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetMouseMove, "QWidget::mouseMoveEvent")
+            wSlotWheel = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetWheel, "QWidget::wheelEvent")
+            wSlotKeyPress = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetKeyPress, "QWidget::keyPressEvent")
+            wSlotKeyRelease = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetKeyRelease, "QWidget::keyReleaseEvent")
+            wSlotFocusIn = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetFocusIn, "QWidget::focusInEvent")
+            wSlotFocusOut = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetFocusOut, "QWidget::focusOutEvent")
+            wSlotEnter = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetEnter, "QWidget::enterEvent")
+            wSlotLeave = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetLeave, "QWidget::leaveEvent")
+            wSlotPaint = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetPaintEvent, "QWidget::paintEvent")
+            wSlotResize = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetResizeEvent, "QWidget::resizeEvent")
+            wSlotClose = findSlot(wTable, 64, KdeDynamicBindings.symQWidgetClose, "QWidget::closeEvent")
 
             // Verify QPaintDevice subobject offset (+16 on LP64) using devType() == 1
             val pd = KdeDynamicBindings.paintDevicePtr(probeWidget)
@@ -240,14 +252,14 @@ internal object KdeVTableBridge {
         KdeDynamicBindings.freeRawObject(ptr)
     }
 
-    private fun findSlot(table: CPointer<LongVar>, maxSlot: Int, targetSym: COpaquePointer?, fallbackSlot: Int): Int {
-        if (targetSym != null) {
-            val targetAddr = targetSym.rawValue.toLong()
-            for (i in 0 until maxSlot) {
-                if (table[i] == targetAddr) return i
-            }
+    private fun findSlot(table: CPointer<LongVar>, maxSlot: Int, targetSym: COpaquePointer?, slotName: String): Int {
+        val sym = targetSym
+            ?: throw IllegalStateException("Required Qt 6 symbol for vtable slot '$slotName' is unresolved via dlsym.")
+        val targetAddr = sym.rawValue.toLong()
+        for (i in 0 until maxSlot) {
+            if (table[i] == targetAddr) return i
         }
-        return fallbackSlot
+        throw IllegalStateException("Required Qt 6 vtable slot '$slotName' was not found in the first $maxSlot live vtable entries.")
     }
 
     fun attachWidgetHooks(widget: COpaquePointer, hookMask: Int, configure: PeerHooks.() -> Unit): PeerHooks {
@@ -269,17 +281,18 @@ internal object KdeVTableBridge {
         val addr = ptr.rawValue.toLong()
         val existing = peersByAddr[addr]
         val entry = if (existing != null && !existing.nativeDestroyed) {
+            existing.hookMask = existing.hookMask or hookMask
             existing.hooks.configure()
             existing
         } else {
             val origVptr = ptr.reinterpret<LongVar>()[0]
             val hooks = PeerHooks().apply(configure)
-            val created = PeerEntry(ptr, origVptr, isWidget, hooks)
+            val created = PeerEntry(ptr, origVptr, isWidget, hookMask, hooks)
             peersByAddr[addr] = created
             created
         }
 
-        val patchedPtr = getOrBuildPatchedVtable(entry.originalVtable, isWidget, hookMask)
+        val patchedPtr = getOrBuildPatchedVtable(entry.originalVtable, isWidget, entry.hookMask)
         ptr.reinterpret<LongVar>()[0] = patchedPtr
         entry.hooks
     }
@@ -354,14 +367,85 @@ internal object KdeVTableBridge {
         val sigIdx = KdeDynamicBindings.indexOfSignal(senderPtr, signalSignature)
         if (sigIdx < 0) return false
 
-        val receiverAndSlot = lock.withLock {
-            val proxy = ensureSharedSignalProxy()
-            val slotId = nextSlotId++
-            val entry = peersByAddr[proxy.rawValue.toLong()] ?: return false
-            entry.hooks.signalHandlers[slotId] = handler
-            proxy to slotId
+        val senderAddr = senderPtr.rawValue.toLong()
+        val isDestroySig = signalSignature == "destroyed(QObject*)" || signalSignature == "destroyed()"
+        val (proxy, slotId, needDestroyWatch) = lock.withLock {
+            val p = ensureSharedSignalProxy()
+            val id = nextSlotId++
+            val entry = peersByAddr[p.rawValue.toLong()] ?: return false
+            entry.hooks.signalHandlers[id] = handler
+            signalSlotsBySender.getOrPut(senderAddr) { ArrayList() }.add(id)
+            val watch = !isDestroySig && watchedDestroySenders.add(senderAddr)
+            Triple(p, id, watch)
         }
-        return KdeDynamicBindings.connectSignal(senderPtr, sigIdx, receiverAndSlot.first, receiverAndSlot.second)
+        val connected = KdeDynamicBindings.connectSignal(senderPtr, sigIdx, proxy, slotId)
+        if (!connected) {
+            lock.withLock {
+                peersByAddr[proxy.rawValue.toLong()]?.hooks?.signalHandlers?.remove(slotId)
+                signalSlotsBySender[senderAddr]?.let { list ->
+                    list.remove(slotId)
+                    if (list.isEmpty()) signalSlotsBySender.remove(senderAddr)
+                }
+                if (needDestroyWatch) watchedDestroySenders.remove(senderAddr)
+            }
+            return false
+        }
+        if (needDestroyWatch) {
+            val destroySigIdx = KdeDynamicBindings.indexOfSignal(senderPtr, "destroyed(QObject*)")
+            if (destroySigIdx >= 0) {
+                val destroySlotId = lock.withLock {
+                    val pEntry = peersByAddr[proxy.rawValue.toLong()]
+                    if (pEntry != null && !pEntry.nativeDestroyed) {
+                        val dId = nextSlotId++
+                        pEntry.hooks.destroyHandlers[dId] = { cleanupSenderSignals(senderAddr) }
+                        destroyWatchSlotsBySender[senderAddr] = dId
+                        dId
+                    } else {
+                        -1
+                    }
+                }
+                if (destroySlotId >= 0) {
+                    val destroyConnected = KdeDynamicBindings.connectSignal(senderPtr, destroySigIdx, proxy, destroySlotId)
+                    if (!destroyConnected) {
+                        lock.withLock {
+                            peersByAddr[proxy.rawValue.toLong()]?.hooks?.destroyHandlers?.remove(destroySlotId)
+                            destroyWatchSlotsBySender.remove(senderAddr)
+                            watchedDestroySenders.remove(senderAddr)
+                        }
+                    }
+                }
+            } else {
+                lock.withLock { watchedDestroySenders.remove(senderAddr) }
+            }
+        }
+        return true
+    }
+
+    internal fun activeSignalHandlerCount(): Int = lock.withLock {
+        val proxy = sharedSignalProxyPtr ?: return@withLock 0
+        peersByAddr[proxy.rawValue.toLong()]?.hooks?.signalHandlers?.size ?: 0
+    }
+
+    private fun cleanupSenderSignals(senderAddr: Long) {
+        lock.withLock {
+            cleanupSenderSignalsLocked(senderAddr)
+        }
+    }
+
+    private fun cleanupSenderSignalsLocked(senderAddr: Long) {
+        watchedDestroySenders.remove(senderAddr)
+        val destroySlot = destroyWatchSlotsBySender.remove(senderAddr)
+        val slots = signalSlotsBySender.remove(senderAddr)
+        val proxy = sharedSignalProxyPtr ?: return
+        val proxyEntry = peersByAddr[proxy.rawValue.toLong()] ?: return
+        if (destroySlot != null) {
+            proxyEntry.hooks.destroyHandlers.remove(destroySlot)
+        }
+        if (slots != null) {
+            for (slotId in slots) {
+                proxyEntry.hooks.signalHandlers.remove(slotId)
+            }
+        }
     }
 
     /** Connects the first available signal name from [candidateSignatures]. */
@@ -387,6 +471,20 @@ internal object KdeVTableBridge {
         return proxy
     }
 
+    internal fun signalHandlerCount(): Int = lock.withLock {
+        val proxy = sharedSignalProxyPtr ?: return@withLock 0
+        peersByAddr[proxy.rawValue.toLong()]?.hooks?.signalHandlers?.size ?: 0
+    }
+
+    internal fun destroyHandlerCount(): Int = lock.withLock {
+        val proxy = sharedSignalProxyPtr ?: return@withLock 0
+        peersByAddr[proxy.rawValue.toLong()]?.hooks?.destroyHandlers?.size ?: 0
+    }
+
+    internal fun connectedSlotCountForSender(senderPtr: COpaquePointer): Int = lock.withLock {
+        signalSlotsBySender[senderPtr.rawValue.toLong()]?.size ?: 0
+    }
+
     /** Safely destroys a tracked Qt/KF6 object if Qt has not already deleted it via a parent. */
     fun destroyObject(ptr: COpaquePointer?) {
         if (ptr == null) return
@@ -394,6 +492,8 @@ internal object KdeVTableBridge {
         val entry = lock.withLock {
             if (addr in destroyedAddrs) return
             destroyedAddrs.add(addr)
+            focusableChecksByAddr.remove(addr)
+            cleanupSenderSignalsLocked(addr)
             peersByAddr[addr]
         }
         if (entry != null && entry.nativeDestroyed) return
@@ -401,12 +501,25 @@ internal object KdeVTableBridge {
         if (entry != null) {
             val d1Slot = if (entry.isWidget) wSlotD1 else objSlotD1
             val d1Fn = entry.origSlots[d1Slot].toCPointer<CFunction<(COpaquePointer) -> Unit>>()
-            lock.withLock {
+            val destroyListeners = lock.withLock {
                 entry.nativeDestroyed = true
                 peersByAddr.remove(addr)
+                if (sharedSignalProxyPtr?.rawValue?.toLong() == addr) {
+                    sharedSignalProxyPtr = null
+                }
+                if (entry.hooks.nativeDestroyListeners.isEmpty()) {
+                    emptyList()
+                } else {
+                    ArrayList(entry.hooks.nativeDestroyListeners).also {
+                        entry.hooks.nativeDestroyListeners.clear()
+                    }
+                }
             }
             ptr.reinterpret<LongVar>()[0] = entry.originalVtable
             entry.hooks.onNativeDestroyed?.invoke()
+            for (listener in destroyListeners) {
+                listener()
+            }
             d1Fn?.invoke(ptr)
             KdeDynamicBindings.freeRawObject(ptr)
         } else {
@@ -538,9 +651,17 @@ internal object KdeVTableBridge {
     private val fnTrampolineQtMetacall = staticCFunction { self: COpaquePointer, call: Int, id: Int, args: COpaquePointer? ->
         val entry = findEntry(self) ?: return@staticCFunction id
         if (call == 0 /*InvokeMetaMethod*/ && id >= FIRST_CUSTOM_SLOT_ID) {
-            val handler = lock.withLock { entry.hooks.signalHandlers[id] }
-            handler?.invoke(args)
-            return@staticCFunction -1
+            val (userHandler, destroyHandler) = lock.withLock {
+                entry.hooks.signalHandlers[id] to entry.hooks.destroyHandlers[id]
+            }
+            if (userHandler != null) {
+                userHandler.invoke(args)
+                return@staticCFunction -1
+            }
+            if (destroyHandler != null) {
+                destroyHandler.invoke()
+                return@staticCFunction -1
+            }
         }
         val slot = if (entry.isWidget) wSlotQtMetacall else objSlotQtMetacall
         val orig = entry.origSlots[slot].toCPointer<CFunction<(COpaquePointer, Int, Int, COpaquePointer?) -> Int>>()
@@ -552,14 +673,30 @@ internal object KdeVTableBridge {
         val entry = lock.withLock {
             destroyedAddrs.add(addr)
             focusableChecksByAddr.remove(addr)
+            cleanupSenderSignalsLocked(addr)
             val e = peersByAddr.remove(addr)
             e?.nativeDestroyed = true
+            if (sharedSignalProxyPtr?.rawValue?.toLong() == addr) {
+                sharedSignalProxyPtr = null
+            }
             e
         } ?: return@staticCFunction
+        val destroyListeners = lock.withLock {
+            if (entry.hooks.nativeDestroyListeners.isEmpty()) {
+                emptyList()
+            } else {
+                ArrayList(entry.hooks.nativeDestroyListeners).also {
+                    entry.hooks.nativeDestroyListeners.clear()
+                }
+            }
+        }
         val d1Slot = if (entry.isWidget) wSlotD1 else objSlotD1
         val orig = entry.origSlots[d1Slot].toCPointer<CFunction<(COpaquePointer) -> Unit>>()
         self.reinterpret<LongVar>()[0] = entry.originalVtable
         entry.hooks.onNativeDestroyed?.invoke()
+        for (listener in destroyListeners) {
+            listener()
+        }
         orig?.invoke(self)
         Unit
     }
@@ -569,14 +706,30 @@ internal object KdeVTableBridge {
         val entry = lock.withLock {
             destroyedAddrs.add(addr)
             focusableChecksByAddr.remove(addr)
+            cleanupSenderSignalsLocked(addr)
             val e = peersByAddr.remove(addr)
             e?.nativeDestroyed = true
+            if (sharedSignalProxyPtr?.rawValue?.toLong() == addr) {
+                sharedSignalProxyPtr = null
+            }
             e
         } ?: return@staticCFunction
+        val destroyListeners = lock.withLock {
+            if (entry.hooks.nativeDestroyListeners.isEmpty()) {
+                emptyList()
+            } else {
+                ArrayList(entry.hooks.nativeDestroyListeners).also {
+                    entry.hooks.nativeDestroyListeners.clear()
+                }
+            }
+        }
         val d0Slot = if (entry.isWidget) wSlotD0 else objSlotD0
         val orig = entry.origSlots[d0Slot].toCPointer<CFunction<(COpaquePointer) -> Unit>>()
         self.reinterpret<LongVar>()[0] = entry.originalVtable
         entry.hooks.onNativeDestroyed?.invoke()
+        for (listener in destroyListeners) {
+            listener()
+        }
         orig?.invoke(self)
         Unit
     }

@@ -183,6 +183,7 @@ class GtkNativeFactory : NativeFactory {
     }
 
     init {
+        configureKNodeRuntime(KNodeEventLoop.default)
         DesktopImageCodecHooks.install(backendName)
         ImageLoader.activeNativeCodec = imageCodec
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
@@ -358,18 +359,20 @@ class GtkNativeFactory : NativeFactory {
         GtkAnimationNativeImpl()
 
     override fun createPermissionManager(): PermissionManagerNativeImpl =
-        LinuxPermissionManagerNativeImpl()
+        LinuxPermissionManagerNativeImpl(backendTarget.id)
 
     override fun createSystemTray(): SystemTrayNativeImpl = GtkSystemTrayNativeImpl()
 
     override fun createScreenWakeLock(): ScreenWakeLockNativeImpl = LinuxScreenWakeLockNativeImpl()
 
     override fun createClipboardService(): ClipboardService = LinuxClipboardService(
-        onToolkitSetText = { text ->
-            if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
-                Gtk4DynamicBindings.trySetDefaultClipboardText(text)
-            }
-        }
+        backendDisplayName = backendTarget.displayName,
+        isToolkitAvailable = {
+            GtkApplicationNativeImpl.interactiveGtkGuiEnabled && Gtk4DynamicBindings.hasActiveClipboardDisplay()
+        },
+        readToolkitText = { Gtk4DynamicBindings.readDefaultClipboardText() },
+        writeToolkitText = { text -> Gtk4DynamicBindings.trySetDefaultClipboardText(text) },
+        clearToolkitClipboard = { Gtk4DynamicBindings.clearDefaultClipboard() }
     )
 
     override fun createSecureCredentialStore(serviceName: String): SecureCredentialStoreNativeImpl =

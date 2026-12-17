@@ -22,7 +22,7 @@ import kotlinx.cinterop.staticCFunction
  * Retained GTK4 bottom navigation bar mounting a horizontal homogeneous `GtkBox` of `GtkButton`
  * switcher tabs synced cleanly with selection callbacks.
  */
-class GtkBottomNavigationBarNativeImpl(
+internal class GtkBottomNavigationBarNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("AdwViewSwitcherBar")
 ) : DesktopBottomNavigationBarNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -121,6 +121,8 @@ class GtkBottomNavigationBarNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     companion object {

@@ -29,7 +29,7 @@ import platform.windows.WM_LBUTTONUP
  * Retained Win32 container for `Collapse`, `Accordion`, and `Details` collapsible sections
  * (`"GenericUICollapsibleSectionW"`), featuring an interactive header bar and animated/toggled body child layout.
  */
-class WindowsCollapsibleSectionNativeImpl(
+internal class WindowsCollapsibleSectionNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUICollapsibleSectionW"),
     classPrefix: String = "accordion"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix) {

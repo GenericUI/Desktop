@@ -93,7 +93,7 @@ object LinuxXpmPixmapDecoder {
         symbolicColors: Map<String, RgbaColor> = emptyMap()
     ): LinuxXfwm4SpriteSet? = try {
         decode(xpmText, symbolicColors)
-    } catch (_: Throwable) {
+    } catch (_: IllegalArgumentException) {
         null
     }
 

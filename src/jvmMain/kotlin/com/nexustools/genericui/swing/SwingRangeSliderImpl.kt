@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
  * Swing [javax.swing.event.ChangeListener] to forward interactive slider drags to
  * [onValueChangedListener], and supports fractional ranges via discrete tick scaling.
  */
-class SwingRangeSliderImpl : SwingBaseNativeImpl(JSlider(0, 100, 0), "form-range"), RangeSliderNativeImpl<JComponent> {
+internal class SwingRangeSliderImpl : SwingBaseNativeImpl(JSlider(0, 100, 0), "form-range"), RangeSliderNativeImpl<JComponent> {
     override val nativeWidget: JSlider get() = super.nativeWidget as JSlider
 
     private var minVal: Double = 0.0

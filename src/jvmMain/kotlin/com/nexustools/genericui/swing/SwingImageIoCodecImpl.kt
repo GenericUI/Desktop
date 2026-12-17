@@ -7,6 +7,7 @@ import com.nexustools.genericui.image.ImageEncodeOptions
 import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageMetadata
+import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.image.PixelFormat
 import com.nexustools.genericui.jvm.JvmImageCodecBase
 import com.nexustools.genericui.res.Resources
@@ -26,9 +27,10 @@ import java.awt.geom.RoundRectangle2D
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
+import java.io.IOException
 import java.util.Base64
 import javax.imageio.ImageIO
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.abs
 import kotlin.math.acos
@@ -40,7 +42,10 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import org.w3c.dom.Document
 import org.w3c.dom.Element
+import org.xml.sax.SAXException
+import org.xml.sax.SAXParseException
 
 /**
  * Java `javax.imageio.ImageIO` + `BufferedImage` implementation of
@@ -65,11 +70,39 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
         val clean = raw.substringBefore('?').substringBefore('#').trim()
         if (clean.isEmpty()) return null
         resolveDrawableResourceBytes(clean)?.let { return it }
-        val fallback = File("../src/commonMain/resources/$clean")
-        if (fallback.isFile && fallback.exists()) {
-            try { return fallback.readBytes() } catch (_: Throwable) {}
-        }
         return null
+    }
+
+    override fun probeMetadata(source: ImageSource): ImageMetadata? {
+        if (source.memoryBuffer == null) {
+            val bytes = resolveSourceBytes(source) ?: return null
+            if (bytes.isEmpty()) return null
+            val detected = ImageFormat.detectFromHeader(bytes)
+            if (isSvgBytes(bytes, detected)) {
+                val dims = probeSvgDimensions(bytes)
+                return ImageMetadata(
+                    width = dims.first,
+                    height = dims.second,
+                    format = ImageFormat.SVG,
+                    pixelFormat = PixelFormat.RGBA_8888,
+                    colorSpace = ImageColorSpace.SRGB,
+                    hasAlpha = true
+                )
+            }
+        }
+        return super.probeMetadata(source)
+    }
+
+    override fun decode(source: ImageSource, options: ImageDecodeOptions): ImageBuffer? {
+        if (source.memoryBuffer == null) {
+            val bytes = resolveSourceBytes(source) ?: return null
+            if (bytes.isEmpty()) return null
+            val detected = ImageFormat.detectFromHeader(bytes)
+            if (isSvgBytes(bytes, detected)) {
+                return decodeSvg(bytes, options)
+            }
+        }
+        return super.decode(source, options)
     }
 
     override fun probeMetadataPlatform(bytes: ByteArray, detectedFormat: ImageFormat): ImageMetadata? {
@@ -88,16 +121,14 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
         }
         if (isSvgBytes(bytes, detectedFormat)) {
             val dims = probeSvgDimensions(bytes)
-            if (dims != null) {
-                return ImageMetadata(
-                    width = dims.first,
-                    height = dims.second,
-                    format = ImageFormat.SVG,
-                    pixelFormat = PixelFormat.RGBA_8888,
-                    colorSpace = ImageColorSpace.SRGB,
-                    hasAlpha = true
-                )
-            }
+            return ImageMetadata(
+                width = dims.first,
+                height = dims.second,
+                format = ImageFormat.SVG,
+                pixelFormat = PixelFormat.RGBA_8888,
+                colorSpace = ImageColorSpace.SRGB,
+                hasAlpha = true
+            )
         }
         return null
     }
@@ -111,7 +142,7 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
             decodeIco(bytes, options)?.let { return it }
         }
         if (isSvgBytes(bytes, detectedFormat)) {
-            decodeSvg(bytes, options)?.let { return it }
+            return decodeSvg(bytes, options)
         }
         val bimg = ImageIO.read(ByteArrayInputStream(bytes)) ?: return null
         return bufferedImageToBuffer(bimg)
@@ -247,7 +278,12 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
             slice[2] == 'N'.code.toByte() &&
             slice[3] == 'G'.code.toByte()
         ) {
-            val bimg = try { ImageIO.read(ByteArrayInputStream(slice)) } catch (_: Throwable) { null } ?: return null
+            val bimg = try {
+                ImageIO.read(ByteArrayInputStream(slice))
+            } catch (ex: IOException) {
+                System.err.println("SwingImageIoCodecImpl: failed decoding embedded PNG in ICO: ${ex.message}")
+                null
+            } ?: return null
             return bufferedImageToBuffer(bimg)
         }
         return decodeIcoDib(slice, entry.width, entry.height)
@@ -361,10 +397,13 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
 
     private fun isSvgBytes(bytes: ByteArray, detectedFormat: ImageFormat?): Boolean {
         if (detectedFormat == ImageFormat.SVG) return true
-        val prefixLen = min(bytes.size, 512)
-        val head = bytes.decodeToString(startIndex = 0, endIndex = prefixLen).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        val prefixLen = min(bytes.size, 1024)
+        val head = bytes.decodeToString(startIndex = 0, endIndex = prefixLen)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
         return head.startsWith("<svg", ignoreCase = true) ||
-            (head.startsWith("<?xml", ignoreCase = true) && head.contains("<svg", ignoreCase = true))
+            (head.startsWith("<?xml", ignoreCase = true) &&
+                (head.contains("<svg", ignoreCase = true) || head.contains("<!DOCTYPE svg", ignoreCase = true))) ||
+            head.startsWith("<!DOCTYPE svg", ignoreCase = true)
     }
 
     private fun parseSvgViewport(root: Element): FloatArray {
@@ -380,28 +419,52 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
         return floatArrayOf(0f, 0f, max(1f, w), max(1f, h))
     }
 
-    private fun probeSvgDimensions(bytes: ByteArray): Pair<Int, Int>? {
-        val doc = parseSvgDocument(bytes) ?: return null
+    private fun probeSvgDimensions(bytes: ByteArray): Pair<Int, Int> {
+        val doc = parseSvgDocument(bytes)
         val vp = parseSvgViewport(doc.documentElement)
         val w = (parseSvgLength(doc.documentElement.getAttribute("width")) ?: vp[2]).roundToInt().coerceAtLeast(1)
         val h = (parseSvgLength(doc.documentElement.getAttribute("height")) ?: vp[3]).roundToInt().coerceAtLeast(1)
         return w to h
     }
 
-    private fun parseSvgDocument(bytes: ByteArray) = try {
+    private fun parseSvgDocument(bytes: ByteArray): Document {
         val dbf = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
-            try { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (_: Throwable) {}
-            try { setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (_: Throwable) {}
-            try { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (_: Throwable) {}
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         }
-        dbf.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
-    } catch (_: Throwable) {
-        null
-    }?.takeIf { it.documentElement != null }
+        val doc = try {
+            dbf.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
+        } catch (ex: SAXParseException) {
+            val msg = ex.message.orEmpty()
+            if (msg.contains("DOCTYPE", ignoreCase = true) || msg.contains("entity", ignoreCase = true)) {
+                throw SecurityException("Rejected unsafe SVG XML containing DOCTYPE/entity declaration: $msg", ex)
+            }
+            throw IllegalArgumentException("Invalid SVG XML payload: $msg", ex)
+        } catch (ex: SAXException) {
+            val msg = ex.message.orEmpty()
+            if (msg.contains("DOCTYPE", ignoreCase = true) || msg.contains("entity", ignoreCase = true)) {
+                throw SecurityException("Rejected unsafe SVG XML payload: $msg", ex)
+            }
+            throw IllegalArgumentException("Invalid SVG XML payload: $msg", ex)
+        } catch (ex: IOException) {
+            throw IllegalArgumentException("Failed reading SVG XML stream: ${ex.message}", ex)
+        }
+        val root = doc.documentElement
+            ?: throw IllegalArgumentException("SVG document has no root element")
+        if (!root.tagName.equals("svg", ignoreCase = true)) {
+            throw IllegalArgumentException("Expected <svg> root element, found <${root.tagName}>")
+        }
+        return doc
+    }
 
-    private fun decodeSvg(bytes: ByteArray, options: ImageDecodeOptions): ImageBuffer? {
-        val doc = parseSvgDocument(bytes) ?: return null
+    private fun decodeSvg(bytes: ByteArray, options: ImageDecodeOptions): ImageBuffer {
+        val doc = parseSvgDocument(bytes)
         val root = doc.documentElement
         val vp = parseSvgViewport(root)
         val intrinsicW = (parseSvgLength(root.getAttribute("width")) ?: vp[2]).roundToInt().coerceAtLeast(1)
@@ -428,6 +491,7 @@ class SwingImageIoCodecImpl : JvmImageCodecBase(installResolverHooks = true) {
             g2.dispose()
         }
         return bufferedImageToBuffer(bimg)
+            ?: throw IllegalStateException("Rasterized SVG produced invalid dimensions ${bimg.width}x${bimg.height}.")
     }
 
     private fun renderSvgElementChildren(

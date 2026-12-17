@@ -11,7 +11,7 @@ import javax.swing.KeyStroke
 /**
  * Java Swing `JMenuItem` / `JCheckBoxMenuItem` / `JRadioButtonMenuItem` implementation of [MenuItemNativeImpl].
  */
-class SwingMenuItemImpl(
+internal class SwingMenuItemImpl(
     val checkable: Boolean = false,
     val radio: Boolean = false
 ) : SwingBaseNativeImpl(

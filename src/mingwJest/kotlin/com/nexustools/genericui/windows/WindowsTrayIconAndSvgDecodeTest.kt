@@ -254,4 +254,70 @@ val windowsTrayIconAndSvgDecodeSuite: JestSuiteNode = jestSuite("WindowsTrayIcon
                 }
             }
     }
+
+    it("parseEmbeddedResourceKeyAndTrayResolutionHandleAppKeysAndExcludeDrivePaths") {
+        runWithDeadline {
+            val resolver = WindowsResourceResolverImpl()
+            try {
+                expect(resolver.parseEmbeddedResourceKey("C:\\foo\\icon.png")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("D:/assets/tray.svg")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("file:///C:/foo/icon.png")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("http://example.com/icon.png")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("https://example.com/icon.png")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("data:image/png;base64,AAA")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("blob:https://example.com/1")).toBeNull()
+                expect(resolver.parseEmbeddedResourceKey("app:icon_svg")).toEqual("app" to "icon_svg")
+                expect(resolver.parseEmbeddedResourceKey("res://icon_svg")).toEqual("app" to "icon_svg")
+                expect(resolver.parseEmbeddedResourceKey("genericui:drawable_loading_svg")).toEqual("genericui" to "drawable_loading_svg")
+            } finally {
+                resolver.dispose()
+            }
+
+            val svgBytes = """
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+                  <rect x="4" y="4" width="24" height="24" fill="#1E88E5"/>
+                  <circle cx="16" cy="16" r="6" fill="#FFFFFF"/>
+                </svg>
+            """.trimIndent().encodeToByteArray()
+
+            val prevFactory = GenericUI.activeFactory
+            val prevCodec = ImageLoader.activeNativeCodec
+            var tray: WindowsSystemTrayNativeImpl? = null
+            var appIcon: HICON? = null
+            var ownsAppIcon = false
+            var resIcon: HICON? = null
+            var ownsResIcon = false
+            try {
+                GenericUI.activeFactory = object : NativeFactory by WindowsNativeFactory() {
+                    override fun createResourceResolver(): ResourceResolverNativeImpl =
+                        object : WindowsResourceResolverImpl() {
+                            override fun lookupEmbeddedResourceBytes(group: String, key: String): ByteArray? =
+                                if (group == "app" && key == "icon_svg") svgBytes else null
+                        }
+                }
+                tray = WindowsSystemTrayNativeImpl()
+                val defaultSystemIcon = LoadIconW(null, IDI_APPLICATION)
+
+                val resolvedApp = tray.resolveTrayHIconForTesting("app:icon_svg")
+                appIcon = resolvedApp.first
+                ownsAppIcon = resolvedApp.second
+                expect(ownsAppIcon).toBe(true)
+                assertValidColorBitmapHIcon(appIcon, "app:icon_svg")
+                expect(appIcon).not.toEqual(defaultSystemIcon)
+
+                val resolvedRes = tray.resolveTrayHIconForTesting("res://icon_svg")
+                resIcon = resolvedRes.first
+                ownsResIcon = resolvedRes.second
+                expect(ownsResIcon).toBe(true)
+                assertValidColorBitmapHIcon(resIcon, "res://icon_svg")
+                expect(resIcon).not.toEqual(defaultSystemIcon)
+            } finally {
+                if (ownsAppIcon && appIcon != null) DestroyIcon(appIcon)
+                if (ownsResIcon && resIcon != null) DestroyIcon(resIcon)
+                tray?.dispose()
+                GenericUI.activeFactory = prevFactory
+                ImageLoader.activeNativeCodec = prevCodec
+            }
+        }
+    }
 }

@@ -39,7 +39,7 @@ import kotlinx.coroutines.Job
  * - Semantic modes style the genuine `GtkButton` via Libadwaita/GTK4 CSS classes (`suggested-action`,
  *   `destructive-action`, `flat`, `pill`, `gui-btn-*`) and a theme-derived `GtkCssProvider`.
  */
-open class GtkButtonNativeImpl(
+internal open class GtkButtonNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkButton"),
     classPrefix: String = "btn"
 ) : DesktopButtonNativeImpl<GtkWidgetHandle>(nativeWidget, classPrefix) {
@@ -93,9 +93,9 @@ open class GtkButtonNativeImpl(
 
     private fun resolveSemanticCssClasses(): Set<String> {
         val out = LinkedHashSet<String>()
-        val bType = getType()?.takeIf { it != BootstrapType.NONE }
-            ?: getBackgroundType()?.takeIf { it != BootstrapType.NONE }
-        val outline = isOutline()
+        val bType = styleSnapshot.type?.takeIf { it != BootstrapType.NONE }
+            ?: styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+        val outline = isOutline
         if (bType == null && !outline) {
             return out
         }
@@ -190,9 +190,9 @@ open class GtkButtonNativeImpl(
         if (hasVisualIconSpec() && rawBuf != null) {
             val sz = resolveIconSizePx()
             val dark = GtkRetainedContainerSupport.resolveDarkTheme()
-            val bType = getType()?.takeIf { it != BootstrapType.NONE }
-                ?: getBackgroundType()?.takeIf { it != BootstrapType.NONE }
-            val customTint = if (bType != null && bType != BootstrapType.LINK && !isOutline()) {
+            val bType = styleSnapshot.type?.takeIf { it != BootstrapType.NONE }
+                ?: styleSnapshot.backgroundType?.takeIf { it != BootstrapType.NONE }
+            val customTint = if (bType != null && bType != BootstrapType.LINK && !isOutline) {
                 BootstrapColorPalette.resolveForegroundOn(bType, dark)
             } else if (bType != null) {
                 BootstrapColorPalette.resolveColor(bType, dark)
@@ -318,6 +318,8 @@ open class GtkButtonNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() {
         syncButtonModeMetadata()
         syncLabelAndCssClassesToLiveWidget()
@@ -359,7 +361,7 @@ open class GtkButtonNativeImpl(
         private var buttonCssProvider: COpaquePointer? = null
         private var lastThemeKey: String? = null
 
-        private fun ensureThemeButtonCssProvider() {
+        internal fun ensureThemeButtonCssProvider() {
             val dark = GtkRetainedContainerSupport.resolveDarkTheme()
             val cfg = BootstrapColorPalette.activeThemeConfig
             val key = "$dark|${cfg.hashCode()}"
@@ -378,7 +380,7 @@ open class GtkButtonNativeImpl(
             "rgba(${c.r}, ${c.g}, ${c.b}, ${(c.a / 255.0).coerceIn(0.0, 1.0)})"
 
         private fun buildButtonThemeCss(dark: Boolean, cfg: ThemeConfig): String {
-            val sb = StringBuilder(1024)
+            val sb = StringBuilder(2048)
             for (t in listOf(
                 BootstrapType.PRIMARY,
                 BootstrapType.SECONDARY,
@@ -393,11 +395,32 @@ open class GtkButtonNativeImpl(
                 val fg = BootstrapColorPalette.resolveForegroundOn(t, dark, cfg)
                 val bgCss = rgbaCss(bg)
                 val fgCss = rgbaCss(fg)
-                sb.append("button.gui-btn-${t.cssSuffix}:not(.gui-btn-outline) { ")
+                val filledSel = "button.gui-btn-${t.cssSuffix}:not(.gui-btn-outline)"
+                val luma = ThemeConfig.relativeLuminance(bg)
+                val hoverBgCss = rgbaCss(if (luma >= 150) bg.adjustBrightness(-12) else bg.adjustBrightness(12))
+                val activeBgCss = rgbaCss(if (luma >= 150) bg.adjustBrightness(-24) else bg.adjustBrightness(24))
+                sb.append("$filledSel { ")
                     .append("background-color: ").append(bgCss).append("; ")
                     .append("background-image: none; ")
                     .append("color: ").append(fgCss).append("; ")
                     .append("border-color: ").append(bgCss).append("; }\n")
+                sb.append("$filledSel:hover { ")
+                    .append("background-color: ").append(hoverBgCss).append("; ")
+                    .append("background-image: none; ")
+                    .append("color: ").append(fgCss).append("; ")
+                    .append("border-color: ").append(hoverBgCss).append("; }\n")
+                sb.append("$filledSel:active, $filledSel:checked { ")
+                    .append("background-color: ").append(activeBgCss).append("; ")
+                    .append("background-image: none; ")
+                    .append("color: ").append(fgCss).append("; ")
+                    .append("border-color: ").append(activeBgCss).append("; }\n")
+                sb.append("$filledSel:disabled { ")
+                    .append("background-color: ").append(bgCss).append("; ")
+                    .append("background-image: none; ")
+                    .append("color: ").append(fgCss).append("; ")
+                    .append("border-color: ").append(bgCss).append("; }\n")
+                sb.append("$filledSel label, $filledSel:hover label, $filledSel:active label, $filledSel:disabled label { ")
+                    .append("color: ").append(fgCss).append("; }\n")
                 sb.append("button.gui-btn-outline.gui-btn-${t.cssSuffix} { ")
                     .append("background-color: transparent; ")
                     .append("background-image: none; ")

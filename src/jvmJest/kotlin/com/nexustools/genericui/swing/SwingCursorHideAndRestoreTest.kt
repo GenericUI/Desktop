@@ -12,6 +12,7 @@ import com.nexustools.genericui.style.css.CssStyleSheet
 import com.nexustools.genericui.style.css.PrecompiledStyleSheet
 import java.awt.Cursor
 import java.awt.GraphicsEnvironment
+import javax.swing.SwingUtilities
 import com.nexustools.knode.jest.dsl.JestSuite
 import com.nexustools.knode.jest.dsl.JestSuiteNode
 import com.nexustools.knode.jest.dsl.jestSuite
@@ -21,52 +22,70 @@ val swingCursorHideAndRestoreSuite: JestSuiteNode = jestSuite("SwingCursorHideAn
 
     it("cssCursorNoneClassHidesCursorAndRemovingClassRestoresDefaultCursor") {
 
-        Application.current?.dispose()
-        val prevFactory = GenericUI.activeFactory
-        val factory = SwingNativeFactory()
-        GenericUI.initialize(factory)
-
-        val sheet = CssStyleSheet.parse(
-            """
-            .cursor-hidden {
-                cursor: none;
+        fun runOnEdt(block: () -> Unit) {
+            if (GraphicsEnvironment.isHeadless() || SwingUtilities.isEventDispatchThread()) {
+                block()
+                return
             }
-            """.trimIndent()
-        )
-        val precompiled = object : PrecompiledStyleSheet {
-            override val name: String = "CursorHideTest"
-            override val sourcePath: String = "test/cursor.css"
-            override val rawCss: String = ""
-            override val compiledRules: List<CompiledStyleRule> = emptyList()
-            override val styleSheet: CssStyleSheet = sheet
+            var failure: Throwable? = null
+            SwingUtilities.invokeAndWait {
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    failure = t
+                }
+            }
+            failure?.let { throw it }
         }
 
-        val target = StyledComponent()
-        val root = Container().apply { addChild(target) }
-        val app = object : Application(initialContent = root) {}
-        try {
-            app.addStyleSheet(precompiled)
-            app.mainWindow.show(factory)
-            app.applyActiveStyleSheetsToRootContent()
-            val impl = target.ensureNativeImpl() as SwingBaseNativeImpl
-            expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
+        runOnEdt {
+            Application.current?.dispose()
+            val prevFactory = GenericUI.activeFactory
+            val factory = SwingNativeFactory()
+            GenericUI.initialize(factory)
 
-            target.addClass("cursor-hidden")
-            app.applyActiveStyleSheetsToRootContent()
-            if (!GraphicsEnvironment.isHeadless()) {
-                expect(impl.nativeWidget.cursor.type).toEqual(Cursor.CUSTOM_CURSOR)
-                expect(impl.nativeWidget.cursor.name).toEqual("none")
-                expect(impl.nativeWidget.cursor).not.toEqual(Cursor.getDefaultCursor())
-            } else {
-                expect(impl.nativeWidget.cursor).toBeNotNull()
+            val sheet = CssStyleSheet.parse(
+                """
+                .cursor-hidden {
+                    cursor: none;
+                }
+                """.trimIndent()
+            )
+            val precompiled = object : PrecompiledStyleSheet {
+                override val name: String = "CursorHideTest"
+                override val sourcePath: String = "test/cursor.css"
+                override val rawCss: String = ""
+                override val compiledRules: List<CompiledStyleRule> = emptyList()
+                override val styleSheet: CssStyleSheet = sheet
             }
 
-            target.removeClass("cursor-hidden")
-            app.applyActiveStyleSheetsToRootContent()
-            expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
-        } finally {
-            app.dispose()
-            prevFactory?.let { GenericUI.initialize(it) }
+            val target = StyledComponent()
+            val root = Container().apply { addChild(target) }
+            val app = object : Application(initialContent = root) {}
+            try {
+                app.addStyleSheet(precompiled)
+                app.mainWindow.show(factory)
+                app.applyActiveStyleSheetsToRootContent()
+                val impl = target.ensureNativeImpl() as SwingBaseNativeImpl
+                expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
+
+                target.addClass("cursor-hidden")
+                app.applyActiveStyleSheetsToRootContent()
+                if (!GraphicsEnvironment.isHeadless()) {
+                    expect(impl.nativeWidget.cursor.type).toEqual(Cursor.CUSTOM_CURSOR)
+                    expect(impl.nativeWidget.cursor.name).toEqual("none")
+                    expect(impl.nativeWidget.cursor).not.toEqual(Cursor.getDefaultCursor())
+                } else {
+                    expect(impl.nativeWidget.cursor).toBeNotNull()
+                }
+
+                target.removeClass("cursor-hidden")
+                app.applyActiveStyleSheetsToRootContent()
+                expect(impl.nativeWidget.cursor === Cursor.getDefaultCursor()).toBe(true)
+            } finally {
+                app.dispose()
+                prevFactory?.let { GenericUI.initialize(it) }
+            }
         }
 
     }

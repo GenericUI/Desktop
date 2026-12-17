@@ -130,6 +130,8 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
         }
         if (needStartOrWake) {
             ensureWorkerStartedAndWake()
+        } else if (!hasActiveWork) {
+            resetNativeVBlankTimestamp()
         }
     }
 
@@ -210,6 +212,7 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
                     vblankPostedInFlight = false
                     vblankPostedHwndKey = 0L
                 }
+                resetNativeVBlankTimestamp()
                 if (ev != null) {
                     WaitForSingleObject(ev, INFINITE)
                 } else {
@@ -588,6 +591,7 @@ class WindowsAnimationNativeImpl : DefaultAnimationNativeImpl() {
     )
 
     override fun dispose() {
+        resetNativeVBlankTimestamp()
         val snapshot = stateLock.withLock {
             workerShouldRun = false
             val entries = uiAnimationEntries.values.toList()

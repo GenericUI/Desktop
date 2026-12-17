@@ -1,11 +1,28 @@
 package = com.nexustools.genericui.kde.abi
 headers = stdint.h stddef.h
 ---
+_Static_assert(sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(int) == 4, "LP64 64-bit ABI required");
+
 typedef struct {
     uint64_t a;
     uint64_t b;
     uint64_t c;
 } kde_sret24_t;
+
+_Static_assert(sizeof(kde_sret24_t) == 24, "kde_sret24_t must be 24 bytes");
+
+static inline int kde_abi_validate(void) {
+    return (sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(int) == 4 && sizeof(kde_sret24_t) == 24) ? 1 : 0;
+}
+
+static inline int kde_qarraydata_deref(void *d_ptr) {
+    if (d_ptr == NULL) return 1;
+    int *ref_ptr = (int *)d_ptr;
+    int cur = __atomic_load_n(ref_ptr, __ATOMIC_RELAXED);
+    if (cur < 0) return -1;
+    if (cur == 0) return 1;
+    return __atomic_sub_fetch(ref_ptr, 1, __ATOMIC_ACQ_REL);
+}
 
 static inline int kde_invoke_qmetaobject_connect(
     void *fn_ptr,
@@ -36,6 +53,20 @@ static inline void kde_invoke_sret24_1(
     typedef kde_sret24_t (*fn1_t)(const void *);
     if (fn_ptr == NULL || out3 == NULL) return;
     kde_sret24_t res = ((fn1_t)fn_ptr)(arg0);
+    out3[0] = res.a;
+    out3[1] = res.b;
+    out3[2] = res.c;
+}
+
+static inline void kde_invoke_sret24_1_i(
+    void *fn_ptr,
+    const void *arg0,
+    int arg1,
+    uint64_t *out3
+) {
+    typedef kde_sret24_t (*fn1i_t)(const void *, int);
+    if (fn_ptr == NULL || out3 == NULL) return;
+    kde_sret24_t res = ((fn1i_t)fn_ptr)(arg0, arg1);
     out3[0] = res.a;
     out3[1] = res.b;
     out3[2] = res.c;

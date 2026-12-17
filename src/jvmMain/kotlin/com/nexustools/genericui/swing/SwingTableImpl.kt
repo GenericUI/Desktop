@@ -4,6 +4,7 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.content.TableNativeImpl
 import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.threading.GenericUiThreading
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
@@ -26,7 +27,7 @@ import javax.swing.table.DefaultTableModel
  * Wraps the underlying [table] inside a [JScrollPane] so [JTable.getTableHeader] and vertical/horizontal
  * scrolling render cleanly alongside zebra striping, hover highlights, and proportional column weights.
  */
-class SwingTableImpl private constructor(
+internal class SwingTableImpl private constructor(
     val table: JTable,
     private val model: DefaultTableModel
 ) : SwingBaseContainerNativeImpl(
@@ -142,6 +143,8 @@ class SwingTableImpl private constructor(
     private fun updateModelSafely(block: () -> Unit) {
         if (SwingUtilities.isEventDispatchThread() || GraphicsEnvironment.isHeadless()) {
             synchronized(model) { block() }
+        } else if (GenericUiThreading.isOnLogicThread()) {
+            GenericUiThreading.runOnUiSync { synchronized(model) { block() } }
         } else {
             SwingUtilities.invokeAndWait { synchronized(model) { block() } }
         }

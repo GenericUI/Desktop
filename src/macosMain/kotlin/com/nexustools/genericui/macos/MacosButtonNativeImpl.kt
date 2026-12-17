@@ -2,6 +2,7 @@
 
 package com.nexustools.genericui.macos
 
+import com.nexustools.genericui.desktop.core.DesktopEventBubbler
 import com.nexustools.genericui.desktop.widget.DesktopButtonNativeImpl
 import com.nexustools.genericui.enums.bootstrap.BootstrapSize
 import com.nexustools.genericui.enums.bootstrap.BootstrapType
@@ -15,22 +16,33 @@ import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.mapper.BootstrapStyleSnapshot
+import com.nexustools.genericui.style.theme.ThemeConfig
 import com.nexustools.genericui.style.transition.CssTransitionSpec
+import kotlinx.cinterop.cValue
 import kotlinx.cinterop.useContents
+import platform.AppKit.NSAppearance
+import platform.AppKit.NSAppearanceNameAqua
 import platform.AppKit.NSBezelStyleFlexiblePush
+import platform.AppKit.NSBezelStyleGlass
 import platform.AppKit.NSBezelStylePush
 import platform.AppKit.NSButton
+import platform.AppKit.NSButtonTypeMomentaryPushIn
 import platform.AppKit.NSControlSizeLarge
 import platform.AppKit.NSControlSizeRegular
 import platform.AppKit.NSControlSizeSmall
+import platform.AppKit.NSFont
 import platform.AppKit.NSImageLeading
 import platform.AppKit.NSImageOnly
 import platform.AppKit.NSLineBreakByTruncatingTail
 import platform.AppKit.NSNoImage
+import platform.AppKit.NSTextAlignmentCenter
 import platform.AppKit.alignmentRectForFrame
 import platform.AppKit.fittingSize
+import platform.AppKit.setAppearance
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSNumber
+import platform.Foundation.NSOperatingSystemVersion
+import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSSelectorFromString
 import platform.Foundation.numberWithInteger
 import platform.Foundation.setValue
@@ -44,14 +56,14 @@ import kotlin.math.ceil
  *   filled buttons, and borderless `showsBorderOnlyWhileMouseInside` + `contentTintColor` for
  *   outline and link variants) with template `NSImage` tinting.
  */
-class MacosButtonNativeImpl(
+internal class MacosButtonNativeImpl(
     nativeWidget: MacosViewHandle,
     classPrefix: String = "btn"
 ) : DesktopButtonNativeImpl<MacosViewHandle>(nativeWidget, classPrefix) {
 
     private val actionTarget = MacosControlActionTarget {
         if (nativeWidget.enabled && !isPointerInteractionDisabled()) {
-            dispatchClick()
+            DesktopEventBubbler.dispatchClick(this)
         }
     }
 
@@ -91,16 +103,31 @@ class MacosButtonNativeImpl(
             if (nativeWidget.nsView == null) nativeWidget.nsView = existing
             return existing
         }
-        val btn = NSButton.buttonWithTitle(
-            title = buttonText,
-            target = actionTarget,
-            action = actionTarget.actionSelector
-        )
-        btn.setBezelStyle(NSBezelStylePush)
+        val btn = NSButton(frame = NSMakeRect(0.0, 0.0, 0.0, 0.0))
+        btn.setButtonType(NSButtonTypeMomentaryPushIn)
+        btn.setTitle(buttonText)
+        btn.setTarget(actionTarget)
+        btn.setAction(actionTarget.actionSelector)
+        btn.setBezelStyle(if (isMacos26GlassButton(btn)) NSBezelStyleGlass else NSBezelStylePush)
         nativeButton = btn
         nativeWidget.nsView = btn
         syncNativeButtonState(btn)
         return btn
+    }
+
+    private fun isMacos26GlassButton(btn: NSButton): Boolean =
+        macos26OsSupportedCached && supportsTintProminence(btn)
+
+    internal fun usesGlassBezel(): Boolean {
+        if (isHostedInCustomStyleEngine()) return false
+        val bType = buttonType?.takeIf { it != BootstrapType.NONE }
+        if (bType == BootstrapType.LINK) return false
+        val btn = nativeButton
+        return if (btn != null) {
+            isMacos26GlassButton(btn) && btn.bezelStyle == NSBezelStyleGlass
+        } else {
+            MacosCardNativeImpl.isMacos26GlassSupported()
+        }
     }
 
     private fun syncNativeButtonState(btn: NSButton, force: Boolean = false) {
@@ -139,7 +166,11 @@ class MacosButtonNativeImpl(
         syncedDarkTheme = darkTheme
         syncedTallBezel = tallBezel
 
-        val borderlessMode = bType == BootstrapType.LINK || isOutline
+        val hasTintProminence = supportsTintProminence(btn)
+        val useGlass = isMacos26GlassButton(btn)
+        val isLinkMode = bType == BootstrapType.LINK
+        val isOutlineMode = isOutline && !isLinkMode
+        val borderlessMode = isLinkMode || (isOutlineMode && !useGlass)
         val useAlignmentRect = !borderlessMode
         nativeWidget.attributes["usesAppKitAlignmentRect"] = useAlignmentRect
 
@@ -154,42 +185,80 @@ class MacosButtonNativeImpl(
             else -> NSControlSizeRegular
         }
         btn.setControlSize(nsSizeEnum)
+        btn.setFont(NSFont.systemFontOfSize(NSFont.systemFontSizeForControlSize(nsSizeEnum)))
 
-        val hasTintProminence = btn.respondsToSelector(SEL_SET_TINT_PROMINENCE)
         if (bType == null && !isOutline) {
             btn.setBordered(true)
             btn.setShowsBorderOnlyWhileMouseInside(false)
-            btn.setBezelStyle(if (tallBezel) NSBezelStyleFlexiblePush else NSBezelStylePush)
+            btn.setBezelStyle(
+                if (useGlass) NSBezelStyleGlass
+                else if (tallBezel) NSBezelStyleFlexiblePush
+                else NSBezelStylePush
+            )
             btn.setBezelColor(null)
             btn.setContentTintColor(null)
             btn.setHasDestructiveAction(false)
+            btn.setAppearance(null)
             if (hasTintProminence) {
                 btn.setValue(NSNumber.numberWithInteger(0L), forKey = "tintProminence")
             }
-        } else if (!borderlessMode && bType != null) {
+        } else if (!isLinkMode && !isOutline && bType != null) {
             val accent = BootstrapColorPalette.resolveColor(bType, darkTheme)
+            val fg = BootstrapColorPalette.resolveForegroundOn(bType, darkTheme)
             btn.setBordered(true)
             btn.setShowsBorderOnlyWhileMouseInside(false)
-            btn.setBezelStyle(if (tallBezel) NSBezelStyleFlexiblePush else NSBezelStylePush)
+            btn.setBezelStyle(
+                if (useGlass) NSBezelStyleGlass
+                else if (tallBezel) NSBezelStyleFlexiblePush
+                else NSBezelStylePush
+            )
             btn.setBezelColor(MacosAppKitAppearance.toNsColor(accent))
-            btn.setContentTintColor(null)
-            btn.setHasDestructiveAction(false)
+            btn.setContentTintColor(MacosAppKitAppearance.toNsColor(fg))
+            btn.setHasDestructiveAction(bType == BootstrapType.DANGER)
+            btn.setAppearance(
+                if (useGlass && ThemeConfig.srgbRelativeLuminance(fg) < 0.25) {
+                    NSAppearance.appearanceNamed(NSAppearanceNameAqua)
+                } else {
+                    null
+                }
+            )
             if (hasTintProminence) {
                 btn.setValue(NSNumber.numberWithInteger(2L), forKey = "tintProminence")
             }
-        } else {
-            val tintType = when {
-                bType == BootstrapType.LINK -> BootstrapType.PRIMARY
-                bType != null -> bType
-                else -> BootstrapType.SECONDARY
-            }
+        } else if (isOutlineMode) {
+            val tintType = bType ?: BootstrapType.SECONDARY
             val tint = BootstrapColorPalette.resolveColor(tintType, darkTheme)
+            btn.setAppearance(null)
+            if (useGlass) {
+                btn.setBordered(true)
+                btn.setShowsBorderOnlyWhileMouseInside(false)
+                btn.setBezelStyle(NSBezelStyleGlass)
+                btn.setBezelColor(null)
+                btn.setContentTintColor(MacosAppKitAppearance.toNsColor(tint))
+                btn.setHasDestructiveAction(bType == BootstrapType.DANGER)
+                if (hasTintProminence) {
+                    btn.setValue(NSNumber.numberWithInteger(3L), forKey = "tintProminence")
+                }
+            } else {
+                btn.setBordered(false)
+                btn.setShowsBorderOnlyWhileMouseInside(true)
+                btn.setBezelStyle(if (tallBezel) NSBezelStyleFlexiblePush else NSBezelStylePush)
+                btn.setBezelColor(null)
+                btn.setContentTintColor(MacosAppKitAppearance.toNsColor(tint))
+                btn.setHasDestructiveAction(bType == BootstrapType.DANGER)
+                if (hasTintProminence) {
+                    btn.setValue(NSNumber.numberWithInteger(0L), forKey = "tintProminence")
+                }
+            }
+        } else {
+            val tint = BootstrapColorPalette.resolveColor(BootstrapType.PRIMARY, darkTheme)
             btn.setBordered(false)
-            btn.setShowsBorderOnlyWhileMouseInside(isOutline && bType != BootstrapType.LINK)
+            btn.setShowsBorderOnlyWhileMouseInside(false)
             btn.setBezelStyle(if (tallBezel) NSBezelStyleFlexiblePush else NSBezelStylePush)
             btn.setBezelColor(null)
             btn.setContentTintColor(MacosAppKitAppearance.toNsColor(tint))
-            btn.setHasDestructiveAction(bType == BootstrapType.DANGER)
+            btn.setHasDestructiveAction(false)
+            btn.setAppearance(null)
             if (hasTintProminence) {
                 btn.setValue(NSNumber.numberWithInteger(0L), forKey = "tintProminence")
             }
@@ -202,20 +271,42 @@ class MacosButtonNativeImpl(
             icon != null -> MacosAppKitAppearance.resolveNsImage(icon, desiredPx = 16, templateIfMonochrome = true)
             else -> null
         }
+        val resolvedDisplayTitle: String
         if (img != null) {
+            resolvedDisplayTitle = buttonText
             btn.setTitle(buttonText)
             btn.setImage(img)
             btn.setImagePosition(if (buttonText.isNotEmpty()) NSImageLeading else NSImageOnly)
         } else {
-            val displayTitle = when {
+            resolvedDisplayTitle = when {
                 resId == null && icon != null && !icon.startsWith("res://") && !icon.startsWith("drawable://") &&
                     !icon.startsWith("http") && !icon.startsWith("file://") && !icon.contains('/') && !icon.contains(':') ->
                     if (buttonText.isNotEmpty()) "$icon $buttonText" else icon
                 else -> buttonText
             }
-            btn.setTitle(displayTitle)
+            btn.setTitle(resolvedDisplayTitle)
             btn.setImage(null)
             btn.setImagePosition(NSNoImage)
+        }
+        val isFilledSemantic = !isLinkMode && !isOutline && bType != null
+        if (resolvedDisplayTitle.isNotEmpty() && (isFilledSemantic || (isOutlineMode && useGlass))) {
+            val textColor = if (isFilledSemantic) {
+                BootstrapColorPalette.resolveForegroundOn(bType!!, darkTheme)
+            } else {
+                val tintType = bType ?: BootstrapType.SECONDARY
+                BootstrapColorPalette.resolveColor(tintType, darkTheme)
+            }
+            val font = btn.font ?: NSFont.systemFontOfSize(NSFont.systemFontSizeForControlSize(nsSizeEnum))
+            btn.setAttributedTitle(
+                MacosAppKitAppearance.buildAttributedString(
+                    text = resolvedDisplayTitle,
+                    style = null,
+                    textColor = textColor,
+                    defaultFont = font,
+                    alignment = NSTextAlignmentCenter,
+                    lineBreakMode = NSLineBreakByTruncatingTail
+                )
+            )
         }
         btn.setLineBreakMode(NSLineBreakByTruncatingTail)
     }
@@ -292,13 +383,17 @@ class MacosButtonNativeImpl(
         val tallBezel = rect.height > 34
         if (tallBezel != syncedTallBezel) {
             syncedTallBezel = tallBezel
-            btn.setBezelStyle(if (tallBezel) NSBezelStyleFlexiblePush else NSBezelStylePush)
+            val bType = buttonType?.takeIf { it != BootstrapType.NONE }
+            if (!isMacos26GlassButton(btn) || bType == BootstrapType.LINK) {
+                btn.setBezelStyle(if (tallBezel) NSBezelStyleFlexiblePush else NSBezelStylePush)
+            }
         }
         MacosAppKitDispatch.applyFrameAndTransform(
             view = btn,
             bounds = rect,
             transform = nativeWidget.cssTransform,
-            useAlignmentRectExpansion = btn.isBordered()
+            useAlignmentRectExpansion = btn.isBordered(),
+            knownHandle = nativeWidget
         )
     }
 
@@ -331,7 +426,8 @@ class MacosButtonNativeImpl(
             view = btn,
             bounds = nativeWidget.bounds,
             transform = transform,
-            useAlignmentRectExpansion = btn.isBordered()
+            useAlignmentRectExpansion = btn.isBordered(),
+            knownHandle = nativeWidget
         )
     }
 
@@ -369,6 +465,11 @@ class MacosButtonNativeImpl(
         syncActiveViewState()
     }
 
+    override fun onThemeChanged() {
+        super.onThemeChanged()
+        syncActiveViewState()
+    }
+
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
         MacosFocusSupport.syncViewFirstResponder(
@@ -387,18 +488,17 @@ class MacosButtonNativeImpl(
         onComplete: () -> Unit
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
-        if (property.equals("opacity", ignoreCase = true)) {
+        if (handled) return true
+        if (property.equals("opacity", ignoreCase = true) && spec.durationMs <= 0f) {
             val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
             setOpacityInternal(targetAlpha)
-            if (spec.durationMs <= 0f) {
-                onComplete()
-            }
+            onComplete()
             return true
         }
-        return handled
+        return false
     }
 
     override fun dispose() {
@@ -409,6 +509,22 @@ class MacosButtonNativeImpl(
     }
 
     private companion object {
-        val SEL_SET_TINT_PROMINENCE get() = NSSelectorFromString("setTintProminence:")
+        val SEL_SET_TINT_PROMINENCE = NSSelectorFromString("setTintProminence:")
+        var tintProminenceSupportedCached: Boolean? = null
+
+        fun supportsTintProminence(btn: NSButton): Boolean =
+            tintProminenceSupportedCached ?: btn.respondsToSelector(SEL_SET_TINT_PROMINENCE).also {
+                tintProminenceSupportedCached = it
+            }
+
+        val macos26OsSupportedCached: Boolean by lazy {
+            NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+                cValue<NSOperatingSystemVersion> {
+                    majorVersion = 26
+                    minorVersion = 0
+                    patchVersion = 0
+                }
+            )
+        }
     }
 }

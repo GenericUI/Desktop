@@ -13,6 +13,7 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.StyledVisualSpec
 import com.nexustools.genericui.windows.Win32ControlMessageRouter
+import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
@@ -41,7 +42,7 @@ import kotlin.math.roundToInt
  * Retained Win32 two-pane resizable split container (`"GenericUISplitPaneW"`), supporting both
  * horizontal and vertical split orientation, interactive divider dragging, and batched child layout.
  */
-class WindowsSplitPaneNativeImpl(
+internal class WindowsSplitPaneNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUISplitPaneW"),
     classPrefix: String = "split-pane"
 ) : DesktopContainerNativeImpl<Win32HwndHandle>(widget, classPrefix) {
@@ -78,7 +79,7 @@ class WindowsSplitPaneNativeImpl(
                 Win32StyledWidgetHelper.fillSolidParentBackdrop(hwnd, hdc, w, h, dark)
             }
             val divRect = computeDividerRect(w, h)
-            val divBrush = CreateSolidBrush(if (dark) 0x0046423Cu else 0x00D8D4D0u)
+            val divBrush = CreateSolidBrush(Win32DwmUxThemeBridge.resolveDividerColorRef(hwnd, dark))
             if (divBrush != null) {
                 memScoped {
                     val rc = alloc<RECT>()

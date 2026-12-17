@@ -22,7 +22,7 @@ import kotlin.math.round
 /**
  * macOS AppKit retained [NSSlider] implementation of [DesktopRangeSliderNativeImpl].
  */
-class MacosRangeSliderNativeImpl(
+internal class MacosRangeSliderNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopRangeSliderNativeImpl<MacosViewHandle>(nativeWidget) {
 

@@ -103,7 +103,7 @@ val macosLazyListSetItemsReconciliationSuite: JestSuiteNode = jestSuite("MacosLa
             val cardContainers35 = mutableListOf<Container>()
             lazyList.setItems(35, onLoadItem = { idx ->
                 val title = Text("Episode $idx")
-                val progress = ProgressBar(progress = 0.1f).apply { type = BootstrapType.PRIMARY }
+                val progress = ProgressBar(progress = 0.1f).apply { bootstrap.type = BootstrapType.PRIMARY }
                 val badge = Badge("Queued", type = BootstrapType.SECONDARY)
                 val card = Container().apply {
                     addChild(title)
@@ -135,6 +135,23 @@ val macosLazyListSetItemsReconciliationSuite: JestSuiteNode = jestSuite("MacosLa
                 expect(rootWidget.subtreeMutationVersion > prevRoot).toBe(true)
             }
 
+            fun assertBumpsVisualState(actionName: String, targetWidget: DesktopNativeWidget, block: () -> Unit) {
+                val prevVisual = targetWidget.selfVisualAttrVersion
+                val prevListener = DesktopNativeWidget.onNativeTreeInvalidatedWidget
+                var invalidatedWidget: DesktopNativeWidget? = null
+                DesktopNativeWidget.onNativeTreeInvalidatedWidget = { w ->
+                    invalidatedWidget = w
+                    prevListener?.invoke(w)
+                }
+                try {
+                    block()
+                } finally {
+                    DesktopNativeWidget.onNativeTreeInvalidatedWidget = prevListener
+                }
+                expect(targetWidget.selfVisualAttrVersion > prevVisual).toBe(true)
+                expect(invalidatedWidget === targetWidget).toBe(true)
+            }
+
             assertBumpsAncestors("Text.setText") {
                 targetRefs.title.text = "Episode $targetIdx (Playing)"
                 expect(titleWidget.subtreeMutationVersion > 0L).toBe(true)
@@ -163,20 +180,16 @@ val macosLazyListSetItemsReconciliationSuite: JestSuiteNode = jestSuite("MacosLa
                 targetRefs.badge.bootstrap.borderType = BootstrapType.WARNING
             }
             assertBumpsAncestors("Badge.setPadding") {
-                targetRefs.badge.style.padding = com.nexustools.genericui.style.css.CssEdgeLengths.trbl(
-                    com.nexustools.genericui.style.css.CssLength.px(2),
-                    com.nexustools.genericui.style.css.CssLength.px(6),
-                    com.nexustools.genericui.style.css.CssLength.px(2),
-                    com.nexustools.genericui.style.css.CssLength.px(6)
-                )
+                targetRefs.badge.style.padding = com.nexustools.genericui.style.css.CssEdgeLengths.px(2, 6, 2, 6)
             }
-            assertBumpsAncestors("Badge.setComponentStyle") {
+            assertBumpsVisualState("Badge.setComponentStyle", badgeWidget) {
+                targetRefs.badge.setAttribute("data-style-engine", "custom")
                 targetRefs.badge.style.backgroundColor = RgbaColor(20, 120, 220)
             }
-            assertBumpsAncestors("Container.addClass") {
+            assertBumpsVisualState("Container.addClass", cardWidget) {
                 targetRefs.card.addClass("active")
             }
-            assertBumpsAncestors("Container.removeClass") {
+            assertBumpsVisualState("Container.removeClass", cardWidget) {
                 targetRefs.card.removeClass("active")
             }
 

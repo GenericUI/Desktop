@@ -10,7 +10,7 @@ import javax.swing.JPopupMenu
 /**
  * Java Swing `JPopupMenu` implementation of [PopoverNativeImpl].
  */
-class SwingPopoverImpl : SwingBaseContainerNativeImpl(JPopupMenu(), "popover"), PopoverNativeImpl<JComponent> {
+internal class SwingPopoverImpl : SwingBaseContainerNativeImpl(JPopupMenu(), "popover"), PopoverNativeImpl<JComponent> {
     private val popupMenu: JPopupMenu = nativeWidget as JPopupMenu
 
     override fun setTitle(title: String?) {

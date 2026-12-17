@@ -7,6 +7,7 @@ import com.nexustools.genericui.desktop.dialog.DesktopDialogWindowNativeImpl
 import com.nexustools.genericui.desktop.dock.DesktopDockWindowNativeImpl
 import com.nexustools.genericui.enums.window.DisplayCutoutMode
 import com.nexustools.genericui.enums.window.WindowState
+import com.nexustools.genericui.event.KeyEvent
 import com.nexustools.genericui.geometry.Point
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -71,6 +72,7 @@ open class DesktopWindowNativeImpl<out W : DesktopNativeWidget>(
     protected var onWindowMovedListener: ((Int, Int) -> Unit)? = null
     protected var onWindowFocusChangedListener: ((Boolean) -> Unit)? = null
     protected var onWindowCloseRequestedListener: ((() -> Boolean))? = null
+    private var onShortcutKeyDownListener: ((KeyEvent) -> Boolean)? = null
     var onPointerActivity: (() -> Unit)? = null
     protected var windowIconPathState: String? = null
 
@@ -490,6 +492,13 @@ open class DesktopWindowNativeImpl<out W : DesktopNativeWidget>(
     override fun setOnWindowCloseRequested(listener: (() -> Boolean)?) {
         onWindowCloseRequestedListener = listener
     }
+
+    override fun setOnShortcutKeyDown(listener: ((KeyEvent) -> Boolean)?) {
+        onShortcutKeyDownListener = listener
+    }
+
+    fun dispatchShortcutKeyDown(event: KeyEvent): Boolean =
+        onShortcutKeyDownListener?.invoke(event) ?: false
 
     companion object {
         private var zOrderCounter: Int = 0

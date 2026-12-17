@@ -11,7 +11,7 @@ import com.nexustools.genericui.resources.ResourceID
 /**
  * macOS AppKit retained tab header item implementation of [DesktopTabNativeImpl].
  */
-class MacosTabNativeImpl(
+internal class MacosTabNativeImpl(
     nativeWidget: MacosViewHandle,
     initialClosable: Boolean = false
 ) : DesktopTabNativeImpl<MacosViewHandle>(nativeWidget, initialClosable) {

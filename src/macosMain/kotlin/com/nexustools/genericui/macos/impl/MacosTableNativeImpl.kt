@@ -42,7 +42,7 @@ internal class MacosTableDataBridge(
 /**
  * macOS AppKit retained [NSScrollView] + [NSTableView] implementation of [DesktopTableNativeImpl].
  */
-class MacosTableNativeImpl(
+internal class MacosTableNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopTableNativeImpl<MacosViewHandle>(nativeWidget) {
 

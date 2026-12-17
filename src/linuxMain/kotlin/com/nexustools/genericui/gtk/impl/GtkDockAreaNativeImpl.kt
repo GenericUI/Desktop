@@ -18,7 +18,7 @@ import com.nexustools.genericui.style.css.CssTransform
 /**
  * Retained GTK4 dock edge area mounting a `GtkBox + GtkCustomLayout` region collapsible on toggle.
  */
-class GtkDockAreaNativeImpl(
+internal class GtkDockAreaNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkBox_DockArea")
 ) : DesktopDockAreaNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -65,5 +65,7 @@ class GtkDockAreaNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 }

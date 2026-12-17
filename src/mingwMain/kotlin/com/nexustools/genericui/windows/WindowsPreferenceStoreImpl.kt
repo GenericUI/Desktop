@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.nexustools.genericui.windows
 
@@ -8,7 +8,7 @@ import com.nexustools.genericui.nativeimpl.system.PreferenceStoreNativeImpl
 import com.nexustools.genericui.util.ConfigDirectory
 import com.nexustools.knode.codecs.BinaryJson
 import com.nexustools.knode.codecs.BinaryValue
-import kotlin.concurrent.atomics.AtomicInt
+import com.nexustools.knode.runtime.KNodePlatformLock
 
 /**
  * Windows (`:desktop:windows`) implementation of [PreferenceStoreNativeImpl] backed by [ConfigDirectory]
@@ -40,18 +40,9 @@ class WindowsPreferenceStoreImpl(
     private val memoryCache = LinkedHashMap<String, ByteArray>()
     private val dirtyKeys = LinkedHashSet<String>()
     private val listeners = mutableListOf<PreferenceChangeListener>()
-    private val stateLock = AtomicInt(0)
+    private val stateLock = KNodePlatformLock()
 
-    private inline fun <T> withStateLock(block: () -> T): T {
-        while (!stateLock.compareAndSet(0, 1)) {
-            // Short lock strictly around in-memory cache/dirtyKeys/listeners state.
-        }
-        return try {
-            block()
-        } finally {
-            stateLock.store(0)
-        }
-    }
+    private inline fun <T> withStateLock(block: () -> T): T = stateLock.withLock(block)
 
     init {
         configDir.ensureExists()

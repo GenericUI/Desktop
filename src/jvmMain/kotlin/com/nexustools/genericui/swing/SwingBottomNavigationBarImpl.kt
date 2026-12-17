@@ -11,7 +11,7 @@ import javax.swing.SwingConstants
 /**
  * Java Swing `JPanel` + [JToggleButton] bar implementation of [BottomNavigationBarNativeImpl].
  */
-class SwingBottomNavigationBarImpl : SwingBaseNativeImpl(
+internal class SwingBottomNavigationBarImpl : SwingBaseNativeImpl(
     JPanel(GridLayout(1, 1, 4, 0)),
     "navbar fixed-bottom"
 ), BottomNavigationBarNativeImpl<JComponent> {

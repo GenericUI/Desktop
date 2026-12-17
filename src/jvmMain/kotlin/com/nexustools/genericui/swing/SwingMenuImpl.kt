@@ -12,7 +12,7 @@ import javax.swing.JPopupMenu
 /**
  * Java Swing `JMenu` implementation of [MenuNativeImpl].
  */
-class SwingMenuImpl : SwingBaseContainerNativeImpl(JMenu(), "menu"), MenuNativeImpl<JComponent> {
+internal class SwingMenuImpl : SwingBaseContainerNativeImpl(JMenu(), "menu"), MenuNativeImpl<JComponent> {
     override val nativeWidget: JMenu get() = super.nativeWidget as JMenu
 
     val menu: JMenu

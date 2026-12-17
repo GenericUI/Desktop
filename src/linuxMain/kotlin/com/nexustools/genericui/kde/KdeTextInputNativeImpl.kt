@@ -3,6 +3,7 @@
 package com.nexustools.genericui.kde
 
 import com.nexustools.genericui.desktop.widget.DesktopTextInputNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -21,7 +22,7 @@ import kotlinx.cinterop.COpaquePointer
  * - `"textarea"` or `multiline`: Qt6 `QPlainTextEdit`
  * - `"search"` / default: Qt6 `QLineEdit`
  */
-open class KdeTextInputNativeImpl(
+internal open class KdeTextInputNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QLineEdit"),
     multiline: Boolean = false
 ) : DesktopTextInputNativeImpl<KdeWidgetHandle>(nativeWidget, multiline) {
@@ -57,6 +58,7 @@ open class KdeTextInputNativeImpl(
             return
         }
         activeVariantKey = targetVariant
+        nativeWidget.attributes["isTextInputComponent"] = (targetVariant != "color")
         innerPasswordLineEditPtr = null
         val parentPtr = nativeWidget.desiredParentPtr
 
@@ -307,6 +309,7 @@ open class KdeTextInputNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused && activeVariantKey != "color", this)
         KdePainterSupport.syncWidgetFocus(
             impl = this,
             focused = isFocusedState(),
@@ -315,6 +318,7 @@ open class KdeTextInputNativeImpl(
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         nativeWidget.destroyQWidget()
         super.dispose()
     }

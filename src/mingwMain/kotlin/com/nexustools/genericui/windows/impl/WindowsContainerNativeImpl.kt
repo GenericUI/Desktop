@@ -26,7 +26,7 @@ import platform.windows.WS_VISIBLE
  * supporting HTML-like overflow clipping and dynamic `WS_VSCROLL`/`WS_HSCROLL` scrollbars via
  * [Win32OverflowScrollController].
  */
-class WindowsContainerNativeImpl(
+internal class WindowsContainerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIContainerW"),
     classPrefix: String = "container",
     tagName: String = "div"
@@ -61,11 +61,13 @@ class WindowsContainerNativeImpl(
     private fun resolveTargetWin32Class(): String = when {
         Win32LayeredStageHostHwnd.isLayeredStageContainer(this) -> "GenericUILayeredStageHostW"
         resolveSemanticSurfaceSpec(Win32NativeWindowHost.isEffectivelyDarkTheme()) != null ||
-            getEffectiveBackgroundColor() != null ||
-            getEffectiveBackgroundGradient() != null ||
-            (resolveEffectiveStyle()?.borderWidth?.top?.resolvePx(
-                CssResolveContext(densityScale = Win32OverflowScrollController.resolveDensityScale(nativeWidget.hwnd))
-            ) ?: 0f) > 0f -> "GenericUISemanticSurfaceW"
+            (acceptsAestheticSkinStyles() && (
+                getEffectiveBackgroundColor() != null ||
+                    getEffectiveBackgroundGradient() != null ||
+                    (resolveEffectiveStyle()?.borderWidth?.top?.resolvePx(
+                        CssResolveContext(densityScale = Win32OverflowScrollController.resolveDensityScale(nativeWidget.hwnd))
+                    ) ?: 0f) > 0f
+                )) -> "GenericUISemanticSurfaceW"
         else -> "GenericUIContainerW"
     }
 

@@ -12,7 +12,7 @@ import com.nexustools.genericui.style.css.CssTransform
  * Retained KDE visual divider backed by KF6 **`KSeparator`** (`libKF6WidgetsAddons.so.6`) with
  * graceful fallback to Qt 6 **`QFrame`** (`HLine`/`VLine`).
  */
-class KdeDividerNativeImpl(
+internal class KdeDividerNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("KSeparator")
 ) : DesktopDividerNativeImpl<KdeWidgetHandle>(nativeWidget) {
 

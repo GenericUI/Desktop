@@ -86,7 +86,7 @@ internal class MacosOutlineDataBridge(
  * macOS AppKit retained [NSScrollView] + [NSOutlineView] implementation of
  * [DesktopTreeViewNativeImpl].
  */
-class MacosTreeViewNativeImpl(
+internal class MacosTreeViewNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopTreeViewNativeImpl<MacosViewHandle>(nativeWidget) {
 

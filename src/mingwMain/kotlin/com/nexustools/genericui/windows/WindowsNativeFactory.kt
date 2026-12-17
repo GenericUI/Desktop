@@ -156,23 +156,27 @@ class WindowsNativeFactory : NativeFactory {
         createContainer(classPrefix, "div")
 
     override fun createContainer(classPrefix: String, tagName: String): ContainerNativeImpl<*> {
-        val prefixLower = classPrefix.lowercase()
+        val prefixTokens = classPrefix.lowercase().split(' ', '\t', '\n', '\r').filter { it.isNotEmpty() }.toSet()
         val tagLower = tagName.lowercase()
         val impl = when {
-            prefixLower.contains("split-pane") || tagLower.contains("splitpane") ->
+            tagLower == "genericui:splitpane" || "split-pane" in prefixTokens ->
                 createSplitPane(classPrefix)
-            prefixLower.contains("mdi-container") || prefixLower.contains("mdi-window") || tagLower.contains("mdi") ->
+            tagLower == "genericui:mdicontainer" || tagLower == "genericui:mdiwindow" ||
+                "mdi-container" in prefixTokens || "mdi-window" in prefixTokens ->
                 createMdiContainer(classPrefix)
-            prefixLower.contains("accordion") || prefixLower.contains("collapse") || tagLower == "details" ->
+            tagLower == "details" || tagLower == "genericui:accordion" || tagLower == "genericui:accordionitem" ||
+                "accordion" in prefixTokens || "collapse" in prefixTokens ->
                 createCollapsibleSection(classPrefix)
-            prefixLower.contains("file-drop-zone") || prefixLower.contains("drop-zone") ->
+            tagLower == "genericui:filedropzone" || "file-drop-zone" in prefixTokens || "drop-zone" in prefixTokens ->
                 createFilePickerDropZone(classPrefix)
-            prefixLower.contains("offcanvas") ||
-                prefixLower.contains("side-nav") ||
-                prefixLower.contains("drawer") ||
-                prefixLower.contains("navigation-rail") ->
+            tagLower == "genericui:drawer" ||
+                "offcanvas" in prefixTokens ||
+                "side-nav" in prefixTokens ||
+                "drawer" in prefixTokens ||
+                "navigation-rail" in prefixTokens ||
+                "gui-adaptive-navigation-rail" in prefixTokens ->
                 createDrawer(classPrefix)
-            prefixLower.contains("status-bar") || tagLower.contains("statusbar") ->
+            tagLower == "genericui:statusbar" || "status-bar" in prefixTokens ->
                 createStatusBar(classPrefix)
             else -> WindowsContainerNativeImpl(
                 widget = Win32HwndHandle("GenericUIContainerW"),
@@ -184,32 +188,32 @@ class WindowsNativeFactory : NativeFactory {
         return impl
     }
 
-    fun createCollapsibleSection(classPrefix: String = "accordion"): WindowsCollapsibleSectionNativeImpl =
+    internal fun createCollapsibleSection(classPrefix: String = "accordion"): WindowsCollapsibleSectionNativeImpl =
         WindowsCollapsibleSectionNativeImpl(Win32HwndHandle("GenericUICollapsibleSectionW"), classPrefix)
 
-    fun createSplitPane(classPrefix: String = "split-pane"): WindowsSplitPaneNativeImpl =
+    internal fun createSplitPane(classPrefix: String = "split-pane"): WindowsSplitPaneNativeImpl =
         WindowsSplitPaneNativeImpl(Win32HwndHandle("GenericUISplitPaneW"), classPrefix)
 
-    fun createMdiContainer(classPrefix: String = "mdi-container"): WindowsMdiContainerNativeImpl =
+    internal fun createMdiContainer(classPrefix: String = "mdi-container"): WindowsMdiContainerNativeImpl =
         WindowsMdiContainerNativeImpl(Win32HwndHandle("GenericUIMdiContainerW"), classPrefix)
 
-    fun createDrawer(classPrefix: String = "offcanvas"): WindowsDrawerNativeImpl =
+    internal fun createDrawer(classPrefix: String = "offcanvas"): WindowsDrawerNativeImpl =
         WindowsDrawerNativeImpl(Win32HwndHandle("GenericUIDrawerW"), classPrefix)
 
-    fun createStatusBar(classPrefix: String = "status-bar"): WindowsStatusBarNativeImpl =
+    internal fun createStatusBar(classPrefix: String = "status-bar"): WindowsStatusBarNativeImpl =
         WindowsStatusBarNativeImpl(Win32HwndHandle("GenericUIStatusBarW"), classPrefix)
 
-    fun createToolBar(): WindowsToolBarNativeImpl = WindowsToolBarNativeImpl()
+    internal fun createToolBar(): WindowsToolBarNativeImpl = WindowsToolBarNativeImpl()
 
-    fun createRichTextEditor(): WindowsRichTextEditorNativeImpl = WindowsRichTextEditorNativeImpl()
+    internal fun createRichTextEditor(): WindowsRichTextEditorNativeImpl = WindowsRichTextEditorNativeImpl()
 
-    fun createCodeEditor(): WindowsCodeEditorNativeImpl = WindowsCodeEditorNativeImpl()
+    internal fun createCodeEditor(): WindowsCodeEditorNativeImpl = WindowsCodeEditorNativeImpl()
 
-    fun createColorPicker(): WindowsColorPickerNativeImpl = WindowsColorPickerNativeImpl()
+    internal fun createColorPicker(): WindowsColorPickerNativeImpl = WindowsColorPickerNativeImpl()
 
-    fun createDateTimePicker(): WindowsDateTimePickerNativeImpl = WindowsDateTimePickerNativeImpl()
+    internal fun createDateTimePicker(): WindowsDateTimePickerNativeImpl = WindowsDateTimePickerNativeImpl()
 
-    fun createFilePickerDropZone(classPrefix: String = "file-drop-zone"): WindowsFilePickerDropZoneNativeImpl =
+    internal fun createFilePickerDropZone(classPrefix: String = "file-drop-zone"): WindowsFilePickerDropZoneNativeImpl =
         WindowsFilePickerDropZoneNativeImpl(Win32HwndHandle("GenericUIFileDropZoneW"), classPrefix)
 
     override fun createStyledContainer(classPrefix: String, tagName: String): StyledContainerNativeImpl<*> =

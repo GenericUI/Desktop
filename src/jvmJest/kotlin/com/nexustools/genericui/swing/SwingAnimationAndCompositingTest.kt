@@ -5,6 +5,7 @@ import com.nexustools.genericui.animation.Animator
 import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.shell.Window
 import com.nexustools.genericui.core.GenericUI
+import com.nexustools.genericui.core.NativeFactory
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.color.RgbaColor
@@ -202,6 +203,46 @@ val swingAnimationAndCompositingSuite: JestSuiteNode = jestSuite("SwingAnimation
             expect(scheduler.isPacerThreadAlive).toBe(false)
         } finally {
             scheduler.dispose()
+        }
+
+        // Switching GenericUI.activeFactory = null / resetForTests disposes Animator's cached SwingAnimationNativeImpl
+        val prevFactory = GenericUI.activeFactory
+        var capturedScheduler: SwingAnimationNativeImpl? = null
+        val customFactory = object : NativeFactory by SwingNativeFactory() {
+            override fun createAnimationScheduler() = SwingAnimationNativeImpl().also {
+                capturedScheduler = it
+            }
+        }
+        try {
+            GenericUI.initialize(customFactory)
+            val tickLatch = CountDownLatch(1)
+            Animator.watchVBlank { _, _, _ -> tickLatch.countDown() }
+            expect(tickLatch.await(3, TimeUnit.SECONDS)).toBe(true)
+            val liveScheduler = capturedScheduler
+            expect(liveScheduler).toBeNotNull()
+            expect(liveScheduler!!.hasActiveVBlankWork).toBe(true)
+            expect(liveScheduler.isPacerThreadAlive).toBe(true)
+
+            GenericUI.activeFactory = null
+            expect(liveScheduler.isDisposed).toBe(true)
+            expect(awaitCondition(1_500L) { !liveScheduler.isPacerThreadAlive }).toBe(true)
+
+            // Same disposal guarantee through GenericUI.resetForTests()
+            capturedScheduler = null
+            GenericUI.initialize(customFactory)
+            val tickLatch2 = CountDownLatch(1)
+            Animator.watchVBlank { _, _, _ -> tickLatch2.countDown() }
+            expect(tickLatch2.await(3, TimeUnit.SECONDS)).toBe(true)
+            val resetScheduler = capturedScheduler
+            expect(resetScheduler).toBeNotNull()
+            GenericUI.resetForTests()
+            expect(resetScheduler!!.isDisposed).toBe(true)
+            expect(awaitCondition(1_500L) { !resetScheduler.isPacerThreadAlive }).toBe(true)
+        } finally {
+            GenericUI.resetForTests()
+            if (prevFactory != null) {
+                GenericUI.initialize(prevFactory)
+            }
         }
 
     }

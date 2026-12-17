@@ -206,7 +206,7 @@ val swingWave7WindowAndLayoutSuite: JestSuiteNode = jestSuite("SwingWave7WindowA
             expect(SwingApplicationImpl.isWindowsOs("Windows 11")).toBe(true)
             expect(SwingApplicationImpl.isLinuxOs("Linux")).toBe(true)
             expect(SwingApplicationImpl.isMacOs("macOS")).toBe(true)
-            expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("AppsUseLightTheme REG_DWORD 1")).toEqual(ThemeMode.LIGHT)
+            expect(SwingApplicationImpl.parseGtkSettingsIni("gtk-application-prefer-dark-theme=0")).toEqual(ThemeMode.LIGHT)
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("LookAndFeelPackage=org.kde.breezelight.desktop")).toEqual(ThemeMode.LIGHT)
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("LookAndFeelPackage=org.kde.breeze.desktop")).toBeNull()
             expect(SwingApplicationImpl.parseKdeGlobalsTheme("ColorScheme=BreezeDark")).toEqual(ThemeMode.DARK)

@@ -34,7 +34,7 @@ import platform.windows.WS_VISIBLE
  * Retained Win32 ComCtl32 `"SysDateTimePick32"` (`DTS_SHORTDATECENTURYFORMAT` / `DTS_TIMEFORMAT`)
  * implementation for `DatePicker` and `TimePicker`.
  */
-class WindowsDateTimePickerNativeImpl(
+internal class WindowsDateTimePickerNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("SysDateTimePick32")
 ) : DesktopTextInputNativeImpl<Win32HwndHandle>(widget, multiline = false) {
 
@@ -62,7 +62,7 @@ class WindowsDateTimePickerNativeImpl(
     private fun resolveIsTimeMode(): Boolean {
         val typeAttr = (nativeWidget.attributes["inputType"] as? String)?.lowercase()
         val variant = resolveControlVariant()?.lowercase()
-        return typeAttr == "time" || variant == "time" || variant == "timepicker" || placeholderText == "HH:MM"
+        return typeAttr == "time" || variant == "time" || variant == "timepicker"
     }
 
     private fun wireNotifications() {

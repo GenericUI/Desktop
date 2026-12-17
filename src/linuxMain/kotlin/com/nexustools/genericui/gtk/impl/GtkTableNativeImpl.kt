@@ -23,7 +23,7 @@ import kotlin.math.max
  * Retained GTK4 data table mounting a genuine `GtkColumnView` inside `GtkScrolledWindow`,
  * using `GtkColumnViewColumn` + `GtkSignalListItemFactory` + `GtkStringList` row encoding.
  */
-class GtkTableNativeImpl(
+internal class GtkTableNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkColumnView"),
     classPrefix: String = "table"
 ) : DesktopTableNativeImpl<GtkWidgetHandle>(nativeWidget) {
@@ -171,6 +171,8 @@ class GtkTableNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     companion object {

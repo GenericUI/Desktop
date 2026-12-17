@@ -2,6 +2,8 @@
 
 package com.nexustools.genericui.windows
 
+import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.*
 import platform.windows.*
 import kotlin.math.max
@@ -285,6 +287,8 @@ object Win32DwmUxThemeBridge {
     const val GLPS_CLOSED: Int = 1
     const val GLPS_OPENED: Int = 2
 
+    private val bridgeLock = KNodePlatformLock()
+
     private var ntdllModule: HMODULE? = null
     private var dwmModule: HMODULE? = null
     private var uxThemeModule: HMODULE? = null
@@ -304,6 +308,7 @@ object Win32DwmUxThemeBridge {
     private var setWindowThemeFn: CPointer<CFunction<(HWND?, CPointer<WCHARVar>?, CPointer<WCHARVar>?) -> HRESULT>>? = null
     private var openThemeDataFn: CPointer<CFunction<(HWND?, CPointer<WCHARVar>) -> COpaquePointer?>>? = null
     private var drawThemeBackgroundFn: CPointer<CFunction<(COpaquePointer?, HDC?, Int, Int, CPointer<RECT>, CPointer<RECT>?) -> HRESULT>>? = null
+    private var getThemeColorFn: CPointer<CFunction<(COpaquePointer?, Int, Int, Int, CPointer<DWORDVar>) -> HRESULT>>? = null
     private var closeThemeDataFn: CPointer<CFunction<(COpaquePointer?) -> HRESULT>>? = null
 
     private var cachedOsVersion: Triple<Int, Int, Int>? = null
@@ -317,9 +322,24 @@ object Win32DwmUxThemeBridge {
     private var cachedAccentColorInactiveResolved: Boolean = false
     private var cachedAccentColorInactive: UInt? = null
     private var cachedHasInactiveAccentRegistry: Boolean? = null
+    private data class DwmAppliedState(
+        val effectiveTopPx: Int,
+        val requestedExtendTopPx: Int,
+        val isDark: Boolean,
+        val isToolWindow: Boolean,
+        val kind: Win32TitleBarKind,
+        val colorPrevalence: Boolean,
+        val useTransparentDwmBackdrop: Boolean,
+        val dwmDrawsCaptionButtons: Boolean,
+        val hasAccentColorOnTitleBar: Boolean,
+        val generation: Win32VisualStyleGeneration,
+        val captionBgColor: UInt,
+        val doNotRound: Boolean
+    )
+
     private val cachedCaptionButtonBoundsWidthByHwnd = HashMap<Long, Int>()
     private val cachedTitleBarPaletteByKey = HashMap<String, Win32TitleBarThemePalette>()
-    private val lastBackdropAppliedByHwnd = HashMap<Long, Long>()
+    private val lastBackdropAppliedByHwnd = HashMap<Long, DwmAppliedState>()
     private val cachedThemeHandles = HashMap<String, COpaquePointer>()
 
     private class UxThemeControlSprite(
@@ -361,6 +381,7 @@ object Win32DwmUxThemeBridge {
             setWindowThemeFn = GetProcAddress(ux, "SetWindowTheme")?.reinterpret()
             openThemeDataFn = GetProcAddress(ux, "OpenThemeData")?.reinterpret()
             drawThemeBackgroundFn = GetProcAddress(ux, "DrawThemeBackground")?.reinterpret()
+            getThemeColorFn = GetProcAddress(ux, "GetThemeColor")?.reinterpret()
             closeThemeDataFn = GetProcAddress(ux, "CloseThemeData")?.reinterpret()
         }
     }
@@ -368,8 +389,8 @@ object Win32DwmUxThemeBridge {
     /**
      * Queries the true Windows OS `(major, minor, build)` version via `ntdll.dll!RtlGetVersion`.
      */
-    fun queryOsVersionTriple(): Triple<Int, Int, Int> {
-        cachedOsVersion?.let { return it }
+    fun queryOsVersionTriple(): Triple<Int, Int, Int> = bridgeLock.withLock {
+        cachedOsVersion?.let { return@withLock it }
         ensureModulesLoaded()
         val result = memScoped {
             val fn = rtlGetVersionFn
@@ -387,14 +408,14 @@ object Win32DwmUxThemeBridge {
             Triple(10, 0, 19045)
         }
         cachedOsVersion = result
-        return result
+        result
     }
 
     /**
      * Returns `true` when Desktop Window Manager (DWM) composition is active.
      */
-    fun isDwmCompositionEnabled(): Boolean {
-        cachedDwmCompositionEnabled?.let { return it }
+    fun isDwmCompositionEnabled(): Boolean = bridgeLock.withLock {
+        cachedDwmCompositionEnabled?.let { return@withLock it }
         val resolved = memScoped {
             ensureModulesLoaded()
             val fn = dwmIsCompositionEnabledFn ?: return@memScoped false
@@ -404,28 +425,29 @@ object Win32DwmUxThemeBridge {
             hr >= 0 && enabled.value != 0
         }
         cachedDwmCompositionEnabled = resolved
-        return resolved
+        resolved
     }
 
     /**
      * Returns `true` when `uxtheme.dll` visual styles are active (`IsThemeActive` & `IsAppThemed`)
      * and Windows High Contrast mode is not forcing classic framing.
      */
-    fun isUxThemeActive(): Boolean {
-        cachedUxThemeActive?.let { return it }
+    fun isUxThemeActive(): Boolean = bridgeLock.withLock {
+        cachedUxThemeActive?.let { return@withLock it }
         ensureModulesLoaded()
         val fnTheme = isThemeActiveFn
         val fnApp = isAppThemedFn
         val resolved = fnTheme != null && fnApp != null && fnTheme() != 0 && fnApp() != 0
         cachedUxThemeActive = resolved
-        return resolved
+        resolved
     }
 
     /**
      * Resolves the active [Win32VisualStyleGeneration] for the current OS version and DWM/UxTheme state.
      */
-    fun detectVisualStyleGeneration(): Win32VisualStyleGeneration =
+    fun detectVisualStyleGeneration(): Win32VisualStyleGeneration = bridgeLock.withLock {
         cachedVisualStyleGeneration ?: detectVisualStyleGeneration(forceMajor = null)
+    }
 
     fun detectVisualStyleGeneration(
         forceMajor: Int? = null,
@@ -433,11 +455,11 @@ object Win32DwmUxThemeBridge {
         forceBuild: Int? = null,
         dwmEnabled: Boolean = isDwmCompositionEnabled(),
         uxThemeActive: Boolean = isUxThemeActive()
-    ): Win32VisualStyleGeneration {
+    ): Win32VisualStyleGeneration = bridgeLock.withLock {
         val isDefaultQuery = forceMajor == null && forceMinor == null && forceBuild == null &&
             dwmEnabled == isDwmCompositionEnabled() && uxThemeActive == isUxThemeActive()
         if (isDefaultQuery) {
-            cachedVisualStyleGeneration?.let { return it }
+            cachedVisualStyleGeneration?.let { return@withLock it }
         }
 
         val (osMajor, osMinor, osBuild) = queryOsVersionTriple()
@@ -465,7 +487,7 @@ object Win32DwmUxThemeBridge {
         if (isDefaultQuery) {
             cachedVisualStyleGeneration = resolved
         }
-        return resolved
+        resolved
     }
 
     /**
@@ -480,8 +502,10 @@ object Win32DwmUxThemeBridge {
         top: Int = 0,
         bottom: Int = 0
     ): Boolean = memScoped {
-        ensureModulesLoaded()
-        val fn = dwmExtendFrameIntoClientAreaFn ?: return@memScoped false
+        val fn = bridgeLock.withLock {
+            ensureModulesLoaded()
+            dwmExtendFrameIntoClientAreaFn
+        } ?: return@memScoped false
         val margins = allocArray<IntVar>(4)
         margins[0] = left
         margins[1] = right
@@ -502,17 +526,19 @@ object Win32DwmUxThemeBridge {
         lParam: LPARAM
     ): Long? = memScoped {
         if (hwnd == null) return@memScoped null
-        ensureModulesLoaded()
-        val fn = dwmDefWindowProcFn ?: return@memScoped null
+        val fn = bridgeLock.withLock {
+            ensureModulesLoaded()
+            dwmDefWindowProcFn
+        } ?: return@memScoped null
         val lResult = alloc<LRESULTVar>()
         lResult.value = 0L
         val handled = fn(hwnd, msg, wParam, lParam, lResult.ptr)
         if (handled != 0) lResult.value else null
     }
 
-    fun hasDwmFlush(): Boolean {
+    fun hasDwmFlush(): Boolean = bridgeLock.withLock {
         ensureModulesLoaded()
-        return dwmFlushFn != null
+        dwmFlushFn != null
     }
 
     /**
@@ -520,8 +546,10 @@ object Win32DwmUxThemeBridge {
      * when `DwmFlush` is unavailable.
      */
     fun dwmFlush(): HRESULT {
-        ensureModulesLoaded()
-        val fn = dwmFlushFn ?: return -2147467259
+        val fn = bridgeLock.withLock {
+            ensureModulesLoaded()
+            dwmFlushFn
+        } ?: return -2147467259
         return fn()
     }
 
@@ -530,8 +558,10 @@ object Win32DwmUxThemeBridge {
      * Falls back to `hwnd = null` when a window-specific query returns failure (Windows 7).
      */
     fun queryDwmRefreshRateHz(hwnd: HWND? = null): Double? = memScoped {
-        ensureModulesLoaded()
-        val fn = dwmGetCompositionTimingInfoFn ?: return@memScoped null
+        val fn = bridgeLock.withLock {
+            ensureModulesLoaded()
+            dwmGetCompositionTimingInfoFn
+        } ?: return@memScoped null
         val timing = alloc<DWM_TIMING_INFO>()
         timing.cbSize = sizeOf<DWM_TIMING_INFO>().toUInt()
         var hr = fn(hwnd, timing.ptr)
@@ -555,10 +585,10 @@ object Win32DwmUxThemeBridge {
         hwnd: HWND?,
         isToolWindow: Boolean = false,
         kind: Win32TitleBarKind = if (isToolWindow) Win32TitleBarKind.TOOL_WINDOW else Win32TitleBarKind.STANDARD_WINDOW
-    ): Int {
+    ): Int = bridgeLock.withLock {
         val cacheKey = if (hwnd != null) (hwnd.toLong() xor (kind.ordinal.toLong() shl 48)) else 0L
         if (hwnd != null) {
-            cachedCaptionButtonBoundsWidthByHwnd[cacheKey]?.let { return it }
+            cachedCaptionButtonBoundsWidthByHwnd[cacheKey]?.let { return@withLock it }
             ensureModulesLoaded()
             val fn = dwmGetWindowAttributeFn
             if (fn != null) {
@@ -568,7 +598,7 @@ object Win32DwmUxThemeBridge {
                     val w = rc.right - rc.left
                     if (hr >= 0 && w in 20..320) {
                         cachedCaptionButtonBoundsWidthByHwnd[cacheKey] = w
-                        return w
+                        return@withLock w
                     }
                 }
             }
@@ -577,7 +607,7 @@ object Win32DwmUxThemeBridge {
         if (hwnd != null) {
             cachedCaptionButtonBoundsWidthByHwnd[cacheKey] = fallback
         }
-        return fallback
+        fallback
     }
 
     /**
@@ -598,6 +628,19 @@ object Win32DwmUxThemeBridge {
         return requestedExtendTopPx
     }
 
+    internal fun resolveCornerPreference(kind: Win32TitleBarKind, doNotRound: Boolean): Int =
+        if (doNotRound) DWMWCP_DONOTROUND else kind.win11CornerPreference
+
+    internal fun lastAppliedDoNotRound(hwnd: HWND): Boolean? = bridgeLock.withLock {
+        lastBackdropAppliedByHwnd[hwnd.toLong()]?.doNotRound
+    }
+
+    internal fun invalidateWindowDwmState(hwnd: HWND?) = bridgeLock.withLock {
+        if (hwnd != null) {
+            lastBackdropAppliedByHwnd.remove(hwnd.toLong())
+        }
+    }
+
     /**
      * Applies DWM dark mode, Windows 11 corner preference, Windows 11 Mica/Acrylic backdrop,
      * and `DwmExtendFrameIntoClientArea` for [hwnd].
@@ -607,8 +650,9 @@ object Win32DwmUxThemeBridge {
         isToolWindow: Boolean = false,
         extendTopPx: Int,
         isDark: Boolean = isSystemDarkTheme(),
-        kind: Win32TitleBarKind = if (isToolWindow) Win32TitleBarKind.TOOL_WINDOW else Win32TitleBarKind.STANDARD_WINDOW
-    ) {
+        kind: Win32TitleBarKind = if (isToolWindow) Win32TitleBarKind.TOOL_WINDOW else Win32TitleBarKind.STANDARD_WINDOW,
+        doNotRound: Boolean = false
+    ) = bridgeLock.withLock {
         val colorPrevalence = isDwmColorPrevalenceEnabled()
         val pal = resolveTitleBarPalette(
             hwnd = hwnd,
@@ -619,19 +663,22 @@ object Win32DwmUxThemeBridge {
         val gen = pal.generation
         val effectiveTopPx = resolveEffectiveExtendTopMarginPx(extendTopPx, pal)
         val hwndKey = hwnd.toLong()
-        val newState: Long = (effectiveTopPx and 0xFFFF).toLong() or
-            (if (isDark) (1L shl 16) else 0L) or
-            (if (isToolWindow) (1L shl 17) else 0L) or
-            ((kind.ordinal and 0x7).toLong() shl 18) or
-            (if (colorPrevalence) (1L shl 21) else 0L) or
-            (if (pal.useTransparentDwmBackdrop) (1L shl 22) else 0L) or
-            (if (pal.dwmDrawsCaptionButtons) (1L shl 23) else 0L) or
-            (if (pal.hasAccentColorOnTitleBar) (1L shl 24) else 0L) or
-            ((gen.ordinal and 0x7).toLong() shl 25) or
-            ((pal.captionBgColor.toLong() and 0xFFFFFFL) shl 28) or
-            ((max(0, extendTopPx) and 0x7FF).toLong() shl 52)
+        val newState = DwmAppliedState(
+            effectiveTopPx = effectiveTopPx,
+            requestedExtendTopPx = max(0, extendTopPx),
+            isDark = isDark,
+            isToolWindow = isToolWindow,
+            kind = kind,
+            colorPrevalence = colorPrevalence,
+            useTransparentDwmBackdrop = pal.useTransparentDwmBackdrop,
+            dwmDrawsCaptionButtons = pal.dwmDrawsCaptionButtons,
+            hasAccentColorOnTitleBar = pal.hasAccentColorOnTitleBar,
+            generation = gen,
+            captionBgColor = pal.captionBgColor,
+            doNotRound = doNotRound
+        )
         if (lastBackdropAppliedByHwnd[hwndKey] == newState) {
-            return
+            return@withLock
         }
         lastBackdropAppliedByHwnd[hwndKey] = newState
 
@@ -646,7 +693,7 @@ object Win32DwmUxThemeBridge {
 
                 if (gen == Win32VisualStyleGeneration.WIN11_MICA_FLUENT) {
                     val cornerPref = alloc<IntVar>()
-                    cornerPref.value = kind.win11CornerPreference
+                    cornerPref.value = resolveCornerPreference(kind, doNotRound)
                     setAttr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPref.ptr, sizeOf<IntVar>().toUInt())
 
                     val useBackdrop = pal.useTransparentDwmBackdrop && extendTopPx > 0 && !colorPrevalence
@@ -659,15 +706,23 @@ object Win32DwmUxThemeBridge {
         extendFrameIntoClientArea(hwnd, left = 0, right = 0, top = effectiveTopPx, bottom = 0)
     }
 
-    fun applyWindowCornerPreference(hwnd: HWND, doNotRound: Boolean) = memScoped {
-        ensureModulesLoaded()
-        val setAttr = dwmSetWindowAttributeFn ?: return@memScoped
-        val cornerPref = alloc<IntVar>()
-        cornerPref.value = if (doNotRound) DWMWCP_DONOTROUND else DWMWCP_ROUND
-        setAttr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPref.ptr, sizeOf<IntVar>().toUInt())
+    fun applyWindowCornerPreference(hwnd: HWND, doNotRound: Boolean) {
+        val setAttr = bridgeLock.withLock {
+            val hwndKey = hwnd.toLong()
+            lastBackdropAppliedByHwnd[hwndKey]?.let { prev ->
+                lastBackdropAppliedByHwnd[hwndKey] = prev.copy(doNotRound = doNotRound)
+            }
+            ensureModulesLoaded()
+            dwmSetWindowAttributeFn
+        } ?: return
+        memScoped {
+            val cornerPref = alloc<IntVar>()
+            cornerPref.value = if (doNotRound) DWMWCP_DONOTROUND else DWMWCP_DEFAULT
+            setAttr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPref.ptr, sizeOf<IntVar>().toUInt())
+        }
     }
 
-    fun clearCachedHwndState(hwnd: HWND?) {
+    fun clearCachedHwndState(hwnd: HWND?) = bridgeLock.withLock {
         cachedVisualStyleGeneration = null
         cachedDwmCompositionEnabled = null
         cachedUxThemeActive = null
@@ -705,8 +760,8 @@ object Win32DwmUxThemeBridge {
     /**
      * Queries whether Windows is currently using Dark Mode (`AppsUseLightTheme == 0`).
      */
-    fun isSystemDarkTheme(): Boolean {
-        cachedSystemDarkTheme?.let { return it }
+    fun isSystemDarkTheme(): Boolean = bridgeLock.withLock {
+        cachedSystemDarkTheme?.let { return@withLock it }
         val resolved = run {
             val appsLight = readHkcuDword(
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -725,19 +780,19 @@ object Win32DwmUxThemeBridge {
             false
         }
         cachedSystemDarkTheme = resolved
-        return resolved
+        resolved
     }
 
     /**
      * Returns `true` when the user has enabled *"Show accent color on title bars and window borders"*
      * in Windows Personalization settings (`HKCU\Software\Microsoft\Windows\DWM\ColorPrevalence == 1`).
      */
-    fun isDwmColorPrevalenceEnabled(): Boolean {
-        cachedColorPrevalence?.let { return it }
+    fun isDwmColorPrevalenceEnabled(): Boolean = bridgeLock.withLock {
+        cachedColorPrevalence?.let { return@withLock it }
         val cp = readHkcuDword("Software\\Microsoft\\Windows\\DWM", "ColorPrevalence")
         val resolved = cp != null && cp != 0u
         cachedColorPrevalence = resolved
-        return resolved
+        resolved
     }
 
     /**
@@ -745,11 +800,11 @@ object Win32DwmUxThemeBridge {
      * reading `AccentColor` (or `AccentColorInactive` when `[active] == false`) on Windows 10/11
      * and `ColorizationColor` / `DwmGetColorizationColor` on Windows Vista/7/8.
      */
-    fun queryDwmAccentColor(active: Boolean = true): UInt? {
+    fun queryDwmAccentColor(active: Boolean = true): UInt? = bridgeLock.withLock {
         if (active) {
-            if (cachedAccentColorActiveResolved) return cachedAccentColorActive
+            if (cachedAccentColorActiveResolved) return@withLock cachedAccentColorActive
         } else {
-            if (cachedAccentColorInactiveResolved) return cachedAccentColorInactive
+            if (cachedAccentColorInactiveResolved) return@withLock cachedAccentColorInactive
         }
 
         val resolved: UInt? = run {
@@ -779,12 +834,14 @@ object Win32DwmUxThemeBridge {
             cachedAccentColorInactive = resolved
             cachedAccentColorInactiveResolved = true
         }
-        return resolved
+        resolved
     }
 
     private fun queryDwmApiColorizationArgb(): UInt? = memScoped {
-        ensureModulesLoaded()
-        val fn = dwmGetColorizationColorFn ?: return@memScoped null
+        val fn = bridgeLock.withLock {
+            ensureModulesLoaded()
+            dwmGetColorizationColorFn
+        } ?: return@memScoped null
         val color = alloc<DWORDVar>()
         val opaque = alloc<BOOLVar>()
         if (fn(color.ptr, opaque.ptr) >= 0) color.value else null
@@ -833,6 +890,139 @@ object Win32DwmUxThemeBridge {
     fun colorRefRgb(r: Int, g: Int, b: Int): UInt =
         ((r and 0xFF) or ((g and 0xFF) shl 8) or ((b and 0xFF) shl 16)).toUInt()
 
+    fun colorRefToRgba(colorRef: UInt, alpha: Int = 255): RgbaColor = RgbaColor(
+        r = (colorRef and 0xFFu).toInt(),
+        g = ((colorRef shr 8) and 0xFFu).toInt(),
+        b = ((colorRef shr 16) and 0xFFu).toInt(),
+        a = alpha.coerceIn(0, 255)
+    )
+
+    internal data class ChromeSurfaceColors(
+        val background: RgbaColor,
+        val border: RgbaColor,
+        val text: RgbaColor
+    )
+
+    private const val TMT_BORDERCOLOR_PROP: Int = 3801
+    private const val TMT_FILLCOLOR_PROP: Int = 3802
+    private const val TMT_TEXTCOLOR_PROP: Int = 3803
+
+    private fun queryThemeColorProp(
+        hwnd: HWND?,
+        classList: String,
+        partId: Int,
+        stateId: Int,
+        propId: Int
+    ): UInt? = memScoped {
+        val fn = bridgeLock.withLock {
+            ensureModulesLoaded()
+            getThemeColorFn
+        } ?: return@memScoped null
+        val hTheme = obtainThemeHandle(hwnd, classList) ?: return@memScoped null
+        val outColor = alloc<DWORDVar>()
+        if (fn(hTheme, partId, stateId, propId, outColor.ptr) >= 0) {
+            outColor.value and 0x00FFFFFFu
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Resolves live OS chrome surface, border, and foreground colors by querying `uxtheme.dll!GetThemeColor`,
+     * `GetSysColor` (`COLOR_3DFACE` / `COLOR_WINDOW` / `COLOR_BTNSHADOW` / `COLOR_WINDOWTEXT`), and
+     * DWM personalization palette (`resolveTitleBarPalette`) for the active Windows visual generation.
+     */
+    internal fun resolveChromeSurfaceColors(
+        hwnd: HWND?,
+        dark: Boolean,
+        uxClassBase: String = "WINDOW",
+        partId: Int = WP_CAPTION,
+        stateId: Int = CS_ACTIVE
+    ): ChromeSurfaceColors = bridgeLock.withLock {
+        val sysFace = GetSysColor(COLOR_3DFACE)
+        val sysWindow = GetSysColor(COLOR_WINDOW)
+        val sysText = GetSysColor(COLOR_WINDOWTEXT)
+        val sysBorder = GetSysColor(COLOR_BTNSHADOW)
+        val sysIsDark = computeColorRefLuminance(sysFace) < 0.45f
+
+        val themeList = resolveExplorerClassList(uxClassBase, dark)
+        val uxBg = if (isUxThemeActive()) {
+            queryThemeColorProp(hwnd, themeList, partId, stateId, TMT_FILLCOLOR_PROP)
+                ?.takeIf { (computeColorRefLuminance(it) < 0.45f) == dark }
+        } else {
+            null
+        }
+        val uxBorder = if (isUxThemeActive()) {
+            queryThemeColorProp(hwnd, themeList, partId, stateId, TMT_BORDERCOLOR_PROP)
+                ?.takeIf { !dark || computeColorRefLuminance(it) < 0.55f }
+        } else {
+            null
+        }
+        val uxText = if (isUxThemeActive()) {
+            queryThemeColorProp(hwnd, themeList, partId, stateId, TMT_TEXTCOLOR_PROP)
+                ?.takeIf { (computeColorRefLuminance(it) >= 0.45f) == dark }
+        } else {
+            null
+        }
+
+        val palette = resolveTitleBarPalette(
+            hwnd = hwnd,
+            isWindowActive = true,
+            isToolWindow = false,
+            isDark = dark,
+            colorPrevalence = false
+        )
+
+        val bgRef = when {
+            uxBg != null -> uxBg
+            sysIsDark == dark -> if (uxClassBase == "STATUS") sysFace else sysWindow.takeIf { !dark && uxClassBase == "WINDOW" } ?: sysFace
+            else -> palette.captionBgColor
+        }
+        val textRef = when {
+            uxText != null -> uxText
+            sysIsDark == dark -> sysText
+            else -> palette.captionTextColor
+        }
+        val borderRef = when {
+            uxBorder != null -> uxBorder
+            sysIsDark == dark -> sysBorder
+            else -> palette.bottomBorderColor ?: palette.componentBorderColor
+        }
+        ChromeSurfaceColors(
+            background = colorRefToRgba(bgRef),
+            border = colorRefToRgba(borderRef),
+            text = colorRefToRgba(textRef)
+        )
+    }
+
+    /**
+     * Resolves a live OS `COLORREF` (`0x00BBGGRR`) for split-pane / separator dividers from
+     * `GetSysColor(COLOR_BTNSHADOW)` / `GetThemeColor` / active DWM palette.
+     */
+    internal fun resolveDividerColorRef(hwnd: HWND?, dark: Boolean): UInt = bridgeLock.withLock {
+        val sysFace = GetSysColor(COLOR_3DFACE)
+        val sysShadow = GetSysColor(COLOR_BTNSHADOW)
+        val sysIsDark = computeColorRefLuminance(sysFace) < 0.45f
+        if (sysIsDark == dark) {
+            return@withLock sysShadow
+        }
+        if (isUxThemeActive()) {
+            val themeList = resolveExplorerClassList("WINDOW", dark)
+            val uxBorder = queryThemeColorProp(hwnd, themeList, WP_CAPTION, CS_ACTIVE, TMT_BORDERCOLOR_PROP)
+            if (uxBorder != null && (!dark || computeColorRefLuminance(uxBorder) < 0.55f)) {
+                return@withLock uxBorder
+            }
+        }
+        val palette = resolveTitleBarPalette(
+            hwnd = hwnd,
+            isWindowActive = true,
+            isToolWindow = false,
+            isDark = dark,
+            colorPrevalence = false
+        )
+        palette.bottomBorderColor ?: palette.componentBorderColor
+    }
+
     /**
      * Computes perceived luminance (`0.0..1.0`) of a GDI `COLORREF` (`0x00BBGGRR`) so foreground
      * text and caption button icons automatically choose white vs. dark text on accented titlebars.
@@ -856,10 +1046,10 @@ object Win32DwmUxThemeBridge {
         isDark: Boolean = isSystemDarkTheme(),
         colorPrevalence: Boolean = isDwmColorPrevalenceEnabled() && (isDark == isSystemDarkTheme()),
         accentColorRef: UInt? = queryDwmAccentColor(isWindowActive)
-    ): Win32TitleBarThemePalette {
+    ): Win32TitleBarThemePalette = bridgeLock.withLock {
         val nativeBtnClusterW = queryDwmCaptionButtonBoundsWidth(hwnd, isToolWindow, kind)
         val paletteKey = "${hwnd?.toLong() ?: 0L}|$isWindowActive|$isToolWindow|${kind.ordinal}|${generation.ordinal}|$isDark|$colorPrevalence|${accentColorRef ?: 0u}|$nativeBtnClusterW"
-        cachedTitleBarPaletteByKey[paletteKey]?.let { return it }
+        cachedTitleBarPaletteByKey[paletteKey]?.let { return@withLock it }
 
         val singleBtnW = kind.defaultCaptionButtonWidthPx
         val allowDwmButtons = kind == Win32TitleBarKind.STANDARD_WINDOW && !isToolWindow
@@ -1105,21 +1295,23 @@ object Win32DwmUxThemeBridge {
             }
         }
         cachedTitleBarPaletteByKey[paletteKey] = resolved
-        return resolved
+        resolved
     }
 
-    private fun obtainThemeHandle(hwnd: HWND?, classList: String): COpaquePointer? = memScoped {
+    private fun obtainThemeHandle(hwnd: HWND?, classList: String): COpaquePointer? = bridgeLock.withLock {
         val key = "${hwnd?.toLong() ?: 0L}|$classList"
-        cachedThemeHandles[key]?.let { return@memScoped it }
+        cachedThemeHandles[key]?.let { return@withLock it }
         ensureModulesLoaded()
-        val openTheme = openThemeDataFn ?: return@memScoped null
-        val primaryTheme = openTheme(hwnd, classList.wcstr.ptr)
-        val hTheme = primaryTheme ?: if (classList.contains("::")) {
-            val baseClass = classList.substringAfterLast("::")
-            openTheme(hwnd, baseClass.wcstr.ptr)
-        } else {
-            null
-        } ?: return@memScoped null
+        val openTheme = openThemeDataFn ?: return@withLock null
+        val hTheme = memScoped {
+            val primaryTheme = openTheme(hwnd, classList.wcstr.ptr)
+            primaryTheme ?: if (classList.contains("::")) {
+                val baseClass = classList.substringAfterLast("::")
+                openTheme(hwnd, baseClass.wcstr.ptr)
+            } else {
+                null
+            }
+        } ?: return@withLock null
         cachedThemeHandles[key] = hTheme
         hTheme
     }
@@ -1142,9 +1334,11 @@ object Win32DwmUxThemeBridge {
         kind: Win32TitleBarKind = if (isToolWindow) Win32TitleBarKind.TOOL_WINDOW else Win32TitleBarKind.STANDARD_WINDOW
     ): Boolean = memScoped {
         if (hdc == null) return@memScoped false
-        ensureModulesLoaded()
-        val drawThemeBg = drawThemeBackgroundFn ?: return@memScoped false
-        val hTheme = obtainThemeHandle(hwnd, "WINDOW") ?: return@memScoped false
+        val (drawThemeBg, hTheme) = bridgeLock.withLock {
+            ensureModulesLoaded()
+            drawThemeBackgroundFn to obtainThemeHandle(hwnd, "WINDOW")
+        }
+        if (drawThemeBg == null || hTheme == null) return@memScoped false
         val rc = alloc<RECT>()
         rc.left = 0
         rc.top = 0
@@ -1170,9 +1364,11 @@ object Win32DwmUxThemeBridge {
         bottom: Int
     ): Boolean = memScoped {
         if (hdc == null) return@memScoped false
-        ensureModulesLoaded()
-        val drawThemeBg = drawThemeBackgroundFn ?: return@memScoped false
-        val hTheme = obtainThemeHandle(hwnd, "WINDOW") ?: return@memScoped false
+        val (drawThemeBg, hTheme) = bridgeLock.withLock {
+            ensureModulesLoaded()
+            drawThemeBackgroundFn to obtainThemeHandle(hwnd, "WINDOW")
+        }
+        if (drawThemeBg == null || hTheme == null) return@memScoped false
         val rc = alloc<RECT>()
         rc.left = left
         rc.top = top
@@ -1191,9 +1387,11 @@ object Win32DwmUxThemeBridge {
         subAppOverride: String? = null
     ): Boolean = memScoped {
         if (hwnd == null) return@memScoped false
-        ensureModulesLoaded()
-        Win32WinMain.allowDarkModeForWindow(hwnd, isDark)
-        val setWindowTheme = setWindowThemeFn ?: return@memScoped false
+        val setWindowTheme = bridgeLock.withLock {
+            ensureModulesLoaded()
+            Win32WinMain.allowDarkModeForWindow(hwnd, isDark)
+            setWindowThemeFn
+        } ?: return@memScoped false
         val subAppName = subAppOverride ?: run {
             val classBuf = allocArray<WCHARVar>(64)
             val len = GetClassNameW(hwnd, classBuf, 64)
@@ -1320,11 +1518,13 @@ object Win32DwmUxThemeBridge {
         val w = right - left
         val h = bottom - top
         if (w <= 0 || h <= 0) return false
-        ensureModulesLoaded()
 
         return memScoped {
-            val drawThemeBg = drawThemeBackgroundFn ?: return@memScoped false
-            val hTheme = obtainThemeHandle(hwnd, classList) ?: return@memScoped false
+            val (drawThemeBg, hTheme) = bridgeLock.withLock {
+                ensureModulesLoaded()
+                drawThemeBackgroundFn to obtainThemeHandle(hwnd, classList)
+            }
+            if (drawThemeBg == null || hTheme == null) return@memScoped false
             val rc = alloc<RECT>()
             rc.left = left
             rc.top = top
@@ -1358,12 +1558,12 @@ object Win32DwmUxThemeBridge {
         stateId: Int,
         width: Int,
         height: Int
-    ): IntArray? {
-        if (width <= 0 || height <= 0) return null
+    ): IntArray? = bridgeLock.withLock {
+        if (width <= 0 || height <= 0) return@withLock null
         ensureModulesLoaded()
-        val hTheme = obtainThemeHandle(hwnd, classList) ?: return null
-        val sprite = obtainOrRenderBaseControlSprite(classList, hTheme, partId, stateId, width, height) ?: return null
-        return unpackSpriteToStraightArgb(sprite)
+        val hTheme = obtainThemeHandle(hwnd, classList) ?: return@withLock null
+        val sprite = obtainOrRenderBaseControlSprite(classList, hTheme, partId, stateId, width, height) ?: return@withLock null
+        unpackSpriteToStraightArgb(sprite)
     }
 
     private fun obtainOrRenderBaseControlSprite(

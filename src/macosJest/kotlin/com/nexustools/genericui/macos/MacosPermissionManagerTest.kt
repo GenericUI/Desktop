@@ -59,7 +59,7 @@ val macosPermissionManagerSuite: JestSuiteNode = jestSuite("MacosPermissionManag
         expect(clipboard.isDisposed).toBe(true)
 
         val wakeLock = factory.createScreenWakeLock()
-        wakeLock.acquire("macOS Display Lock", com.nexustools.genericui.system.WakeLockKind.FULL_DISPLAY)
+        wakeLock.acquire("macOS Display Lock", com.nexustools.genericui.system.WakeLockKind.SCREEN_BRIGHT)
         expect(wakeLock.isHeld).toBe(true)
         wakeLock.acquire("macOS CPU Lock", com.nexustools.genericui.system.WakeLockKind.PARTIAL_CPU)
         expect(wakeLock.isHeld).toBe(true)

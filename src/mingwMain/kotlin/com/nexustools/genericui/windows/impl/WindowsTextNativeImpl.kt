@@ -42,7 +42,7 @@ import platform.windows.WS_VISIBLE
  * Retained Win32 implementation for typography (`Text`, `Label`, `H1`..`H6` -> `"Static"`),
  * hyperlinks (`A` -> `"SysLink"` with `NM_CLICK`), and badges (`Badge` -> `"GenericUIBadgeW"`).
  */
-class WindowsTextNativeImpl(
+internal class WindowsTextNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("Static"),
     tagName: String = "span",
     classPrefix: String = ""

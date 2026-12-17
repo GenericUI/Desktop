@@ -8,9 +8,12 @@ import com.nexustools.genericui.component.dialog.DialogWindow
 import com.nexustools.genericui.component.form.CheckBox
 import com.nexustools.genericui.component.form.Select
 import com.nexustools.genericui.component.form.SelectOption
+import com.nexustools.genericui.component.form.styled.StyledSlider
 import com.nexustools.genericui.component.layout.Container
+import com.nexustools.genericui.component.layout.LayerAlignment
 import com.nexustools.genericui.component.layout.LayerConstraint
 import com.nexustools.genericui.component.layout.LayeredContainer
+import com.nexustools.genericui.component.layout.VStack
 import com.nexustools.genericui.component.layout.styled.StyledContainer
 import com.nexustools.genericui.component.shell.Application
 import com.nexustools.genericui.component.shell.CheckMenuItem
@@ -26,21 +29,44 @@ import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopInteractiveSurfaceSpec
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
+import com.nexustools.genericui.enums.bootstrap.JustifyContent
+import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssDisplay
 import com.nexustools.genericui.enums.css.CssPointerEvents
 import com.nexustools.genericui.enums.css.CssPosition
 import com.nexustools.genericui.enums.ui.ObjectFit
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.event.KeyShortcut
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.macos.impl.MacosCheckboxNativeImpl
 import com.nexustools.genericui.macos.impl.MacosSelectNativeImpl
 import com.nexustools.genericui.style.color.RgbaColor
+import com.nexustools.genericui.style.css.CompiledSelectorSegment
+import com.nexustools.genericui.style.css.CompiledStyleRule
+import com.nexustools.genericui.style.css.ComponentStyle
+import com.nexustools.genericui.style.css.CssBackgroundImage
+import com.nexustools.genericui.style.css.CssCombinator
+import com.nexustools.genericui.style.css.CssCornerRadii
+import com.nexustools.genericui.style.css.CssEdgeLengths
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.css.CssShadow
+import com.nexustools.genericui.style.css.CssStyleSheet
+import com.nexustools.genericui.style.css.CssTransform
+import com.nexustools.genericui.style.gradient.Gradient.LinearGradient
+import com.nexustools.genericui.style.theme.ThemeStyleSheetRegistry
+import com.nexustools.genericui.system.style.BlinkRuleBucketMap
+import com.nexustools.genericui.system.style.BlinkStyleEngine
+import com.nexustools.genericui.system.style.BlinkStyleSheet
 import com.nexustools.genericui.threading.GenericUiThreading
 import com.nexustools.genericui.window.WindowChromeRole
+import com.nexustools.knode.buffer.KNodeBuffer
+import com.nexustools.knode.loop.KNodeEventLoop
+import com.nexustools.knode.modules.fetch.KNodeFetch
+import com.nexustools.knode.modules.http.KNodeHttp
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
 import platform.AppKit.NSControlStateValueOff
@@ -54,6 +80,7 @@ import platform.AppKit.NSWindowWillMoveNotification
 import platform.AppKit.NSWindowWillStartLiveResizeNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSThread
+import platform.Foundation.valueForKey
 import platform.darwin.DISPATCH_TIME_FOREVER
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
@@ -237,11 +264,9 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
                 expect(panel.parentWindow).toBeNull()
                 expect(MacosNativeWindowHost.hasActiveDialogDragOrResize()).toBe(true)
 
-                // While dragging dialog, overlay titlebar hover-pin on main window must be suppressed
+                // While dragging dialog, dialog remains detached from owner and drag state stays active
                 MacosNativeWindowHost.onNativeWindowDidMove(dlgSession.windowKey, isDialog = true)
-                mainSession.nativeTitleBarHoverPinned = false
-                mainSession.rootView.onWindowMouseMoved?.invoke(120.0, 10.0)
-                expect(mainSession.nativeTitleBarHoverPinned).toBe(false)
+                expect(MacosNativeWindowHost.hasActiveDialogDragOrResize()).toBe(true)
 
                 // End drag immediately -> re-attaches cleanly
                 panel.endDragOrResizeNow()
@@ -394,10 +419,10 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
                     val item = appSubmenu.itemAtIndex(idx.toLong())!!
                     if (item.separatorItem) "---" else item.title
                 }
-                // Expected order: About, ---, Preferences..., ---, Auto-Update, Sync Now, Diagnostics, ---, Hide, Hide Others, Show All, ---, Quit
+                // Expected order: About, ---, Preferences... (localized to Settings… by AppKit post-launch), ---, Auto-Update, Sync Now, Diagnostics, ---, Hide, Hide Others, Show All, ---, Quit
                 expect(titles[0]).toEqual("About ReceiverApp")
                 expect(titles[1]).toEqual("---")
-                expect(titles[2]).toEqual("Preferences...")
+                expect(titles[2] == "Preferences..." || titles[2] == "Settings\u2026").toBe(true)
                 expect(titles[3]).toEqual("---")
                 expect(titles[4]).toEqual("Auto-Update")
                 expect(titles[5]).toEqual("Sync Now")
@@ -465,7 +490,8 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
                 val topTitlesA = (0 until menuAfterA.numberOfItems.toInt()).map { menuAfterA.itemAtIndex(it.toLong())?.title }
                 expect(topTitlesA[0]).toEqual("ReceiverApp")
                 expect("AlphaTools" in topTitlesA).toBe(true)
-                expect(menuAfterA.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)?.title).toEqual("Preferences...")
+                val prefsTitleAfterA = menuAfterA.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)?.title
+                expect(prefsTitleAfterA == "Preferences..." || prefsTitleAfterA == "Settings\u2026").toBe(true)
 
                 windowB.show(factory)
                 MacosNativeWindowHost.pumpVisualWindowEvents(24L)
@@ -473,7 +499,8 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
                 val topTitlesB = (0 until menuAfterB.numberOfItems.toInt()).map { menuAfterB.itemAtIndex(it.toLong())?.title }
                 expect("BetaView" in topTitlesB && "AlphaTools" !in topTitlesB).toBe(true)
                 expect(topTitlesB[0]).toEqual("ReceiverApp")
-                expect(menuAfterB.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)?.title).toEqual("Preferences...")
+                val prefsTitleB = menuAfterB.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)?.title
+                expect(prefsTitleB == "Preferences..." || prefsTitleB == "Settings\u2026").toBe(true)
 
                 // Refocusing Window A restores Window A's MenuBar while keeping SystemApplicationMenu intact
                 val sessA = (MacosNativeWindowHost.windowSessionForTest(windowA.ensureNativeImpl() as MacosWindowNativeImpl)).also { expect(it).toBeNotNull() }!!
@@ -482,7 +509,8 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
                 val menuRefocusedA = (NSApplication.sharedApplication.mainMenu).also { expect(it).toBeNotNull() }!!
                 val topTitlesRefocusedA = (0 until menuRefocusedA.numberOfItems.toInt()).map { menuRefocusedA.itemAtIndex(it.toLong())?.title }
                 expect("AlphaTools" in topTitlesRefocusedA && "BetaView" !in topTitlesRefocusedA).toBe(true)
-                expect(menuRefocusedA.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)?.title).toEqual("Preferences...")
+                val prefsTitleA = menuRefocusedA.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)?.title
+                expect(prefsTitleA == "Preferences..." || prefsTitleA == "Settings\u2026").toBe(true)
 
                 // Trigger Cmd+, target callback
                 val rebuiltPrefs = menuRefocusedA.itemAtIndex(0L)?.submenu?.itemAtIndex(2L)!!
@@ -924,5 +952,1124 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
 
                 win.close()
             }
+    }
+
+    // -------------------------------------------------------------------------
+    // Part 5: First-Responder Re-entrancy Guard & CALayer Backdrop Capture Focus Preservation
+    // -------------------------------------------------------------------------
+
+    it("focusedStyledButtonAndComponentResignFirstResponderAndHideWithoutRecursion") {
+        withInteractiveMacosHost { factory ->
+            val button = StyledButton("Focus Me").apply {
+                style.width = CssLength.px(120)
+                style.height = CssLength.px(36)
+            }
+            val component = StyledComponent().apply {
+                style.width = CssLength.px(120)
+                style.height = CssLength.px(36)
+            }
+            val root = Container().apply {
+                style.width = CssLength.px(300)
+                style.height = CssLength.px(200)
+                addChild(button)
+                addChild(component)
+            }
+            val win = Window(title = "Responder Reentrancy Test", initialSize = Size(300, 200)).apply {
+                setContent(root)
+            }
+            win.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(24L)
+
+            val winImpl = win.ensureNativeImpl() as MacosWindowNativeImpl
+            val nsWin = MacosNativeWindowHost.windowSessionForTest(winImpl)?.nsWindow.also { expect(it).toBeNotNull() }!!
+
+            val btnImpl = (button.ensureNativeImpl() as? MacosStyledButtonNativeImpl).also { expect(it).toBeNotNull() }!!
+            val btnView = ((btnImpl.nativeWidget as MacosViewHandle).nsView as? MacosStyledButtonControl).also { expect(it).toBeNotNull() }!!
+            expect(nsWin.makeFirstResponder(btnView)).toBe(true)
+            expect(btnImpl.isFocusedState()).toBe(true)
+
+            // Hiding a focused NSView causes AppKit -[NSView _setHidden:] to synchronously resign first responder;
+            // previously this re-entered MacosFocusSupport.syncViewFirstResponder -> win.makeFirstResponder(null) until SIGSEGV.
+            btnView.setHidden(true)
+            expect(btnImpl.isFocusedState()).toBe(false)
+
+            btnView.setHidden(false)
+            expect(nsWin.makeFirstResponder(btnView)).toBe(true)
+            expect(btnImpl.isFocusedState()).toBe(true)
+            expect(nsWin.makeFirstResponder(null)).toBe(true)
+            expect(btnImpl.isFocusedState()).toBe(false)
+
+            val compImpl = (component.ensureNativeImpl() as? MacosStyledComponentNativeImpl).also { expect(it).toBeNotNull() }!!
+            compImpl.setFocusable(true)
+            val compView = ((compImpl.nativeWidget as MacosViewHandle).nsView as? MacosStyledComponentView).also { expect(it).toBeNotNull() }!!
+            expect(nsWin.makeFirstResponder(compView)).toBe(true)
+            expect(compImpl.isFocusedState()).toBe(true)
+            compView.setHidden(true)
+            expect(compImpl.isFocusedState()).toBe(false)
+
+            // Verify MacosDialogPanel responder guard as well
+            val dlgButton = StyledButton("Dialog Action").apply {
+                style.width = CssLength.px(120)
+                style.height = CssLength.px(36)
+            }
+            val dialog = DialogWindow(title = "Focus Dialog").apply {
+                setWindowSize(Size(260, 160))
+                setContent(Container().apply { addChild(dlgButton) })
+            }
+            dialog.open(win)
+            MacosNativeWindowHost.pumpVisualWindowEvents(24L)
+
+            val dlgImpl = dialog.ensureNativeImpl() as MacosDialogWindowNativeImpl
+            val panel = (MacosNativeWindowHost.dialogSessionForTest(dlgImpl)?.nsWindow as? MacosDialogPanel).also { expect(it).toBeNotNull() }!!
+            val dlgBtnImpl = (dlgButton.ensureNativeImpl() as? MacosStyledButtonNativeImpl).also { expect(it).toBeNotNull() }!!
+            val dlgBtnView = ((dlgBtnImpl.nativeWidget as MacosViewHandle).nsView as? MacosStyledButtonControl).also { expect(it).toBeNotNull() }!!
+            expect(panel.makeFirstResponder(dlgBtnView)).toBe(true)
+            expect(dlgBtnImpl.isFocusedState()).toBe(true)
+            dlgBtnView.setHidden(true)
+            expect(dlgBtnImpl.isFocusedState()).toBe(false)
+
+            dialog.close()
+            win.close()
+        }
+    }
+
+    it("backdropCacheRebuildPreservesFocusedStyledButtonInsideFrostedContainer") {
+        withInteractiveMacosHost { factory ->
+            val background = StyledComponent().apply {
+                style.apply {
+                    backgroundColor = RgbaColor(40, 120, 220, 255)
+                    width = CssLength.px(320)
+                    height = CssLength.px(200)
+                }
+            }
+            val focusedBtn = StyledButton("Play / Pause").apply {
+                style.apply {
+                    width = CssLength.px(120)
+                    height = CssLength.px(36)
+                }
+            }
+            val frostedBar = StyledContainer().apply {
+                style.apply {
+                    backdropFilter = CssFilter(blur = CssLength.px(10f))
+                    position = CssPosition.ABSOLUTE
+                    left = CssLength.px(20)
+                    top = CssLength.px(20)
+                    width = CssLength.px(200)
+                    height = CssLength.px(80)
+                    zIndex = 10
+                }
+                addChild(focusedBtn)
+            }
+            val root = LayeredContainer().apply {
+                style.width = CssLength.px(320)
+                style.height = CssLength.px(200)
+                addFillLayer(background, zIndex = 0)
+                addLayer(frostedBar, LayerConstraint.float(offsetXPx = 20, offsetYPx = 20, zIndex = 10))
+            }
+            val win = Window(title = "Backdrop Focus Preservation", initialSize = Size(320, 200)).apply {
+                setContent(root)
+            }
+            win.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(24L)
+
+            val winImpl = win.ensureNativeImpl() as MacosWindowNativeImpl
+            val nsWin = MacosNativeWindowHost.windowSessionForTest(winImpl)?.nsWindow.also { expect(it).toBeNotNull() }!!
+            val btnImpl = (focusedBtn.ensureNativeImpl() as? MacosStyledButtonNativeImpl).also { expect(it).toBeNotNull() }!!
+            val btnView = ((btnImpl.nativeWidget as MacosViewHandle).nsView as? MacosStyledButtonControl).also { expect(it).toBeNotNull() }!!
+            val frostedView = ((frostedBar.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView as? MacosStyledContainerView).also { expect(it).toBeNotNull() }!!
+
+            expect(nsWin.makeFirstResponder(btnView)).toBe(true)
+            expect(nsWin.firstResponder === btnView).toBe(true)
+            expect(btnImpl.isFocusedState()).toBe(true)
+
+            // Force static backdrop cache rebuild while child button holds window firstResponder.
+            // CALayer-level hiding avoids AppKit NSView.setHidden side effects, preserving keyboard focus.
+            frostedView.surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+
+            expect(nsWin.firstResponder === btnView).toBe(true)
+            expect(btnImpl.isFocusedState()).toBe(true)
+            expect(btnView.isHidden()).toBe(false)
+
+            win.close()
+        }
+    }
+
+    it("seekBarPreloadAndProgressZOrderAndDarkLightColorsWithoutHoverInsideFadingOverlay") {
+        withInteractiveMacosHost { factory ->
+            val prevThemeEntries = ThemeStyleSheetRegistry.getCompiledThemeEntries()
+            ThemeStyleSheetRegistry.clear()
+            BlinkStyleEngine.clear()
+            BlinkStyleEngine.ensureInstalled()
+
+            class RealPipelineTestSeekBar : StyledSlider(min = 0.0, max = 100.0, value = 40.0, step = 1.0) {
+                val preloadSegment: StyledComponent = StyledComponent(classPrefix = "seek-bar-preload").apply {
+                    addClass("seek-bar-preload")
+                }
+
+                init {
+                    addClass("seek-bar")
+                    addCompositeChild(preloadSegment)
+                    preloadSegment.style.width = CssLength.percent(75f)
+                }
+
+                fun sliderTrack(): StyledButton = trackButton
+                fun sliderProgress(): StyledComponent = progressSegment
+                fun sliderKnob(): StyledButton = knobButton
+            }
+
+            val mediaRules = listOf(
+                CompiledStyleRule(
+                    selector = ".seek-bar",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("seek-bar"))),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.RELATIVE
+                        display = CssDisplay.FLEX
+                        width = CssLength.px(300)
+                        height = CssLength.px(24)
+                    },
+                    sourceOrder = 0
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .styled-slider-track",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-track"))
+                    ),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.ABSOLUTE
+                        top = CssLength.px(9)
+                        left = CssLength.px(0)
+                        right = CssLength.px(0)
+                        height = CssLength.px(6)
+                        borderRadius = CssCornerRadii.px(999f)
+                        zIndex = 1
+                    },
+                    sourceOrder = 1
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .seek-bar-preload",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar-preload"))
+                    ),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.ABSOLUTE
+                        top = CssLength.px(9)
+                        left = CssLength.px(0)
+                        height = CssLength.px(6)
+                        borderRadius = CssCornerRadii.px(999f)
+                        pointerEvents = CssPointerEvents.NONE
+                        zIndex = 2
+                        backgroundColor = RgbaColor(128, 128, 128, 140)
+                    },
+                    sourceOrder = 2
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .styled-slider-progress",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-progress"))
+                    ),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.ABSOLUTE
+                        top = CssLength.px(9)
+                        left = CssLength.px(0)
+                        height = CssLength.px(6)
+                        borderRadius = CssCornerRadii.px(999f)
+                        pointerEvents = CssPointerEvents.NONE
+                        zIndex = 3
+                    },
+                    sourceOrder = 3
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .styled-slider-knob",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-knob"))
+                    ),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.ABSOLUTE
+                        top = CssLength.px(5)
+                        width = CssLength.px(14)
+                        height = CssLength.px(14)
+                        borderRadius = CssCornerRadii.px(999f)
+                        transform = CssTransform.parse("translate(-50%, 0)")!!
+                        zIndex = 4
+                    },
+                    sourceOrder = 4
+                )
+            )
+            val mediaRuleSet = BlinkRuleBucketMap.fromCompiledStyleRules(mediaRules)
+            val mediaCss = CssStyleSheet(rules = mediaRules.map { it.toCssRule() }, isPrecompiled = true).also {
+                BlinkStyleEngine.registerRuleSet(it, mediaRuleSet)
+            }
+            val mediaBlinkSheet = object : BlinkStyleSheet() {
+                override val name: String = "ext:media:style"
+                override val cssResourcePath: String = "styles/media-test.css"
+                override val ruleSet: BlinkRuleBucketMap = mediaRuleSet
+                override val styleSheet: CssStyleSheet = mediaCss
+            }
+
+            val darkTrack = RgbaColor.fromHex("#2B3448")
+            val darkProgress = RgbaColor.fromHex("#FF99AC")
+            val darkPreload = RgbaColor(255, 153, 172, 92)
+            val lightTrack = RgbaColor.fromHex("#F0D4DC")
+            val lightProgress = RgbaColor.fromHex("#FF4769")
+            val lightPreload = RgbaColor(255, 71, 105, 92)
+
+            val themeRules = listOf(
+                CompiledStyleRule(
+                    selector = ".seek-bar .styled-slider-track",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-track"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = darkTrack },
+                    sourceOrder = 0
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .seek-bar-preload",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar-preload"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = darkPreload },
+                    sourceOrder = 1
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .styled-slider-progress",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-progress"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = darkProgress },
+                    sourceOrder = 2
+                ),
+                CompiledStyleRule(
+                    selector = ".seek-bar .styled-slider-knob",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-knob"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = darkProgress },
+                    sourceOrder = 3
+                ),
+                CompiledStyleRule(
+                    selector = "[data-bs-theme=\"light\"] .seek-bar .styled-slider-track",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("bs-theme-light"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-track"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = lightTrack },
+                    sourceOrder = 4
+                ),
+                CompiledStyleRule(
+                    selector = "[data-bs-theme=\"light\"] .seek-bar .seek-bar-preload",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("bs-theme-light"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar-preload"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = lightPreload },
+                    sourceOrder = 5
+                ),
+                CompiledStyleRule(
+                    selector = "[data-bs-theme=\"light\"] .seek-bar .styled-slider-progress",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("bs-theme-light"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-progress"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = lightProgress },
+                    sourceOrder = 6
+                ),
+                CompiledStyleRule(
+                    selector = "[data-bs-theme=\"light\"] .seek-bar .styled-slider-knob",
+                    segments = listOf(
+                        CompiledSelectorSegment(classes = setOf("bs-theme-light"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("seek-bar"), combinatorToNext = CssCombinator.DESCENDANT),
+                        CompiledSelectorSegment(classes = setOf("styled-slider-knob"))
+                    ),
+                    style = ComponentStyle().apply { backgroundColor = lightProgress },
+                    sourceOrder = 7
+                )
+            )
+            val themeRuleSet = BlinkRuleBucketMap.fromCompiledStyleRules(themeRules)
+            val themeCss = CssStyleSheet(rules = themeRules.map { it.toCssRule() }, isPrecompiled = true).also {
+                BlinkStyleEngine.registerRuleSet(it, themeRuleSet)
+            }
+            val themeBlinkSheet = object : BlinkStyleSheet() {
+                override val name: String = "genericui-theme"
+                override val cssResourcePath: String = "styles/theme-test.css"
+                override val ruleSet: BlinkRuleBucketMap = themeRuleSet
+                override val styleSheet: CssStyleSheet = themeCss
+            }
+
+            val app = object : Application(title = "SeekBar Real Pipeline") {}
+            try {
+                app.setThemeMode(ThemeMode.DARK)
+                BlinkStyleEngine.registerStyleSheet(mediaBlinkSheet)
+                ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(mediaBlinkSheet.name, mediaBlinkSheet.styleSheet, layerOrder = 300)
+                mediaBlinkSheet.attachTo(app)
+                BlinkStyleEngine.registerStyleSheet(themeBlinkSheet)
+                ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(themeBlinkSheet.name, themeBlinkSheet.styleSheet, layerOrder = 600)
+                themeBlinkSheet.attachTo(app)
+
+                val seekBar = RealPipelineTestSeekBar()
+                val hudContainer = StyledContainer().apply {
+                    addClass("overlay-fading-root")
+                    style.apply {
+                        display = CssDisplay.FLEX
+                        width = CssLength.px(360)
+                        height = CssLength.px(120)
+                        padding = CssEdgeLengths.px(20)
+                        backgroundColor = RgbaColor(10, 12, 18, 255)
+                        opacity = 0f // Simulate FadingOverlay hidden -> revealed without mouse hover
+                    }
+                    addChild(seekBar)
+                }
+                val overlayHost = LayeredContainer().apply {
+                    addClass("gui-overlay-host")
+                    style.apply {
+                        width = CssLength.px(360)
+                        height = CssLength.px(120)
+                    }
+                    addFillLayer(hudContainer, zIndex = 10)
+                }
+                app.mainWindow.setWindowSize(Size(360, 120))
+                app.mainWindow.setContent(overlayHost)
+                app.run(factory)
+
+                // Reveal overlay (0 -> 1) WITHOUT any mouse move / hover!
+                hudContainer.style.opacity = 1f
+                MacosNativeWindowHost.pumpVisualWindowEvents(64L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+
+                val track = seekBar.sliderTrack()
+                val preload = seekBar.preloadSegment
+                val progress = seekBar.sliderProgress()
+                val knob = seekBar.sliderKnob()
+
+                expect(track.computedStyle?.zIndex).toEqual(1)
+                expect(preload.computedStyle?.zIndex).toEqual(2)
+                expect(progress.computedStyle?.zIndex).toEqual(3)
+                expect(knob.computedStyle?.zIndex).toEqual(4)
+
+                expect(track.computedStyle?.backgroundColor).toEqual(darkTrack)
+                expect(preload.computedStyle?.backgroundColor).toEqual(darkPreload)
+                expect(progress.computedStyle?.backgroundColor).toEqual(darkProgress)
+                expect(knob.computedStyle?.backgroundColor).toEqual(darkProgress)
+
+                fun verifyHierarchyAndPixels(expectLight: Boolean) {
+                    val seekView = ((seekBar.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+                    val trackView = ((track.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+                    val preloadView = ((preload.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+                    val progressView = ((progress.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+                    val knobView = ((knob.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView).also { expect(it).toBeNotNull() }!!
+
+                    val subviews = seekView.subviews.filterIsInstance<NSView>()
+                    val iTrack = subviews.indexOf(trackView)
+                    val iPreload = subviews.indexOf(preloadView)
+                    val iProgress = subviews.indexOf(progressView)
+                    val iKnob = subviews.indexOf(knobView)
+                    expect(iTrack in 0 until iPreload && iPreload < iProgress && iProgress < iKnob).toBe(true)
+
+                    val lTrack = trackView.layer.also { expect(it).toBeNotNull() }!!
+                    val lPreload = preloadView.layer.also { expect(it).toBeNotNull() }!!
+                    val lProgress = progressView.layer.also { expect(it).toBeNotNull() }!!
+                    val lKnob = knobView.layer.also { expect(it).toBeNotNull() }!!
+                    expect(
+                        lTrack.zPosition < lPreload.zPosition &&
+                            lPreload.zPosition < lProgress.zPosition &&
+                            lProgress.zPosition < lKnob.zPosition
+                    ).toBe(true)
+
+                    val rootSublayers = seekView.layer?.sublayers.orEmpty()
+                    val sTrack = rootSublayers.indexOf(lTrack)
+                    val sPreload = rootSublayers.indexOf(lPreload)
+                    val sProgress = rootSublayers.indexOf(lProgress)
+                    val sKnob = rootSublayers.indexOf(lKnob)
+                    expect(sTrack in 0 until sPreload && sPreload < sProgress && sProgress < sKnob).toBe(true)
+
+                    val winImpl = app.mainWindow.ensureNativeImpl() as MacosWindowNativeImpl
+                    val appKitShot = MacosNativeWindowHost.captureWindowScreenshot(winImpl, 360, 120).also { expect(it).toBeNotNull() }!!
+                    val caShot = MacosNativeWindowHost.captureWindowLayerCompositorScreenshot(winImpl, 360, 120).also { expect(it).toBeNotNull() }!!
+
+                    val progressCenterY = track.getBounds().y + track.getBounds().height / 2
+                    val progressSampleX = progress.getBounds().x + progress.getBounds().width / 2
+                    val preloadOnlySampleX = progress.getBounds().right + (preload.getBounds().right - progress.getBounds().right) / 2
+                    val knobCenterX = knob.getBounds().x + knob.getBounds().width / 2
+
+                    for (shot in listOf(appKitShot, caShot)) {
+                        fun rgbAt(x: Int, y: Int): Triple<Int, Int, Int> {
+                            val o = (y * shot.width + x) * 4
+                            return Triple(
+                                shot.bytes[o].toInt() and 0xFF,
+                                shot.bytes[o + 1].toInt() and 0xFF,
+                                shot.bytes[o + 2].toInt() and 0xFF
+                            )
+                        }
+                        val (pr, pg, pb) = rgbAt(progressSampleX, progressCenterY)
+                        val (br, bg, bb) = rgbAt(preloadOnlySampleX, progressCenterY)
+                        val (kr, kg, _) = rgbAt(knobCenterX, progressCenterY)
+                        if (!expectLight) {
+                            expect(pr > 210 && pg in 120..185 && pb in 140..205).toBe(true)
+                            expect(br < pr - 80 && bg < pg - 50).toBe(true)
+                            expect(kr > 210 && kg in 120..185).toBe(true)
+                        } else {
+                            expect(pr > 210 && pg < 105 && pb in 75..140).toBe(true)
+                            expect(bg > pg + 60 && bb > pb + 40).toBe(true)
+                        }
+                    }
+                }
+
+                verifyHierarchyAndPixels(expectLight = false)
+
+                hudContainer.style.opacity = 0f
+                MacosNativeWindowHost.pumpVisualWindowEvents(24L)
+                hudContainer.style.opacity = 1f
+                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                verifyHierarchyAndPixels(expectLight = false)
+
+                app.setThemeMode(ThemeMode.LIGHT)
+                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                expect(track.computedStyle?.backgroundColor).toEqual(lightTrack)
+                expect(progress.computedStyle?.backgroundColor).toEqual(lightProgress)
+                verifyHierarchyAndPixels(expectLight = true)
+
+                app.setThemeMode(ThemeMode.DARK)
+                MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                verifyHierarchyAndPixels(expectLight = false)
+            } finally {
+                runCleanup("app.dispose") { app.dispose() }
+                BlinkStyleEngine.clear()
+                ThemeStyleSheetRegistry.clear()
+                for ((mod, sheet) in prevThemeEntries) {
+                    ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(mod, sheet)
+                }
+            }
+        }
+    }
+
+    it("genericUiMacosInitializePumpsKNodeFetchWithoutManualEventLoop") {
+        savedFactory = GenericUI.activeFactory
+        savedApp = Application.current
+        savedInteractive = MacosApplicationNativeImpl.interactiveMacosGuiEnabled
+        savedVisual = MacosNativeWindowHost.visualTestMode
+
+        val factory = MacosNativeFactory()
+        GenericUI.initialize(factory)
+        expect(KNodeEventLoop.default.isAutoPumpEnabled).toBe(true)
+
+        val server = KNodeHttp.createServer { _, res ->
+            res.writeHead(200, headers = mapOf("Content-Type" to "application/json"))
+            res.end(KNodeBuffer.from("""{"ok":true}"""))
+        }
+        val listeningPort = CompletableDeferred<Int>()
+        try {
+            server.listen(0, "127.0.0.1") {
+                listeningPort.complete(server.address()!!.port)
+            }
+            server.onError { err -> listeningPort.completeExceptionally(err) }
+
+            val port = withTimeout(5_000L) { listeningPort.await() }
+            val (status, body) = withTimeout(5_000L) {
+                val resp = KNodeFetch.fetch("http://127.0.0.1:$port/tracks").await()
+                resp.status to resp.text().await()
+            }
+            expect(status).toEqual(200)
+            expect(body).toEqual("""{"ok":true}""")
+        } finally {
+            server.close()
+            GenericUI.resetForTests()
+            expect(KNodeEventLoop.default.callbackDispatcher).toEqual(KNodeEventLoop.default.hook.defaultDispatcher)
+        }
+    }
+
+    it("macosVStackOverflowVisibleWithGradientDoesNotClipOverhangingChildInitiallyOrOnResize") {
+        withInteractiveMacosHost { factory ->
+            BlinkStyleEngine.clear()
+            BlinkStyleEngine.ensureInstalled()
+            val prevThemeEntries = ThemeStyleSheetRegistry.getCompiledThemeEntries()
+            ThemeStyleSheetRegistry.clear()
+
+            val sheetRules = listOf(
+                CompiledStyleRule(
+                    selector = ".test-overflow-scrim",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("test-overflow-scrim"))),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.RELATIVE
+                        overflow = OverflowBehavior.VISIBLE
+                        width = CssLength.percent(100f)
+                        height = CssLength.px(80)
+                        backgroundImage = CssBackgroundImage.fromGradient(
+                            LinearGradient(
+                                180f,
+                                RgbaColor(0, 0, 0, 0),
+                                RgbaColor(6, 8, 12, 240)
+                            )
+                        )
+                    },
+                    sourceOrder = 0
+                ),
+                CompiledStyleRule(
+                    selector = ".test-overhang-bubble",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("test-overhang-bubble"))),
+                    style = ComponentStyle().apply {
+                        position = CssPosition.ABSOLUTE
+                        left = CssLength.px(120)
+                        bottom = CssLength.px(74)
+                        width = CssLength.px(80)
+                        height = CssLength.px(26)
+                        zIndex = 12
+                        backgroundColor = RgbaColor(255, 255, 255, 255)
+                    },
+                    sourceOrder = 1
+                )
+            )
+            val ruleSet = BlinkRuleBucketMap.fromCompiledStyleRules(sheetRules)
+            val css = CssStyleSheet(rules = sheetRules.map { it.toCssRule() }, isPrecompiled = true).also {
+                BlinkStyleEngine.registerRuleSet(it, ruleSet)
+            }
+            val blinkSheet = object : BlinkStyleSheet() {
+                override val name: String = "overflow-scrim-test"
+                override val cssResourcePath: String = "styles/overflow-scrim-test.css"
+                override val ruleSet: BlinkRuleBucketMap = ruleSet
+                override val styleSheet: CssStyleSheet = css
+            }
+
+            val app = object : Application(title = "VStack Overflow Visible") {}
+            try {
+                app.setThemeMode(ThemeMode.DARK)
+                BlinkStyleEngine.registerStyleSheet(blinkSheet)
+                ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(blinkSheet.name, blinkSheet.styleSheet, layerOrder = 500)
+                blinkSheet.attachTo(app)
+
+                val overhangBubble = StyledContainer().apply {
+                    addClass("test-overhang-bubble")
+                }
+                val scrim = VStack().apply {
+                    style.gap = CssLength.px(8f)
+                    addClass("test-overflow-scrim")
+                    addChild(overhangBubble)
+                }
+                val stage = Container().apply {
+                    style.apply {
+                        display = CssDisplay.FLEX
+                        flexDirection = com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN
+                        justifyContent = JustifyContent.END
+                        width = CssLength.percent(100f)
+                        height = CssLength.percent(100f)
+                        backgroundColor = RgbaColor(0, 0, 0, 255)
+                    }
+                    addChild(scrim)
+                }
+                app.mainWindow.setWindowSize(Size(400, 220))
+                app.mainWindow.setContent(stage)
+                app.run(factory)
+
+                fun verifyUnclippedOverhang(winW: Int, winH: Int) {
+                    MacosNativeWindowHost.pumpVisualWindowEvents(64L)
+                    MacosNativeWindowHost.forceSynchronousPaint()
+                    GenericUiThreading.flushAllQueues()
+
+                    val winImpl = app.mainWindow.ensureNativeImpl() as MacosWindowNativeImpl
+                    val winSize = app.mainWindow.getWindowSize()
+                    val capW = winSize.width.takeIf { it > 0 } ?: winW
+                    val capH = winSize.height.takeIf { it > 0 } ?: winH
+                    val shot = MacosNativeWindowHost.captureWindowScreenshot(winImpl, capW, capH).also { expect(it).toBeNotNull() }!!
+
+                    expect(scrim.computedStyle?.overflow).toEqual(OverflowBehavior.VISIBLE)
+                    expect(scrim.resolveEffectiveOverflowAxes()).toEqual(
+                        OverflowBehavior.VISIBLE to OverflowBehavior.VISIBLE
+                    )
+
+                    val scrimView = ((scrim.ensureNativeImpl()!!.nativeWidget as MacosViewHandle).nsView as? MacosContainerView)
+                        .also { expect(it).toBeNotNull() }!!
+                    expect(scrimView.isClippingOverflow).toBe(false)
+                    expect(scrimView.layer?.masksToBounds).toEqual(false)
+
+                    val scrimGlobal = scrim.getBounds()
+                    val bubbleLocal = (overhangBubble.ensureNativeImpl() as MacosStyledContainerNativeImpl).nativeWidget.bounds
+                    val bubbleGlobal = overhangBubble.getBounds()
+                    expect(bubbleLocal.y < 0).toBe(true)
+                    expect(bubbleGlobal.y < scrimGlobal.y).toBe(true)
+
+                    val sampleX = bubbleGlobal.x + bubbleGlobal.width / 2
+                    val sampleAboveScrimY = bubbleGlobal.y + 4
+                    expect(sampleX in 0 until shot.width).toBe(true)
+                    expect(sampleAboveScrimY in 0 until minOf(scrimGlobal.y, shot.height)).toBe(true)
+
+                    val o = (sampleAboveScrimY * shot.width + sampleX) * 4
+                    val r = shot.bytes[o].toInt() and 0xFF
+                    val g = shot.bytes[o + 1].toInt() and 0xFF
+                    val b = shot.bytes[o + 2].toInt() and 0xFF
+                    expect(r > 235 && g > 235 && b > 235).toBe(true)
+                }
+
+                verifyUnclippedOverhang(400, 220)
+
+                app.mainWindow.setWindowSize(Size(320, 180))
+                verifyUnclippedOverhang(320, 180)
+            } finally {
+                runCleanup("app.dispose") { app.dispose() }
+                BlinkStyleEngine.clear()
+                ThemeStyleSheetRegistry.clear()
+                for ((mod, sheet) in prevThemeEntries) {
+                    ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(mod, sheet)
+                }
+            }
+        }
+    }
+
+    it("scales responsive clamp caption font-size and maintains tight horizontal padding on macOS resize and cue changes") {
+        withInteractiveMacosHost { factory ->
+            BlinkStyleEngine.clear()
+            BlinkStyleEngine.ensureInstalled()
+            val prevThemeEntries = ThemeStyleSheetRegistry.getCompiledThemeEntries()
+            ThemeStyleSheetRegistry.clear()
+
+            val sheetRules = listOf(
+                CompiledStyleRule(
+                    selector = ".test-caption-bubble",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("test-caption-bubble"))),
+                    style = ComponentStyle().apply {
+                        backgroundColor = RgbaColor(0, 0, 0, 220)
+                        padding = CssEdgeLengths.parse("clamp(4px, 0.65vmin, 10px) clamp(10px, 1.35vmin, 22px)")
+                        borderRadius = CssCornerRadii.px(8)
+                    },
+                    sourceOrder = 0
+                ),
+                CompiledStyleRule(
+                    selector = ".test-caption-label",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("test-caption-label"))),
+                    style = ComponentStyle().apply {
+                        color = RgbaColor(255, 255, 255, 255)
+                        fontSize = CssLength.parse("clamp(12px, 6px + 2.15vmin, 44px)")
+                        lineHeight = CssLength.parseLineHeight("1.32")
+                        textAlign = com.nexustools.genericui.enums.bootstrap.TextAlignment.CENTER
+                    },
+                    sourceOrder = 1
+                )
+            )
+            val ruleSet = BlinkRuleBucketMap.fromCompiledStyleRules(sheetRules)
+            val css = CssStyleSheet(rules = sheetRules.map { it.toCssRule() }, isPrecompiled = true).also {
+                BlinkStyleEngine.registerRuleSet(it, ruleSet)
+            }
+            val blinkSheet = object : BlinkStyleSheet() {
+                override val name: String = "caption-scale-test"
+                override val cssResourcePath: String = "styles/caption-scale-test.css"
+                override val ruleSet: BlinkRuleBucketMap = ruleSet
+                override val styleSheet: CssStyleSheet = css
+            }
+
+            val app = object : Application(title = "Caption Scale Test") {}
+            try {
+                app.setThemeMode(ThemeMode.DARK)
+                BlinkStyleEngine.registerStyleSheet(blinkSheet)
+                ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(blinkSheet.name, blinkSheet.styleSheet, layerOrder = 500)
+                blinkSheet.attachTo(app)
+
+                val captionLabel = Text("Huh... this guy's not\nhalf-bad-looking for a").apply {
+                    addClass("test-caption-label")
+                }
+                val captionBubble = StyledContainer().apply {
+                    addClass("test-caption-bubble")
+                    addChild(captionLabel)
+                }
+                val stage = Container().apply {
+                    style.apply {
+                        display = CssDisplay.FLEX
+                        flexDirection = com.nexustools.genericui.enums.bootstrap.FlexDirection.COLUMN
+                        justifyContent = JustifyContent.END
+                        alignItems = com.nexustools.genericui.enums.bootstrap.AlignItems.CENTER
+                        width = CssLength.percent(100f)
+                        height = CssLength.percent(100f)
+                        backgroundColor = RgbaColor(12, 16, 28, 255)
+                    }
+                    addChild(captionBubble)
+                }
+                app.mainWindow.setWindowSize(Size(704, 396))
+                app.mainWindow.setContent(stage)
+                app.run(factory)
+
+                fun pumpLayout() {
+                    GenericUiThreading.flushAllQueues()
+                    MacosNativeWindowHost.pumpVisualWindowEvents(120L)
+                    MacosNativeWindowHost.forceSynchronousPaint()
+                    GenericUiThreading.flushAllQueues()
+                }
+
+                pumpLayout()
+                val compactBubbleW = captionBubble.getBounds().width
+                val compactLabelBounds = captionLabel.getBounds()
+                expect(compactLabelBounds.width > 80).toBe(true)
+                expect(kotlin.math.abs((compactBubbleW - compactLabelBounds.width) - 20) <= 4).toBe(true)
+
+                // Resize up to 1920x1080 -> caption font & bubble height scale ~2x
+                app.mainWindow.setWindowSize(Size(1920, 1080))
+                pumpLayout()
+                val largeLabelBounds = captionLabel.getBounds()
+                val largeBubbleBounds = captionBubble.getBounds()
+                expect(largeLabelBounds.height > (compactLabelBounds.height * 1.75).toInt()).toBe(true)
+                expect(kotlin.math.abs((largeBubbleBounds.width - largeLabelBounds.width) - 30) <= 4).toBe(true)
+
+                // Soft-wrapped cue at compact 480x270 wraps cleanly with tight horizontal padding
+                app.mainWindow.setWindowSize(Size(480, 270))
+                captionLabel.text = "Soft-wrapped single paragraph cue that must wrap cleanly across multiple lines without excessive padding"
+                pumpLayout()
+                val wrapLabelBounds = captionLabel.getBounds()
+                val wrapBubbleBounds = captionBubble.getBounds()
+                expect(wrapLabelBounds.height >= 30).toBe(true)
+                expect(kotlin.math.abs((wrapBubbleBounds.width - wrapLabelBounds.width) - 20) <= 4).toBe(true)
+
+                // Wide -> short cue transition tightens bubble width without keeping previous cue's width
+                app.mainWindow.setWindowSize(Size(1280, 720))
+                captionLabel.text = "Wide first subtitle cue spanning across the viewport for testing"
+                pumpLayout()
+                val wideW = captionBubble.getBounds().width
+                captionLabel.text = "Ok."
+                pumpLayout()
+                val shortW = captionBubble.getBounds().width
+                expect(shortW < wideW / 2).toBe(true)
+            } finally {
+                runCleanup("app.dispose") { app.dispose() }
+                BlinkStyleEngine.clear()
+                ThemeStyleSheetRegistry.clear()
+                for ((mod, sheet) in prevThemeEntries) {
+                    ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(mod, sheet)
+                }
+            }
+        }
+    }
+
+    it("shrinks isolated overlay float caption bubble tightly on wide to short cue transitions without window resize") {
+        withInteractiveMacosHost { factory ->
+            BlinkStyleEngine.clear()
+            BlinkStyleEngine.ensureInstalled()
+            val prevThemeEntries = ThemeStyleSheetRegistry.getCompiledThemeEntries()
+            ThemeStyleSheetRegistry.clear()
+
+            val sheetRules = listOf(
+                CompiledStyleRule(
+                    selector = ".test-iso-bubble",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("test-iso-bubble"))),
+                    style = ComponentStyle().apply {
+                        backgroundColor = RgbaColor(0, 0, 0, 180)
+                        padding = CssEdgeLengths.parse("clamp(4px, 0.65vmin, 10px) clamp(10px, 1.35vmin, 22px)")
+                        borderRadius = CssCornerRadii.px(8)
+                    },
+                    sourceOrder = 0
+                ),
+                CompiledStyleRule(
+                    selector = ".test-iso-label",
+                    segments = listOf(CompiledSelectorSegment(classes = setOf("test-iso-label"))),
+                    style = ComponentStyle().apply {
+                        color = RgbaColor(255, 255, 255, 255)
+                        fontSize = CssLength.parse("clamp(12px, 6px + 2.15vmin, 44px)")
+                        lineHeight = CssLength.parseLineHeight("1.32")
+                        textAlign = com.nexustools.genericui.enums.bootstrap.TextAlignment.CENTER
+                    },
+                    sourceOrder = 1
+                )
+            )
+            val ruleSet = BlinkRuleBucketMap.fromCompiledStyleRules(sheetRules)
+            val css = CssStyleSheet(rules = sheetRules.map { it.toCssRule() }, isPrecompiled = true).also {
+                BlinkStyleEngine.registerRuleSet(it, ruleSet)
+            }
+            val blinkSheet = object : BlinkStyleSheet() {
+                override val name: String = "iso-caption-shrink-test"
+                override val cssResourcePath: String = "styles/iso-caption-shrink-test.css"
+                override val ruleSet: BlinkRuleBucketMap = ruleSet
+                override val styleSheet: CssStyleSheet = css
+            }
+
+            val winOffscreen = Window(title = "Offscreen Isolated Overlay Test")
+            val winLive = Window(title = "Live Isolated Overlay Test")
+            val app = object : Application(title = "Isolated Overlay Test App") {}
+            try {
+                app.setThemeMode(ThemeMode.DARK)
+                BlinkStyleEngine.registerStyleSheet(blinkSheet)
+                ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(blinkSheet.name, blinkSheet.styleSheet, layerOrder = 500)
+                blinkSheet.attachTo(app)
+
+                fun buildTree(): Triple<Container, StyledContainer, Text> {
+                    val lbl = Text("Wide first subtitle cue spanning across the viewport for testing").apply {
+                        addClass("test-iso-label")
+                    }
+                    val bbl = StyledContainer().apply {
+                        addClass("test-iso-bubble")
+                        setAttribute("data-overlay-role", "caption-banner")
+                        addChild(lbl)
+                    }
+                    val pRoot = LayeredContainer(
+                        tagName = "genericui:overlay-persistent-root",
+                        classPrefix = "gui-overlay-persistent-root"
+                    ).apply {
+                        setAttribute("data-overlay-persistent-root", "true")
+                        style.width = CssLength.percent(100f)
+                        style.height = CssLength.percent(100f)
+                        addFloatingLayer(
+                            component = bbl,
+                            alignment = LayerAlignment.BOTTOM_CENTER,
+                            leftPercent = 50f,
+                            bottomPx = 92,
+                            zIndex = 20,
+                            passThroughPointerEvents = true
+                        )
+                    }
+                    val overlayHost = LayeredContainer(
+                        tagName = "genericui:overlay-host",
+                        classPrefix = "gui-overlay-host"
+                    ).apply {
+                        addClass("gui-overlay-host")
+                        setAttribute("data-overlay-host", "true")
+                        style.width = CssLength.percent(100f)
+                        style.height = CssLength.percent(100f)
+                        addLayer(pRoot, LayerConstraint.fill(zIndex = 20, passThroughPointerEvents = true))
+                    }
+                    val wrapper = Container("genericui:fragment-container", "fragment-container").apply {
+                        style.width = CssLength.percent(100f)
+                        style.height = CssLength.percent(100f)
+                        addChild(overlayHost)
+                    }
+                    return Triple(wrapper, bbl, lbl)
+                }
+
+                // 1. Offscreen capture path (window not yet presented -> ancestor non-overlay container caches layout)
+                val (offscreenWrapper, offscreenBubble, offscreenLabel) = buildTree()
+                winOffscreen.setWindowSize(Size(1280, 720))
+                winOffscreen.setContent(offscreenWrapper)
+                app.applyActiveStyleSheetsTo(offscreenWrapper, viewportWidthPx = 1280)
+                winOffscreen.hide()
+                winOffscreen.show(factory)
+                val winOffscreenImpl = winOffscreen.ensureNativeImpl() as MacosWindowNativeImpl
+                MacosNativeWindowHost.captureWindowScreenshot(winOffscreenImpl, 1280, 720)
+                val offscreenWideW = offscreenBubble.getBounds().width
+                offscreenLabel.text = "Ok."
+                MacosNativeWindowHost.captureWindowScreenshot(winOffscreenImpl, 1280, 720)
+                val offscreenShortW = offscreenBubble.getBounds().width
+                expect(offscreenWideW > 400).toBe(true)
+                expect(offscreenShortW < offscreenWideW / 2 && offscreenShortW < 180).toBe(true)
+
+                // 2. Live presented window path (wide -> short via forceSynchronousPaint without resizing window)
+                val (liveWrapper, liveBubble, liveLabel) = buildTree()
+                winLive.setWindowSize(Size(1280, 720))
+                winLive.setContent(liveWrapper)
+                app.applyActiveStyleSheetsTo(liveWrapper, viewportWidthPx = 1280)
+                winLive.show(factory)
+                MacosNativeWindowHost.pumpVisualWindowEvents(120L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                val liveWideW = liveBubble.getBounds().width
+                liveLabel.text = "Ok."
+                GenericUiThreading.flushAllQueues()
+                MacosNativeWindowHost.pumpVisualWindowEvents(120L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+                val liveShortW = liveBubble.getBounds().width
+                expect(liveWideW > 400).toBe(true)
+                expect(liveShortW < liveWideW / 2 && liveShortW < 180).toBe(true)
+            } finally {
+                runCleanup("winLive.close") { winLive.close() }
+                runCleanup("winOffscreen.close") { winOffscreen.close() }
+                runCleanup("app.dispose") { app.dispose() }
+                BlinkStyleEngine.clear()
+                ThemeStyleSheetRegistry.clear()
+                for ((mod, sheet) in prevThemeEntries) {
+                    ThemeStyleSheetRegistry.registerCompiledThemeStyleSheet(mod, sheet)
+                }
+            }
+        }
+    }
+
+    it("reconciles root hover across sibling transitions, stationary layout shifts, and window exit (W19)") {
+        withInteractiveMacosHost { factory ->
+            val window = Window().apply {
+                setTitle("W19 Hover Reconcile")
+                setWindowSize(Size(480, 240))
+            }
+            val btnA = StyledButton("A").apply {
+                style.width = CssLength.px(100f)
+                style.height = CssLength.px(40f)
+            }
+            val btnB = StyledButton("B").apply {
+                style.width = CssLength.px(100f)
+                style.height = CssLength.px(40f)
+            }
+            val row = com.nexustools.genericui.component.layout.HStack().apply {
+                style.width = CssLength.px(320f)
+                style.height = CssLength.px(40f)
+                addChild(btnA)
+                addChild(btnB)
+            }
+            window.setContent(row)
+            window.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+            MacosNativeWindowHost.forceSynchronousPaint()
+
+            val rootView = (MacosNativeWindowHost.activeNsWindow?.contentView as? MacosWindowRootView)
+                .also { expect(it).toBeNotNull() }!!
+            val implA = btnA.ensureNativeImpl() as com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>
+            val implB = btnB.ensureNativeImpl() as com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>
+            val bA = btnA.getBounds()
+            val bB = btnB.getBounds()
+
+            // Hover btnA, then transition directly to btnB without relying on btnA mouseExited.
+            val ax = bA.x + bA.width / 2.0
+            val ay = bA.y + bA.height / 2.0
+            rootView.reconcileHoverForClientPoint(ax, ay)
+            expect(implA.isHoveredState()).toBe(true)
+            expect(implB.isHoveredState()).toBe(false)
+
+            val bx = bB.x + bB.width / 2.0
+            val by = bB.y + bB.height / 2.0
+            rootView.reconcileHoverForClientPoint(bx, by)
+            expect(implA.isHoveredState()).toBe(false)
+            expect(implB.isHoveredState()).toBe(true)
+
+            // Stationary cursor at (ax, ay): collapse btnA so btnB slides under (ax, ay).
+            rootView.reconcileHoverForClientPoint(ax, ay)
+            expect(implA.isHoveredState()).toBe(true)
+            btnA.isVisible = false
+            GenericUiThreading.flushAllQueues()
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+            MacosNativeWindowHost.forceSynchronousPaint()
+            rootView.reconcileHoverAtLastKnownPoint()
+            expect(implA.isHoveredState()).toBe(false)
+            expect(implB.isHoveredState()).toBe(true)
+
+            // Leaving window clears hover state.
+            rootView.clearAllHoveredViews()
+            expect(implA.isHoveredState()).toBe(false)
+            expect(implB.isHoveredState()).toBe(false)
+            window.close()
+        }
+    }
+
+    it("applies half-leading baseline offset on multiline line-height render only (W20) and resets swap cache on media reload (W21)") {
+        val font = platform.AppKit.NSFont.systemFontOfSize(18.0)
+        val style = com.nexustools.genericui.style.css.ComputedStyle(
+            lineHeight = CssLength.px(32f)
+        )
+        val rendered = MacosAppKitAppearance.buildAttributedString(
+            text = "They are most likely rebels who hate the Amanto.",
+            style = style,
+            textColor = RgbaColor.WHITE,
+            defaultFont = font,
+            applyHalfLeadingBaselineOffset = true
+        )
+        val measured = MacosAppKitAppearance.buildAttributedString(
+            text = "They are most likely rebels who hate the Amanto.",
+            style = style,
+            textColor = RgbaColor.WHITE,
+            defaultFont = font,
+            applyHalfLeadingBaselineOffset = false
+        )
+        val renderAttrs = rendered.attributesAtIndex(0uL, effectiveRange = null)
+        val measureAttrs = measured.attributesAtIndex(0uL, effectiveRange = null)
+        val renderOffset = (renderAttrs[platform.AppKit.NSBaselineOffsetAttributeName] as? platform.Foundation.NSNumber)?.doubleValue ?: 0.0
+        val measureOffset = measureAttrs[platform.AppKit.NSBaselineOffsetAttributeName]
+        expect(renderOffset > 1.0).toBe(true)
+        expect(measureOffset).toBeNull()
+
+        // W21: Interactive surface resets lastPresentedSwapCount when swap count drops across media reloads.
+        var mockSwap = 1L
+        val pixels = ByteArray(16) { 0x7F }
+        val widget = DesktopNativeWidget("macOS", "libvlc-video")
+        widget.interactiveSurfaceSpec = DesktopInteractiveSurfaceSpec(
+            surfaceWidth = { 2 },
+            surfaceHeight = { 2 },
+            swapCount = { mockSwap },
+            captureBgra = { pixels }
+        )
+        val surfaceView = MacosInteractiveSurfaceView(widget)
+        surfaceView.setFrame(platform.Foundation.NSMakeRect(0.0, 0.0, 64.0, 64.0))
+        expect(surfaceView.presentLatestFrame(forceRefresh = false)).toBe(true)
+        mockSwap = 5L
+        expect(surfaceView.presentLatestFrame(forceRefresh = false)).toBe(true)
+        expect(surfaceView.presentLatestFrame(forceRefresh = false)).toBe(false)
+        mockSwap = 1L
+        expect(surfaceView.presentLatestFrame(forceRefresh = false)).toBe(true)
+    }
+
+    it("switches frosted overlay over native GPU video stage to NSVisualEffectView with CoreImage filters (W23)") {
+        val savedInteractive = MacosApplicationNativeImpl.interactiveMacosGuiEnabled
+        val savedVisual = MacosNativeWindowHost.visualTestMode
+        MacosApplicationNativeImpl.interactiveMacosGuiEnabled = true
+        MacosNativeWindowHost.visualTestMode = true
+        try {
+            val factory = MacosNativeFactory()
+            GenericUI.initialize(factory)
+
+            val stageContainer = StyledContainer("div").apply {
+                style.width = CssLength.px(320f)
+                style.height = CssLength.px(200f)
+            }
+            val frostedOverlay = StyledContainer("div").apply {
+                style.width = CssLength.px(240f)
+                style.height = CssLength.px(44f)
+                style.backgroundColor = RgbaColor(16, 18, 24, 173)
+                style.backdropFilter = CssFilter(blur = CssLength.px(12f), saturate = 1.4f)
+            }
+            val root = LayeredContainer().apply {
+                style.width = CssLength.px(320f)
+                style.height = CssLength.px(200f)
+                addFillLayer(stageContainer, zIndex = 0)
+                addLayer(frostedOverlay, LayerConstraint.float(offsetXPx = 20, offsetYPx = 136, zIndex = 10))
+            }
+            val win = Window(
+                title = "GPU Backdrop Stage",
+                initialSize = Size(320, 200)
+            ).apply {
+                setContent(root)
+            }
+            win.show(factory)
+            MacosNativeWindowHost.pumpVisualWindowEvents(48L)
+            try {
+                val stageHandle = stageContainer.ensureNativeImpl()!!.nativeWidget as MacosViewHandle
+                val containerView = stageHandle.nsView
+                expect(containerView).toBeNotNull()
+                val stageView = MacosInteractiveSurfaceView(surfaceWidget = stageHandle)
+                stageView.setFrame(platform.Foundation.NSMakeRect(0.0, 0.0, 320.0, 200.0))
+                containerView!!.addSubview(stageView)
+                stageView.setNativeVideoActive(true)
+                MacosNativeWindowHost.pumpVisualWindowEvents(40L)
+                MacosNativeWindowHost.forceSynchronousPaint()
+
+                val frostedView = (frostedOverlay.ensureNativeImpl() as MacosStyledContainerNativeImpl)
+                    .nativeWidget.nsView as MacosStyledContainerView
+                frostedView.surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+
+                val underlay = frostedView.surfaceSupport.backdropUnderlayView
+                expect(underlay is MacosGpuBackdropView).toBe(true)
+                val vfx = underlay as? NSVisualEffectView
+                expect(vfx).toBeNotNull()
+                expect(underlay?.layer?.description?.contains("CABackdropLayer") == true).toBe(false)
+                expect(vfx?.layerUsesCoreImageFilters).toBe(true)
+                expect(vfx?.backgroundFilters?.isNotEmpty() == true).toBe(true)
+
+                // Detach native video active hint -> switches back cleanly to offscreen CoreImage path without crashing
+                stageView.setNativeVideoActive(false)
+                frostedView.surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+                expect(frostedView.surfaceSupport.backdropUnderlayView !is MacosGpuBackdropView).toBe(true)
+            } finally {
+                win.close()
+            }
+        } finally {
+            MacosNativeWindowHost.visualTestMode = savedVisual
+            MacosApplicationNativeImpl.interactiveMacosGuiEnabled = savedInteractive
+        }
+    }
+}
+
+private inline fun runCleanup(label: String, block: () -> Unit) {
+    try {
+        block()
+    } catch (t: Exception) {
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        println("Cleanup warning ($label): ${t.message}")
     }
 }

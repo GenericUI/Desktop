@@ -31,7 +31,7 @@ import kotlinx.coroutines.Job
  * `PinnedTab`, `EditableTab`, dirty state, and custom `AbstractComponent` tab headers into a native
  * Swing `JPanel` tab component mounted via `JTabbedPane.setTabComponentAt(index, component)`.
  */
-class SwingTabImpl(
+internal class SwingTabImpl(
     initialClosable: Boolean = false
 ) : SwingBaseContainerNativeImpl(
     JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply { isOpaque = false },

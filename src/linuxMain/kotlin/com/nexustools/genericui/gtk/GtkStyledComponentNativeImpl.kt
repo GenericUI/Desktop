@@ -17,7 +17,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 custom-painted `GtkDrawingArea` backing [com.nexustools.genericui.component.surface.styled.StyledComponent]
  * with rounded backgrounds, borders, shadows, 10-op `backdrop-filter`, and foreground `CssFilter`.
  */
-open class GtkStyledComponentNativeImpl(
+internal open class GtkStyledComponentNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkDrawingArea_StyledComponent"),
     classPrefix: String = "styled-component",
     tagName: String = "genericui:styled-component"
@@ -85,6 +85,8 @@ open class GtkStyledComponentNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {

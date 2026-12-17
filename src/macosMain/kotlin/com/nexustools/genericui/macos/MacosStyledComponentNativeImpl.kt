@@ -17,6 +17,8 @@ import platform.AppKit.NSView
 import platform.CoreGraphics.CGPoint
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSRect
+import platform.QuartzCore.CALayer
+import platform.QuartzCore.CATransaction
 
 internal class MacosStyledComponentView(
     private val owner: MacosStyledComponentNativeImpl,
@@ -25,6 +27,8 @@ internal class MacosStyledComponentView(
 
     val surfaceSupport = MacosSurfaceLayerSupport(this)
     private val interactionController = MacosViewInteractionController(owner, this) { owner.hasWheelListener() }
+    val hoverInteractionController: MacosViewInteractionController
+        get() = interactionController
 
     init {
         setWantsLayer(true)
@@ -37,32 +41,51 @@ internal class MacosStyledComponentView(
 
     override fun isFlipped(): Boolean = true
 
+    override fun wantsUpdateLayer(): Boolean = true
+
+    override fun updateLayer() {
+        // Surface layers are updated eagerly on visual/state/window-attach passes.
+    }
+
     override fun acceptsFirstMouse(event: NSEvent?): Boolean = true
+
+    override fun mouseDownCanMoveWindow(): Boolean = isWithinOverlayTitleBarNonControlArea(this)
 
     override fun acceptsFirstResponder(): Boolean = owner.nativeWidget.isEffectivelyFocusable()
 
     override fun becomeFirstResponder(): Boolean {
         if (!owner.nativeWidget.isEffectivelyFocusable()) return false
         val ok = super.becomeFirstResponder()
-        if (ok) owner.setFocusedState(true)
+        if (ok) {
+            MacosFocusSupport.withResponderTransition {
+                owner.setFocusedState(true)
+            }
+        }
         return ok
     }
 
     override fun resignFirstResponder(): Boolean {
         val ok = super.resignFirstResponder()
-        if (ok) owner.setFocusedState(false)
+        if (ok) {
+            MacosFocusSupport.withResponderTransition {
+                owner.setFocusedState(false)
+            }
+        }
         return ok
     }
 
     override fun viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
+        if (window != null) {
+            owner.syncVisualsOnWindowAttach()
+        }
         window?.invalidateCursorRectsForView(this)
     }
 
     override fun layout() {
         super.layout()
-        surfaceSupport.refreshBackdropUnderlayIfNeeded(force = false)
+        surfaceSupport.refreshBackdropUnderlayFromLayout()
     }
 
     override fun hitTest(point: CValue<CGPoint>): NSView? {
@@ -86,6 +109,9 @@ internal class MacosStyledComponentView(
     }
 
     override fun mouseDown(event: NSEvent) {
+        if (handleOverlayTitleBarMouseDown(this, event)) {
+            return
+        }
         if (!owner.nativeWidget.enabled || owner.isPointerInteractionDisabled()) return
         owner.setActivePressedState(true)
         interactionController.handleMouseDown(event, buttonIndex = 0)
@@ -126,7 +152,7 @@ internal class MacosStyledComponentView(
 /**
  * macOS AppKit retained [NSView] implementation of [DesktopStyledComponentNativeImpl].
  */
-class MacosStyledComponentNativeImpl(
+internal class MacosStyledComponentNativeImpl(
     nativeWidget: MacosViewHandle,
     classPrefix: String = "styled-component",
     tagName: String = "genericui:styled-component"
@@ -137,6 +163,22 @@ class MacosStyledComponentNativeImpl(
     internal fun hasWheelListener(): Boolean = onWheelListener != null
     private var lastVisualBoundsW: Int = -1
     private var lastVisualBoundsH: Int = -1
+    private var inUpdateLayerSync: Boolean = false
+    private var lastSyncedVisualLayer: CALayer? = null
+    private var lastSyncedVisualDarkTheme: Boolean? = null
+
+    internal fun syncVisualsOnWindowAttach() {
+        val view = componentView ?: return
+        if (inUpdateLayerSync || isDisposed) return
+        val isDark = MacosAppKitAppearance.isDarkTheme(nativeWidget)
+        if (view.layer != null && isSameObjcObject(view.layer, lastSyncedVisualLayer) && lastSyncedVisualDarkTheme == isDark) return
+        inUpdateLayerSync = true
+        try {
+            syncMacosStyledComponentVisuals()
+        } finally {
+            inUpdateLayerSync = false
+        }
+    }
 
     init {
         nativeWidget.viewMaterializer = {
@@ -193,37 +235,31 @@ class MacosStyledComponentNativeImpl(
             effectiveBackdropFilter = nativeWidget.attributes["backdropFilter"] as? CssFilter,
             effectiveForegroundFilter = nativeWidget.attributes["cssFilter"] as? CssFilter
         )
-        MacosAppKitDispatch.syncChildViewHierarchy(
-            parentView = view,
-            orderedChildViews = emptyList(),
-            pinnedBackViews = view.surfaceSupport.pinnedBackdropSubviews()
-        )
+        lastSyncedVisualLayer = view.layer
+        lastSyncedVisualDarkTheme = isDark
+        val pinned = view.surfaceSupport.pinnedBackdropSubviews()
+        if (pinned.isNotEmpty() || view.subviews.isNotEmpty()) {
+            MacosAppKitDispatch.syncChildViewHierarchy(
+                parentView = view,
+                orderedChildViews = emptyList(),
+                pinnedBackViews = pinned
+            )
+        }
     }
 
-    private fun hasBoundsDependentVisualEffects(): Boolean {
+    private fun hasBoundsDependentVisualEffects(
+        view: MacosStyledComponentView,
+        prevW: Int,
+        prevH: Int,
+        newW: Int,
+        newH: Int
+    ): Boolean {
         val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
         if (effBackdrop != null && !effBackdrop.isNone && effBackdrop.hasActiveEffects) return true
         val effForeground = nativeWidget.attributes["cssFilter"] as? CssFilter
         if (effForeground != null && !effForeground.isNone && effForeground.hasActiveEffects) return true
         if (isFocusedState()) return true
-        val resolved = (nativeWidget.attributes["styledComponentVisuals"]
-            ?: nativeWidget.attributes["styledVisuals"]) as? StyledVisualSpec
-        if (resolved != null && (
-                resolved.backgroundGradient != null ||
-                    resolved.boxShadowColor != null ||
-                    (resolved.borderRadiusPx ?: 0f) > 0f ||
-                    (resolved.borderWidthPx ?: 0f) > 0f
-                )
-        ) {
-            return true
-        }
-        val computed = lastComputedStyle ?: return false
-        if (computed.backgroundImage?.gradient != null || computed.borderRadius != null) return true
-        if ((computed.borderRadius?.topLeft?.resolvePx() ?: 0f) > 0f ||
-            (computed.borderWidth?.top?.resolvePx() ?: 0f) > 0f
-        ) return true
-        if (computed.boxShadow?.shadows?.isNotEmpty() == true) return true
-        return false
+        return view.surfaceSupport.hasBoundsDependentVisuals(prevW, prevH, newW, newH)
     }
 
     override fun onNativeBoundsChanged(rect: Rect) {
@@ -234,11 +270,19 @@ class MacosStyledComponentNativeImpl(
             return
         }
         val view = ensureComponentView()
-        MacosAppKitDispatch.applyFrameAndTransform(view, rect, nativeWidget.cssTransform, useAlignmentRectExpansion = false)
-        if (rect.width != lastVisualBoundsW || rect.height != lastVisualBoundsH) {
+        MacosAppKitDispatch.applyFrameAndTransform(
+            view = view,
+            bounds = rect,
+            transform = nativeWidget.cssTransform,
+            useAlignmentRectExpansion = false,
+            knownHandle = nativeWidget
+        )
+        val prevW = lastVisualBoundsW
+        val prevH = lastVisualBoundsH
+        if (rect.width != prevW || rect.height != prevH) {
             lastVisualBoundsW = rect.width
             lastVisualBoundsH = rect.height
-            if (hasBoundsDependentVisualEffects()) {
+            if (hasBoundsDependentVisualEffects(view, prevW, prevH, rect.width, rect.height)) {
                 syncMacosStyledComponentVisuals()
             }
         }
@@ -246,9 +290,12 @@ class MacosStyledComponentNativeImpl(
 
     override fun onNativeVisibilityChanged(visible: Boolean) {
         MacosAppKitDispatch.onMainOrDefer {
-            componentView?.setHidden(!visible)
-            if (visible) {
-                componentView?.surfaceSupport?.refreshBackdropUnderlayIfNeeded(force = true)
+            if (isDisposed) return@onMainOrDefer
+            val view = componentView ?: return@onMainOrDefer
+            view.setHidden(!visible)
+            view.surfaceSupport.syncHostAndSubsurfaceLayerVisibility()
+            if (visible && !view.isHiddenOrHasHiddenAncestor()) {
+                view.surfaceSupport.refreshBackdropUnderlayIfNeeded(force = true)
             }
             nativeWidget.requestRetainedRelayout()
         }
@@ -307,24 +354,26 @@ class MacosStyledComponentNativeImpl(
         onComplete: () -> Unit
     ): Boolean {
         val handled = super.runNativeTransition(property, fromValue, toValue, spec, onComplete)
-        if (property.equals("opacity", ignoreCase = true)) {
+        if (handled) return true
+        if (property.equals("opacity", ignoreCase = true) && spec.durationMs <= 0f) {
             val fromAlpha = (fromValue?.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             val targetAlpha = (toValue.toFloatOrNull() ?: getOpacityInternal()).coerceIn(0f, 1f)
             nativeWidget.attributes["transitionFromOpacity"] = fromAlpha
             nativeWidget.attributes["transitionToOpacity"] = targetAlpha
             setOpacityInternal(targetAlpha)
-            if (spec.durationMs <= 0f) {
-                onComplete()
-            }
+            onComplete()
             return true
         }
-        return handled
+        return false
     }
 
     override fun dispose() {
         val view = componentView
         componentView = null
-        MacosAppKitDispatch.detachViewOnMain(view)
+        MacosAppKitDispatch.onMainOrDefer {
+            view?.surfaceSupport?.clearSurface()
+            view?.removeFromSuperview()
+        }
         super.dispose()
     }
 }

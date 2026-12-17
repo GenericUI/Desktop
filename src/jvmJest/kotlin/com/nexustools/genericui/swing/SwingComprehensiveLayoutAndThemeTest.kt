@@ -42,13 +42,14 @@ val swingComprehensiveLayoutAndThemeSuite: JestSuiteNode = jestSuite("SwingCompr
         expect(SwingApplicationImpl.resolvePreferredSystemLafClassName(
                 osName = "Linux",
                 systemLafClassName = "javax.swing.plaf.metal.MetalLookAndFeel",
-                gtkAvailable = true
-            )).toEqual("com.sun.java.swing.plaf.gtk.GTKLookAndFeel")
-        expect(SwingApplicationImpl.parseMacOsInterfaceStyleOutput("Dark\n")).toEqual(ThemeMode.DARK)
-        expect(SwingApplicationImpl.parseMacOsInterfaceStyleOutput(null)).toEqual(ThemeMode.LIGHT)
-        expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("    AppsUseLightTheme    REG_DWORD    0x0")).toEqual(ThemeMode.DARK)
-        expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("    AppsUseLightTheme    REG_DWORD    0x1")).toEqual(ThemeMode.LIGHT)
-        expect(SwingApplicationImpl.parseGsettingsColorScheme("'prefer-dark'")).toEqual(ThemeMode.DARK)
+                gtkLafClassName = "org.gtk.GTKLookAndFeel"
+            )).toEqual("org.gtk.GTKLookAndFeel")
+        val macDarkPlist = com.nexustools.knode.codecs.BinaryPlist.encode(mapOf("AppleInterfaceStyle" to "Dark"))
+        val macLightPlist = com.nexustools.knode.codecs.BinaryPlist.encode(mapOf("AppleLanguages" to listOf("en")))
+        expect(SwingApplicationImpl.parseMacOsGlobalPreferencesPlist(macDarkPlist)).toEqual(ThemeMode.DARK)
+        expect(SwingApplicationImpl.parseMacOsGlobalPreferencesPlist(macLightPlist)).toEqual(ThemeMode.LIGHT)
+        expect(SwingApplicationImpl.parseGtkSettingsIni("[Settings]\ngtk-application-prefer-dark-theme=1\n")).toEqual(ThemeMode.DARK)
+        expect(SwingApplicationImpl.parseGtkSettingsIni("[Settings]\ngtk-application-prefer-dark-theme=false\n")).toEqual(ThemeMode.LIGHT)
         expect(SwingApplicationImpl.parseKdeGlobalsTheme("[General]\nColorScheme=BreezeDark\n")).toEqual(ThemeMode.DARK)
 
         val pristineButtonBg = UIManager.getLookAndFeelDefaults()["Button.background"] ?: UIManager.get("Button.background")
@@ -381,7 +382,7 @@ val swingComprehensiveLayoutAndThemeSuite: JestSuiteNode = jestSuite("SwingCompr
         try {
             val overlayHost = SwingContainerImpl("gui-layered-container", "genericui:layered-container").apply {
                 setAttribute("data-stacking-mode", "layered")
-                setAttribute("data-titlebar-theme", "auto")
+                setAttribute("data-surface-theme", "auto")
             }
             val overlay = SwingContainerImpl("gui-layered-layer").apply {
                 setAttribute("data-layer-sizing-mode", "FILL")
@@ -389,11 +390,11 @@ val swingComprehensiveLayoutAndThemeSuite: JestSuiteNode = jestSuite("SwingCompr
             }
             val titleBar = SwingStyledContainerImpl("custom-titlebar", "div").apply {
                 setAttribute("data-window-chrome-role", com.nexustools.genericui.window.WindowChromeRole.TITLE_BAR.attributeValue)
-                setAttribute("data-titlebar-theme", "dark")
+                setAttribute("data-surface-theme", "dark")
                 setAttribute("id", "custom-titlebar")
             }
             val closeBtn = SwingButtonImpl().apply {
-                setAttribute("data-window-control", "close")
+                setAttribute("data-window-chrome-role", com.nexustools.genericui.window.WindowChromeRole.CLOSE_BUTTON.attributeValue)
                 setAttribute("id", "titlebar-close")
             }
             titleBar.addChildNative(closeBtn, -1)
@@ -404,8 +405,10 @@ val swingComprehensiveLayoutAndThemeSuite: JestSuiteNode = jestSuite("SwingCompr
             val discovered = win.findOverlayTitleBars()
             expect(discovered.size).toEqual(1)
             expect(discovered.first() === titleBar.nativeWidget).toBe(true)
-            expect(titleBar.nativeWidget.getClientProperty("data-titlebar-theme")).toEqual("dark")
-            expect(closeBtn.nativeWidget.getClientProperty("data-window-control")).toEqual("close")
+            expect(SwingSurfacePaintUtil.isDarkThemeForComponent(titleBar.nativeWidget)).toBe(true)
+            expect(titleBar.nativeWidget.getClientProperty("data-surface-theme")).toEqual("dark")
+            expect(closeBtn.nativeWidget.getClientProperty("data-window-chrome-role"))
+                .toEqual(com.nexustools.genericui.window.WindowChromeRole.CLOSE_BUTTON.attributeValue)
             expect(closeBtn.nativeWidget.getClientProperty("id")).toEqual("titlebar-close")
         } finally {
             win.closeWindow()

@@ -14,7 +14,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
  * KDE (`QFileDialog` integrating Plasma's native `KFileWidget` portal/platform theme) implementation of
  * [com.nexustools.genericui.nativeimpl.dialog.FileBrowserDialogNativeImpl].
  */
-class KdeFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
+internal class KdeFileBrowserDialogNativeImpl : DesktopFileBrowserDialogNativeImpl(
     nativeDialogType = "KDE_QFileDialog"
 ) {
     override fun showFileBrowser(

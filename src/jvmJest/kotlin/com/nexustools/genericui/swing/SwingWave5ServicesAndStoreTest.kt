@@ -134,9 +134,9 @@ val swingWave5ServicesAndStoreSuite: JestSuiteNode = jestSuite("SwingWave5Servic
             perms.dispose()
         }
 
-        expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("invalid")).toBeNull()
-        expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("AppsUseLightTheme REG_DWORD 0x0")).toEqual(ThemeMode.DARK)
-        expect(SwingApplicationImpl.parseWindowsAppsUseLightThemeOutput("AppsUseLightTheme REG_DWORD 0x1")).toEqual(ThemeMode.LIGHT)
+        expect(SwingApplicationImpl.parseGtkSettingsIni("invalid")).toBeNull()
+        expect(SwingApplicationImpl.parseGtkSettingsIni("gtk-application-prefer-dark-theme=true")).toEqual(ThemeMode.DARK)
+        expect(SwingApplicationImpl.parseGtkSettingsIni("gtk-application-prefer-dark-theme=0")).toEqual(ThemeMode.LIGHT)
         expect(SwingApplicationImpl.parseKdeGlobalsTheme("ColorScheme=BreezeLight")).toEqual(ThemeMode.LIGHT)
     }
 }

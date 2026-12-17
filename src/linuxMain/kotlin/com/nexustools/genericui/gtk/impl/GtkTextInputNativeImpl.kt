@@ -3,6 +3,7 @@
 package com.nexustools.genericui.gtk.impl
 
 import com.nexustools.genericui.desktop.widget.DesktopTextInputNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -27,7 +28,7 @@ import kotlin.math.roundToInt
  * (`date`), `GtkMenuButton+GtkSpinButton` (`time`), `GtkColorDialogButton` (`color`), and
  * `GtkScrolledWindow+GtkTextView` (multiline).
  */
-class GtkTextInputNativeImpl(
+internal class GtkTextInputNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkEntry"),
     multiline: Boolean = false,
     classPrefix: String = if (multiline) "textarea" else "input"
@@ -272,11 +273,12 @@ class GtkTextInputNativeImpl(
         }
 
         val resolvedRoot = rootPtr ?: return null
+        val isEditableTextTarget = kind != InputKind.COLOR
         GtkWidgetLifecycleBridge.attachControllersAndState(
             impl = this,
             rootPtr = resolvedRoot,
             focusTargetPtr = focusPtr ?: resolvedRoot,
-            isTextInput = true,
+            isTextInput = isEditableTextTarget,
             dispatchClickOnPrimaryRelease = false,
             attachClickGesture = true
         )
@@ -421,14 +423,19 @@ class GtkTextInputNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        val isEditableTextTarget = activeKind != InputKind.COLOR
+        InputFocusManager.setEditableInputFocused(focused && isEditableTextTarget, this)
         GtkWidgetLifecycleBridge.syncNativeFocus(this, isFocusedState())
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         signalRef?.dispose()
         signalRef = null
         super.dispose()

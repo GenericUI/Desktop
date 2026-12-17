@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
  * Retained Win32 virtualized `LazyGrid` viewport (`"GenericUIScrollViewW"`), supporting adaptive
  * `minColumnWidthPx` column computation and recycled grid-cell child `HWND`s.
  */
-class WindowsLazyGridNativeImpl(
+internal class WindowsLazyGridNativeImpl(
     widget: Win32HwndHandle = Win32HwndHandle("GenericUIScrollViewW")
 ) : DesktopLazyGridNativeImpl<Win32HwndHandle>(widget) {
 

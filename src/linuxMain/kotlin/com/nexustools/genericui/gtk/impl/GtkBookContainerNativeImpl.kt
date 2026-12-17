@@ -22,7 +22,7 @@ import kotlinx.cinterop.COpaquePointer
  * Retained GTK4 document/book container mounting `GtkScrolledWindow` around an overlay print-sheet
  * canvas ([GtkBookContainerWidget]) and `GtkCustomLayout` child pages.
  */
-class GtkBookContainerNativeImpl(
+internal class GtkBookContainerNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkBox_BookPrintPreview")
 ) : DesktopBookContainerNativeImpl<GtkWidgetHandle>(nativeWidget) {
 
@@ -132,5 +132,7 @@ class GtkBookContainerNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 }

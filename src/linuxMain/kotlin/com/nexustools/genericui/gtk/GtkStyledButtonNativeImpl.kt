@@ -26,7 +26,7 @@ import kotlin.math.max
  * multi-stop gradients, borders, box-shadows, 10-op `backdrop-filter`, foreground `CssFilter`,
  * and centered Pango typography).
  */
-open class GtkStyledButtonNativeImpl(
+internal open class GtkStyledButtonNativeImpl(
     nativeWidget: GtkWidgetHandle = GtkWidgetHandle("GtkDrawingArea_StyledButton"),
     classPrefix: String = "styled-btn"
 ) : DesktopStyledButtonNativeImpl<GtkWidgetHandle>(nativeWidget, classPrefix) {
@@ -245,6 +245,8 @@ open class GtkStyledButtonNativeImpl(
     override fun onNativePointerEventsChanged(pointerEventsNone: Boolean) = GtkWidgetLifecycleBridge.onPointerEventsChanged(this, pointerEventsNone)
     override fun onNativeZIndexChanged(zIndex: Int) = GtkWidgetLifecycleBridge.onZIndexChanged(this, zIndex)
     override fun onNativeTransformChanged(transform: CssTransform?) = GtkWidgetLifecycleBridge.onTransformChanged(this, transform)
+    override fun onNativeInputListenersChanged() =
+        GtkWidgetLifecycleBridge.onInputListenersChanged(this, onKeyDownListener != null || onKeyUpListener != null)
     override fun onNativeStyleSynced() = GtkWidgetLifecycleBridge.onStyleSynced(this)
 
     override fun setFocusedState(focused: Boolean) {

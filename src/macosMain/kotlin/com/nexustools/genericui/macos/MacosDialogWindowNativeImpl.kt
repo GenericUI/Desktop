@@ -30,7 +30,7 @@ open class MacosDialogWindowNativeImpl(
         onBoundsChangedHook?.invoke(this)
     }
 
-    fun setPreferredSizeInternal(size: Size?) {
+    override fun setPreferredSizeInternal(size: Size?) {
         super.setPreferredSizeInternal(size)
         onBoundsChangedHook?.invoke(this)
     }

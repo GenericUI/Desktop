@@ -10,7 +10,7 @@ import javax.swing.JComponent
  * Java Swing [ScrollViewNativeImpl] delegating layout and dynamic scrollbars to
  * [SwingContainerImpl] and [SwingOverflowScrollSupport] with default `OverflowBehavior.AUTO`.
  */
-class SwingScrollViewImpl : SwingContainerImpl(
+internal class SwingScrollViewImpl : SwingContainerImpl(
     classPrefix = "overflow-auto",
     tagName = "genericui:scrollview"
 ), ScrollViewNativeImpl<JComponent> {

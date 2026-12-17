@@ -36,7 +36,7 @@ import kotlin.math.ceil
  * macOS AppKit read-only [NSScrollView] + [NSTextView] implementation of
  * [DesktopMarkdownViewNativeImpl].
  */
-class MacosMarkdownViewNativeImpl(
+internal class MacosMarkdownViewNativeImpl(
     nativeWidget: MacosViewHandle
 ) : DesktopMarkdownViewNativeImpl<MacosViewHandle>(nativeWidget) {
 

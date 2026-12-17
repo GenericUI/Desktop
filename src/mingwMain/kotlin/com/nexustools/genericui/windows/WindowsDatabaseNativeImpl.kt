@@ -518,10 +518,7 @@ class WindowsDatabaseNativeImpl(
         if (handleToClose != null) {
             WindowsSqliteBindings.closeV2(handleToClose)
         }
-        try {
-            dbDispatcher.close()
-        } catch (_: Throwable) {
-        }
+        dbDispatcher.close()
     }
 
     private fun recordSql(statements: List<DatabasePreparedSql>) {
@@ -573,7 +570,8 @@ class WindowsDatabaseNativeImpl(
         } catch (t: Throwable) {
             try {
                 executeRawUpdate(db, "ROLLBACK")
-            } catch (_: Throwable) {
+            } catch (rollbackErr: Throwable) {
+                t.addSuppressed(rollbackErr)
             }
             throw t
         }
@@ -981,23 +979,42 @@ private class WinSqliteReadable(
 ) : Readable() {
     private val lock = KNodePlatformLock()
     private var readOffset: Long = 0L
+    private var readingInFlight = false
 
     override fun constructRead(size: Int) {
         val toRead = size.coerceIn(1024, 65536)
+        val shouldStart = lock.withLock {
+            if (readingInFlight || isDisposed || isEnded) {
+                false
+            } else {
+                readingInFlight = true
+                true
+            }
+        }
+        if (!shouldStart) return
         val loop = KNodeEventLoop.current()
         CoroutineScope(loop.callbackDispatcher).launch {
-            val offset = lock.withLock { readOffset }
-            val chunkBytes = try {
-                readSlice(offset, toRead)
-            } catch (t: Throwable) {
-                destroy(t)
-                return@launch
-            }
-            if (chunkBytes == null || chunkBytes.isEmpty()) {
-                push(null)
-            } else {
-                lock.withLock { readOffset += chunkBytes.size }
-                push(KNodeBuffer.wrap(chunkBytes))
+            try {
+                while (!isDisposed && !isEnded) {
+                    val offset = lock.withLock { readOffset }
+                    val chunkBytes = try {
+                        readSlice(offset, toRead)
+                    } catch (t: Throwable) {
+                        destroy(t)
+                        return@launch
+                    }
+                    if (chunkBytes == null || chunkBytes.isEmpty()) {
+                        push(null)
+                        return@launch
+                    }
+                    lock.withLock { readOffset += chunkBytes.size }
+                    val wantMore = push(KNodeBuffer.wrap(chunkBytes))
+                    if (!wantMore) {
+                        return@launch
+                    }
+                }
+            } finally {
+                lock.withLock { readingInFlight = false }
             }
         }
     }

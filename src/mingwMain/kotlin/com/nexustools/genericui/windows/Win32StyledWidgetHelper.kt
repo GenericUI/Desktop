@@ -162,8 +162,10 @@ object Win32StyledWidgetHelper {
     private val vertGradDibSlot1 = VertGradDibSlot()
     private var vertGradDibNextSlot: Int = 0
 
-    private val cachedSolidBrushes = HashMap<UInt, HBRUSH>()
-    private val cachedSolidPens = HashMap<Long, HPEN>()
+    private const val MAX_CACHED_BRUSHES = 256
+    private const val MAX_CACHED_PENS = 256
+    private val cachedSolidBrushes = Win32LruGdiCache<UInt, HBRUSH>(MAX_CACHED_BRUSHES) { DeleteObject(it) }
+    private val cachedSolidPens = Win32LruGdiCache<Long, HPEN>(MAX_CACHED_PENS) { DeleteObject(it) }
     private val cachedAncestorBgByHwnd = HashMap<Long, RgbaColor>()
     private val cachedBackdropPlanByHwnd = HashMap<Long, Win32AncestorBackdropPlan>()
     private val cachedBackdropChainByHwnd = HashMap<Long, AncestorChainResult>()
@@ -360,10 +362,12 @@ object Win32StyledWidgetHelper {
         return obtainSolidBrushRef(colorRef)
     }
 
-    private fun obtainSolidBrushRef(colorRef: UInt): HBRUSH? =
-        cachedSolidBrushes[colorRef] ?: CreateSolidBrush(colorRef)?.also {
-            cachedSolidBrushes[colorRef] = it
+    private fun obtainSolidBrushRef(colorRef: UInt): HBRUSH? {
+        cachedSolidBrushes.get(colorRef)?.let { return it }
+        return CreateSolidBrush(colorRef)?.also {
+            cachedSolidBrushes.put(colorRef, it)
         }
+    }
 
     private fun obtainSolidPen(widthPx: Int, color: RgbaColor, insideFrame: Boolean = false): HPEN? {
         val colorRef = Win32DwmUxThemeBridge.colorRefRgb(color.r, color.g, color.b)
@@ -371,8 +375,9 @@ object Win32StyledWidgetHelper {
         val key = ((style.toLong() and 0xFFL) shl 48) or
             ((widthPx.toLong() and 0xFFFFL) shl 32) or
             colorRef.toLong()
-        return cachedSolidPens[key] ?: CreatePen(style, widthPx, colorRef)?.also {
-            cachedSolidPens[key] = it
+        cachedSolidPens.get(key)?.let { return it }
+        return CreatePen(style, widthPx, colorRef)?.also {
+            cachedSolidPens.put(key, it)
         }
     }
 
@@ -574,10 +579,14 @@ object Win32StyledWidgetHelper {
             "GenericUISemanticSurfaceW" -> {
                 if (owner is DesktopContainerNativeImpl<*>) {
                     val semantic = owner.resolveSemanticSurfaceSpec(isDark)?.toStyledVisualSpec()
-                    val styled = entry.attributes["styledVisuals"] as? StyledVisualSpec
-                        ?: resolveStyledSpecFromOwner(owner)
+                    val styled = if (owner.acceptsAestheticSkinStyles()) {
+                        entry.attributes["styledVisuals"] as? StyledVisualSpec
+                            ?: resolveStyledSpecFromOwner(owner)
+                    } else {
+                        null
+                    }
                     if (semantic != null) {
-                        return semantic.mergeWith(styled)
+                        return if (styled != null) semantic.mergeWith(styled) else semantic
                     }
                 }
             }
@@ -645,13 +654,7 @@ object Win32StyledWidgetHelper {
             }
         }
 
-        val styledOverride = StyledVisualSpec.fromComponentAndComputed(
-            componentStyle = buttonImpl.getComponentStyle(),
-            computedStyle = buttonImpl.getComputedStyle(),
-            snapshot = null,
-            darkTheme = isDark
-        )
-        return StyledVisualSpec(
+        val baseSpec = StyledVisualSpec(
             backgroundColor = bgColor,
             textColor = fgColor,
             borderColor = borderColor,
@@ -660,7 +663,18 @@ object Win32StyledWidgetHelper {
             borderRadiusPx = 6f,
             focusRingColor = if (focused) baseAccent.copy(a = 128) else null,
             focusRingWidthPx = if (focused) 2f else null
-        ).mergeWith(styledOverride)
+        )
+        return if (buttonImpl.acceptsAestheticSkinStyles()) {
+            val styledOverride = StyledVisualSpec.fromComponentAndComputed(
+                componentStyle = buttonImpl.getComponentStyle(),
+                computedStyle = buttonImpl.getComputedStyle(),
+                snapshot = null,
+                darkTheme = isDark
+            )
+            baseSpec.mergeWith(styledOverride)
+        } else {
+            baseSpec
+        }
     }
 
     /**
@@ -674,12 +688,16 @@ object Win32StyledWidgetHelper {
         val bg = BootstrapColorPalette.resolveTintOrNull(type, isDark)
             ?: if (isDark) RgbaColor(73, 80, 87) else RgbaColor(108, 117, 125)
         val fg = BootstrapColorPalette.resolveForegroundOn(type, isDark)
-        val styledOverride = resolveStyledSpecFromOwner(textImpl)
-        return StyledVisualSpec(
+        val baseSpec = StyledVisualSpec(
             backgroundColor = bg,
             textColor = fg,
             borderRadiusPx = 12f
-        ).mergeWith(styledOverride)
+        )
+        return if (textImpl.acceptsAestheticSkinStyles()) {
+            baseSpec.mergeWith(resolveStyledSpecFromOwner(textImpl))
+        } else {
+            baseSpec
+        }
     }
 
     /**
@@ -3120,6 +3138,12 @@ object Win32StyledWidgetHelper {
 
     internal fun resolveStyledSpecFromOwner(owner: DesktopBaseNativeImpl<*>): StyledVisualSpec {
         val eff = owner.resolveEffectiveStyle()
+        if (!owner.acceptsAestheticSkinStyles()) {
+            return StyledVisualSpec(
+                textColor = if (owner.acceptsTypographyStyles()) owner.getEffectiveTextColor() else null,
+                opacity = eff?.opacity
+            )
+        }
         val needsCtx = eff != null &&
             (eff.borderWidth?.top != null || eff.borderRadius?.topLeft != null || eff.focusRingWidth != null)
         val ctx = if (needsCtx) {

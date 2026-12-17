@@ -175,23 +175,24 @@ val swingSystemServicesAndWidgetsSuite: JestSuiteNode = jestSuite("SwingSystemSe
     }
 
 
-    it("networkMonitorPollsBackgroundAndPermissionManagerChecksRealState") {
+    it("networkMonitorChecksOnDemandAndPermissionManagerChecksRealState") {
 
         val onlineState = AtomicBoolean(true)
         val transitions = mutableListOf<Boolean>()
-        val changedLatch = CountDownLatch(2)
-        val monitor = SwingNetworkMonitorImpl(pollIntervalMs = 20L) { onlineState.get() }
+        val monitor = SwingNetworkMonitorImpl { onlineState.get() }
         expect(monitor.isOnline()).toBe(true)
         monitor.setOnConnectivityChanged { online ->
             transitions.add(online)
-            changedLatch.countDown()
         }
         onlineState.set(false)
-        Thread.sleep(60L)
+        expect(monitor.pollConnectivityOnce()).toBe(false)
         onlineState.set(true)
-        expect(changedLatch.await(2, TimeUnit.SECONDS)).toBe(true)
+        expect(monitor.isOnline()).toBe(true)
         expect(transitions).toEqual(listOf(false, true))
         monitor.dispose()
+        expect(monitor.isDisposed).toBe(true)
+        expect(monitor.pollConnectivityOnce()).toBe(false)
+        expect(monitor.isOnline()).toBe(false)
 
         val perms = SwingPermissionManagerImpl()
         val expectedTrayPerm = if (SwingSystemTrayImpl.checkSystemTraySupported()) {

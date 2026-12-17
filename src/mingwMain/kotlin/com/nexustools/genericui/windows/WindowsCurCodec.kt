@@ -4,6 +4,7 @@ package com.nexustools.genericui.windows
 
 import com.nexustools.genericui.image.ImageBuffer
 import com.nexustools.genericui.style.css.CssCustomCursor
+import com.nexustools.knode.runtime.KNodePlatformLock
 import kotlinx.cinterop.*
 import platform.windows.*
 
@@ -17,7 +18,11 @@ import platform.windows.*
  */
 object WindowsCurCodec {
 
-    private val cursorCache = mutableMapOf<String, HCURSOR>()
+    private const val MAX_CURSOR_CACHE_ENTRIES = 64
+    private val cacheLock = KNodePlatformLock()
+    private val cursorCache = Win32LruGdiCache<String, HCURSOR>(MAX_CURSOR_CACHE_ENTRIES) { handle ->
+        DestroyIcon(handle)
+    }
 
     /**
      * Resolves [cursor] to an [ImageBuffer] (rasterizing SVG or decoding PNG if needed) and encodes
@@ -172,7 +177,9 @@ object WindowsCurCodec {
             append(',')
             append(cursor.hotspotY)
         }
-        cursorCache[cacheKey]?.let { return it }
+        cacheLock.withLock {
+            cursorCache.get(cacheKey)
+        }?.let { return it }
 
         val image = cursor.resolveToImageBuffer() ?: return null
         val hotX = cursor.hotspotX.coerceIn(0, (image.width.coerceIn(1, 256)) - 1)
@@ -183,12 +190,18 @@ object WindowsCurCodec {
             isIcon = false,
             hotX = hotX,
             hotY = hotY
-        )
+        ) ?: return null
 
-        if (hCursor != null) {
-            cursorCache[cacheKey] = hCursor
+        return cacheLock.withLock {
+            val existing = cursorCache.get(cacheKey)
+            if (existing != null) {
+                DestroyIcon(hCursor)
+                existing
+            } else {
+                cursorCache.put(cacheKey, hCursor)
+                hCursor
+            }
         }
-        return hCursor
     }
 
     /**
@@ -283,13 +296,9 @@ object WindowsCurCodec {
      * Releases all cached Win32 [HCURSOR] handles.
      */
     fun clearCursorCache() {
-        for ((_, handle) in cursorCache) {
-            try {
-                DestroyIcon(handle)
-            } catch (_: Throwable) {
-            }
+        cacheLock.withLock {
+            cursorCache.clear()
         }
-        cursorCache.clear()
     }
 
     private fun writeUShortLE(buf: ByteArray, offset: Int, value: Int) {

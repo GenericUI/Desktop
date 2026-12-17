@@ -3,6 +3,7 @@
 package com.nexustools.genericui.kde
 
 import com.nexustools.genericui.desktop.widget.DesktopSelectNativeImpl
+import com.nexustools.genericui.event.InputFocusManager
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -13,7 +14,7 @@ import com.nexustools.genericui.threading.GenericUiThreading
  * Retained KDE dropdown / combo-box implementation backed by Qt 6 **`QComboBox`**, switching
  * `setEditable(true)` cleanly when `isComboBoxVariant()` holds.
  */
-open class KdeSelectNativeImpl(
+internal open class KdeSelectNativeImpl(
     nativeWidget: KdeWidgetHandle = KdeWidgetHandle("QComboBox")
 ) : DesktopSelectNativeImpl<KdeWidgetHandle>(nativeWidget) {
 
@@ -54,6 +55,7 @@ open class KdeSelectNativeImpl(
         suppressSignalSync = true
         try {
             val editable = isComboBoxVariant()
+            nativeWidget.attributes["isTextInputComponent"] = editable
             val selectedIdx = optionsList.indexOfFirst { it.first == selectedVal }
             KdeDynamicBindings.setComboBoxOptions(ptr, optionsList, editable, selectedIdx)
         } finally {
@@ -88,10 +90,12 @@ open class KdeSelectNativeImpl(
 
     override fun setFocusedState(focused: Boolean) {
         super.setFocusedState(focused)
+        InputFocusManager.setEditableInputFocused(focused && isComboBoxVariant(), this)
         KdePainterSupport.syncWidgetFocus(this, isFocusedState())
     }
 
     override fun dispose() {
+        InputFocusManager.setEditableInputFocused(false, this)
         menuCleanupAndDestroy()
         super.dispose()
     }

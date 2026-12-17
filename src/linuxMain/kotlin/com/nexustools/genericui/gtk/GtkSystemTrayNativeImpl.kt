@@ -3,16 +3,20 @@
 package com.nexustools.genericui.gtk
 
 import com.nexustools.genericui.component.shell.Application
+import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.shell.DesktopContextMenuNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopMenuItemNativeImpl
 import com.nexustools.genericui.desktop.shell.DesktopMenuNativeImpl
 import com.nexustools.genericui.desktop.system.DesktopSystemTrayNativeImpl
 import com.nexustools.genericui.image.ImageDecodeOptions
+import com.nexustools.genericui.image.ImageFormat
 import com.nexustools.genericui.image.ImageLoader
 import com.nexustools.genericui.image.ImageSource
 import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.linux.LinuxReentrantLock
+import com.nexustools.genericui.linux.LinuxResourceResolverImpl
+import com.nexustools.genericui.linux.LinuxTabIconHelper
 import com.nexustools.genericui.nativeimpl.layout.DividerNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.ContextMenuNativeImpl
 import com.nexustools.genericui.net.GenericUiHttpClient
@@ -27,15 +31,18 @@ import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
+import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
+import platform.posix.fprintf
 import platform.posix.getpid
+import platform.posix.stderr
 
 /**
  * GTK / Linux system tray implementation using the freedesktop / KDE
  * `org.kde.StatusNotifierItem` D-Bus protocol over `libgio-2.0.so.0`.
  */
-class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
+internal class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     isSupported = true
 ) {
     private val lock = LinuxReentrantLock()
@@ -55,7 +62,7 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     private var iconLoadJob: Job? = null
 
     init {
-        activeTrayInstances.add(this)
+        companionLock.withLock { activeTrayInstances.add(this) }
     }
 
     override fun setIcon(iconPathOrUrl: String?) {
@@ -78,7 +85,9 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                         }
                     }
                 },
-                onError = {}
+                onError = { err ->
+                    fprintf(stderr, "GtkSystemTrayNativeImpl: async icon load failed for '%s': %s\n", trimmed, err.message ?: err.toString())
+                }
             )
         }
     }
@@ -109,7 +118,7 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
     override fun dispose() {
         iconLoadJob?.cancel()
         iconLoadJob = null
-        activeTrayInstances.remove(this)
+        companionLock.withLock { activeTrayInstances.remove(this) }
         super.dispose()
         var conn: COpaquePointer? = null
         var regId: UInt = 0u
@@ -202,8 +211,9 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
             return
         }
 
-        // GDBusInterfaceVTable on LP64 is 88 bytes: { method_call (0), get_property (8), set_property (16), padding... }
-        val vtable = LinuxGlibGioBindings.malloc0(88uL) ?: run {
+        // GDBusInterfaceVTable consists of 3 function pointers + 8 padding gpointer slots (11 pointers).
+        val vtableByteSize = sizeOf<COpaquePointerVar>().toULong() * 11uL
+        val vtable = LinuxGlibGioBindings.malloc0(vtableByteSize) ?: run {
             LinuxGlibGioBindings.dbusNodeInfoUnref(info)
             return
         }
@@ -243,7 +253,7 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         var mRegId: UInt = 0u
         val mIfaceInfo = mInfo?.let { LinuxGlibGioBindings.dbusNodeInfoInterfacesFirst(it) }
         if (mInfo != null && mIfaceInfo != null) {
-            val menuVtable = LinuxGlibGioBindings.malloc0(88uL)
+            val menuVtable = LinuxGlibGioBindings.malloc0(vtableByteSize)
             if (menuVtable != null) {
                 val mSlots = menuVtable.reinterpret<COpaquePointerVar>()
                 val mMethodCb = staticCFunction { _: COpaquePointer?, _: CPointer<ByteVar>?, _: CPointer<ByteVar>?, _: CPointer<ByteVar>?, methodName: CPointer<ByteVar>?, parameters: COpaquePointer?, invocation: COpaquePointer?, userData: COpaquePointer? ->
@@ -284,7 +294,8 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
 
         rebuildMenuSnapshotLocked()
 
-        val serviceName = "org.kde.StatusNotifierItem-${getpid()}-${(++trayCounter)}"
+        val nextTrayNum = companionLock.withLock { ++trayCounter }
+        val serviceName = "org.kde.StatusNotifierItem-${getpid()}-$nextTrayNum"
         val ownerId = LinuxGlibGioBindings.busOwnName(serviceName)
         lock.withLock {
             dbusConnection = conn
@@ -372,6 +383,9 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
 
     private fun resolvedIconNameForSni(): String {
         val raw = iconPath?.trim()?.takeIf { it.isNotEmpty() } ?: defaultIconPath
+        if (raw.contains(':')) {
+            return ""
+        }
         return if (raw.contains('/') || raw.contains('\\')) {
             raw
         } else {
@@ -383,15 +397,39 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         val pixmapType = LinuxGlibGioBindings.variantTypeNew("(iiay)") ?: return null
         return try {
             val raw = iconPath?.trim()?.takeIf { it.isNotEmpty() } ?: defaultIconPath
+            val createdFactoryResolver = GenericUI.activeFactory?.createResourceResolver()
+            val resolver = (createdFactoryResolver as? LinuxResourceResolverImpl) ?: LinuxResourceResolverImpl()
+            val embeddedPair = try {
+                resolver.parseEmbeddedResourceKey(raw)?.let { (group, key) ->
+                    resolver.lookupEmbeddedResourceBytes(group, key)?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                        key to bytes
+                    }
+                }
+            } finally {
+                if (createdFactoryResolver != null && createdFactoryResolver !== resolver) {
+                    createdFactoryResolver.dispose()
+                }
+                resolver.dispose()
+            }
             val src = when {
+                embeddedPair != null -> {
+                    val (key, bytes) = embeddedPair
+                    val fmt = if (key.endsWith("_svg", ignoreCase = true) || key.endsWith(".svg", ignoreCase = true)) {
+                        ImageFormat.SVG
+                    } else {
+                        ImageFormat.detectFromHeader(bytes)
+                    }
+                    ImageSource.fromBytes(bytes, fmt)
+                }
                 raw.startsWith("http://", ignoreCase = true) ||
                     raw.startsWith("https://", ignoreCase = true) ||
                     raw.startsWith("file://", ignoreCase = true) -> ImageSource.fromUrl(raw)
                 raw.startsWith("/") -> ImageSource.fromFile(raw)
                 else -> ImageSource.fromResource(raw)
             }
+            val codec = ImageLoader.activeNativeCodec ?: LinuxTabIconHelper.ensureLinuxImageCodec()
             val buffer = try {
-                ImageLoader.activeNativeCodec?.decode(
+                codec.decode(
                     src,
                     ImageDecodeOptions(targetWidth = 32, targetHeight = 32, antialiasing = true)
                 )
@@ -417,7 +455,12 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
                 val ayV = LinuxGlibGioBindings.variantNewBytes(argbBytes)
                 val tupleV = if (wV != null && hV != null && ayV != null) {
                     LinuxGlibGioBindings.variantNewTuple(listOf(wV, hV, ayV))
-                } else null
+                } else {
+                    LinuxGlibGioBindings.variantUnref(wV)
+                    LinuxGlibGioBindings.variantUnref(hV)
+                    LinuxGlibGioBindings.variantUnref(ayV)
+                    null
+                }
                 if (tupleV != null) {
                     LinuxGlibGioBindings.variantNewArray(pixmapType, listOf(tupleV))
                 } else {
@@ -436,8 +479,15 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         }
         if (conn == null || regId == 0u) return
         val revV = LinuxGlibGioBindings.variantNewUint32(rev) ?: return
-        val parentV = LinuxGlibGioBindings.variantNewInt32(0) ?: return
-        val params = LinuxGlibGioBindings.variantNewTuple(listOf(revV, parentV)) ?: return
+        val parentV = LinuxGlibGioBindings.variantNewInt32(0) ?: run {
+            LinuxGlibGioBindings.variantUnref(revV)
+            return
+        }
+        val params = LinuxGlibGioBindings.variantNewTuple(listOf(revV, parentV)) ?: run {
+            LinuxGlibGioBindings.variantUnref(revV)
+            LinuxGlibGioBindings.variantUnref(parentV)
+            return
+        }
         LinuxGlibGioBindings.dbusEmitSignal(
             connection = conn,
             objectPath = DBUSMENU_OBJECT_PATH,
@@ -821,17 +871,20 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         private const val WATCHER_BUS_NAME = "org.kde.StatusNotifierWatcher"
         private const val WATCHER_OBJECT_PATH = "/StatusNotifierWatcher"
         private const val WATCHER_INTERFACE = "org.kde.StatusNotifierWatcher"
+        private val companionLock = LinuxReentrantLock()
         private var trayCounter: Int = 0
         private val activeTrayInstances = mutableListOf<GtkSystemTrayNativeImpl>()
 
-        internal fun hasActiveTrayIconsInProcess(): Boolean =
+        internal fun hasActiveTrayIconsInProcess(): Boolean = companionLock.withLock {
             activeTrayInstances.any { !it.isDisposed }
+        }
 
         internal fun hasActiveTray(): Boolean =
             hasActiveTrayIconsInProcess()
 
         internal fun ensureAllRegisteredIfInteractive() {
-            for (tray in activeTrayInstances.toList()) {
+            val snapshot = companionLock.withLock { activeTrayInstances.toList() }
+            for (tray in snapshot) {
                 if (!tray.isDisposed) {
                     tray.ensureDbusRegisteredIfInteractive()
                 }
@@ -839,7 +892,8 @@ class GtkSystemTrayNativeImpl : DesktopSystemTrayNativeImpl(
         }
 
         internal fun disposeAll() {
-            for (tray in activeTrayInstances.toList()) {
+            val snapshot = companionLock.withLock { activeTrayInstances.toList() }
+            for (tray in snapshot) {
                 tray.dispose()
             }
         }
