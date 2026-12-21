@@ -23,7 +23,11 @@ import platform.AppKit.NSCompositingOperation
 import platform.AppKit.NSControl
 import platform.AppKit.NSEvent
 import platform.AppKit.NSFontAttributeName
+import platform.AppKit.NSLineBreakByTruncatingTail
+import platform.AppKit.NSTextAlignment
 import platform.AppKit.NSTextAlignmentCenter
+import platform.AppKit.NSTextAlignmentLeft
+import platform.AppKit.NSTextAlignmentRight
 import platform.AppKit.NSView
 import platform.AppKit.drawInRect
 import platform.AppKit.size
@@ -36,6 +40,60 @@ import platform.QuartzCore.CALayer
 import platform.QuartzCore.CATransaction
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+internal data class StyledButtonContentLayout(
+    val startX: Double,
+    val iconY: Double,
+    val textX: Double,
+    val textY: Double,
+    val availW: Double,
+    val drawH: Double
+)
+
+internal fun computeStyledButtonContentLayout(
+    boundsW: Double,
+    boundsH: Double,
+    padLeft: Double,
+    padRight: Double,
+    padTop: Double,
+    padBottom: Double,
+    iconW: Double,
+    iconH: Double,
+    gap: Double,
+    textW: Double,
+    textH: Double,
+    ascender: Double,
+    capHeight: Double,
+    alignment: NSTextAlignment
+): StyledButtonContentLayout {
+    val contentX = if (boundsW > padLeft + padRight) padLeft else 0.0
+    val contentW = if (boundsW > padLeft + padRight) (boundsW - padLeft - padRight) else boundsW
+    val contentY = if (boundsH > padTop + padBottom) padTop else 0.0
+    val contentH = if (boundsH > padTop + padBottom) (boundsH - padTop - padBottom) else boundsH
+    val totalW = iconW + gap + textW
+    val startX = when (alignment) {
+        NSTextAlignmentCenter -> contentX + ((contentW - totalW) * 0.5).coerceAtLeast(0.0)
+        NSTextAlignmentRight -> contentX + (contentW - totalW).coerceAtLeast(0.0)
+        else -> contentX
+    }
+    val iconY = contentY + ((contentH - iconH) * 0.5).coerceAtLeast(0.0)
+    val textX = startX + iconW + gap
+    val textY = if (ascender > 0.0 && capHeight > 0.0) {
+        contentY + (contentH * 0.5) - (ascender - capHeight * 0.5)
+    } else {
+        contentY + (contentH - textH) * 0.5
+    }
+    val availW = (contentX + contentW - textX).coerceAtLeast(0.0)
+    val drawH = maxOf(textH + 2.0, contentY + contentH - textY)
+    return StyledButtonContentLayout(
+        startX = startX,
+        iconY = iconY,
+        textX = textX,
+        textY = textY,
+        availW = availW,
+        drawH = drawH
+    )
+}
 
 internal class MacosStyledButtonControl(
     private val owner: MacosStyledButtonNativeImpl,
@@ -177,7 +235,7 @@ internal class MacosStyledButtonControl(
         val resolved = owner.resolveCurrentVisuals()
         val darkTheme = MacosAppKitAppearance.isDarkTheme(owner.nativeWidget)
         var textColor = resolved.textColor ?: if (darkTheme) RgbaColor.WHITE else RgbaColor(24, 24, 27, 255)
-        if (!owner.nativeWidget.enabled) {
+        if (!owner.nativeWidget.enabled && owner.getOpacityInternal() >= 0.99f) {
             textColor = textColor.copy(a = (textColor.a * 0.55f).roundToInt().coerceIn(0, 255))
         }
 
@@ -192,7 +250,9 @@ internal class MacosStyledButtonControl(
             style = owner.lastComputedStyleSnapshot(),
             textColor = textColor,
             defaultFont = font,
-            alignment = NSTextAlignmentCenter
+            alignment = NSTextAlignmentLeft,
+            applyLineHeight = false,
+            lineBreakMode = NSLineBreakByTruncatingTail
         )
 
         val (bw, bh) = bounds.useContents { size.width to size.height }
@@ -210,17 +270,27 @@ internal class MacosStyledButtonControl(
         val textSize = if (text.isNotEmpty()) attrStr.size().useContents { width to height } else 0.0 to 0.0
         val gap = if (iconImg != null && text.isNotEmpty()) 6.0 else 0.0
         val iconW = if (iconImg != null) iconPx.toDouble() else 0.0
-        val totalW = iconW + gap + textSize.first
-        val compactWidth = bw <= 20.0
-        val compactHeight = bh <= 20.0
-        val horizMargin = if (compactWidth) (bw * 0.05).coerceAtLeast(0.0) else 4.0
-        val startX = ((bw - totalW) * 0.5).coerceAtLeast(horizMargin)
+        val pad = resolved.padding
+        val contentLayout = computeStyledButtonContentLayout(
+            boundsW = bw,
+            boundsH = bh,
+            padLeft = pad?.left?.toDouble() ?: 0.0,
+            padRight = pad?.right?.toDouble() ?: 0.0,
+            padTop = pad?.top?.toDouble() ?: 0.0,
+            padBottom = pad?.bottom?.toDouble() ?: 0.0,
+            iconW = iconW,
+            iconH = iconPx.toDouble(),
+            gap = gap,
+            textW = textSize.first,
+            textH = textSize.second,
+            ascender = font.ascender,
+            capHeight = font.capHeight,
+            alignment = MacosAppKitAppearance.resolveAlignment(owner.lastComputedStyleSnapshot(), NSTextAlignmentCenter)
+        )
 
         if (iconImg != null) {
-            val minIconY = if (compactHeight) (bh * 0.05).coerceAtLeast(0.0) else 2.0
-            val iconY = ((bh - iconPx.toDouble()) * 0.5).coerceAtLeast(minIconY)
             iconImg.drawInRect(
-                dstSpacePortionRect = NSMakeRect(startX, iconY, iconPx.toDouble(), iconPx.toDouble()),
+                dstSpacePortionRect = NSMakeRect(contentLayout.startX, contentLayout.iconY, iconPx.toDouble(), iconPx.toDouble()),
                 fromRect = NSMakeRect(0.0, 0.0, 0.0, 0.0),
                 operation = NSCompositingOperation.NSCompositingOperationSourceOver,
                 fraction = 1.0,
@@ -229,12 +299,9 @@ internal class MacosStyledButtonControl(
             )
         }
         if (text.isNotEmpty()) {
-            val textX = startX + iconW + gap
-            val minTextY = if (compactHeight) 0.0 else 1.0
-            val textY = ((bh - textSize.second) * 0.5).coerceAtLeast(minTextY)
-            val availW = (bw - textX - horizMargin).coerceAtLeast(0.0)
-            val drawH = if (compactHeight) (bh - textY).coerceAtLeast(textSize.second) else (textSize.second + 2.0)
-            attrStr.drawInRect(NSMakeRect(textX, textY, availW, drawH))
+            attrStr.drawInRect(
+                NSMakeRect(contentLayout.textX, contentLayout.textY, contentLayout.availW, contentLayout.drawH)
+            )
         }
     }
 }
@@ -428,8 +495,8 @@ internal class MacosStyledButtonNativeImpl(
                 0
             }
             val iconW = if (hasIcon) 20 else 0
-            val padX = (pad.left + pad.right).coerceAtLeast(16)
-            val padY = (pad.top + pad.bottom).coerceAtLeast(10)
+            val padX = if (resolved.padding != null) (pad.left + pad.right) else (pad.left + pad.right).coerceAtLeast(16)
+            val padY = if (resolved.padding != null) (pad.top + pad.bottom) else (pad.top + pad.bottom).coerceAtLeast(10)
             Size(
                 explicitW ?: (textW + iconW + padX).coerceAtLeast(resolved.minWidthPx ?: 36),
                 explicitH ?: (18 + padY).coerceAtLeast(resolved.minHeightPx ?: 28)

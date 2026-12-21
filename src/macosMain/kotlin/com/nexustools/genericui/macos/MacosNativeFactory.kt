@@ -118,6 +118,8 @@ class MacosNativeFactory : NativeFactory {
 
     override val backendName: String = "macOS (AppKit / CoreGraphics)"
 
+    override val requiresUiThreadNativePeerLifecycle: Boolean = true
+
     override val layoutFactory: LayoutFactory = DesktopLayoutFactory
 
     override val supportsSystemMenuBar: Boolean = true

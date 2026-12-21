@@ -360,7 +360,8 @@ object LinuxTitleBarRenderer {
                     canvas.drawLine(cx - d, cy, cx, cy - d, color, stroke)
                 }
             }
-            LinuxTitleButtonKind.MENU -> { // M / N (three horizontal bars)
+            LinuxTitleButtonKind.MENU,
+            LinuxTitleButtonKind.APP_MENU -> { // M / N (three horizontal bars)
                 val w = 4.5f * s
                 val dy = 3.2f * s
                 canvas.drawLine(cx - w, cy - dy, cx + w, cy - dy, color, stroke)
@@ -452,7 +453,8 @@ object LinuxTitleBarRenderer {
                     canvas.drawLine(backRight, backTop, backRight, backTop + smallSize, color, stroke)
                 }
             }
-            LinuxTitleButtonKind.MENU -> {
+            LinuxTitleButtonKind.MENU,
+            LinuxTitleButtonKind.APP_MENU -> {
                 val w = 4.6f * s
                 val dy = 3.2f * s
                 canvas.drawLine(cx - w, cy - dy, cx + w, cy - dy, color, stroke)

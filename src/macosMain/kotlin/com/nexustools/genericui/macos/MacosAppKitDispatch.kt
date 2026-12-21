@@ -304,6 +304,10 @@ internal object MacosAppKitDispatch {
         newView: NSView,
         owner: DesktopBaseNativeImpl<*>
     ) {
+        if (!isMainThread()) {
+            onMainOrDefer { swapMountedView(handle, oldView, newView, owner) }
+            return
+        }
         if (isSameObjcObject(oldView, newView)) {
             handle.nsView = newView
             return
@@ -374,6 +378,12 @@ internal object MacosAppKitDispatch {
         useAlignmentRectExpansion: Boolean,
         knownHandle: MacosViewHandle? = null
     ) {
+        if (!isMainThread()) {
+            onMainOrDefer {
+                applyFrameAndTransform(view, bounds, transform, useAlignmentRectExpansion, knownHandle)
+            }
+            return
+        }
         val handle = knownHandle ?: MacosFocusSupport.directHandleForView(view)
         if (handle != null &&
             isSameObjcObject(handle.lastAppliedFrameView, view) &&

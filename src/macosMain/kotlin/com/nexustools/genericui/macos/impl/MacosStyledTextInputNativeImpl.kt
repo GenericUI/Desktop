@@ -329,21 +329,34 @@ internal class MacosStyledTextInputNativeImpl(
         return host
     }
 
-    private fun clearSubReferences() {
-        singleLineField?.setDelegate(null)
-        secureField?.setDelegate(null)
-        multilineTextView?.setDelegate(null)
-        captionLabel?.removeFromSuperview()
-        singleLineField?.removeFromSuperview()
-        secureField?.removeFromSuperview()
-        scrollView?.removeFromSuperview()
-        multilinePlaceholderLabel?.removeFromSuperview()
+    private fun clearSubReferences(dispatchOnMain: Boolean = false) {
+        val cLabel = captionLabel
+        val sField = singleLineField
+        val secField = secureField
+        val scView = scrollView
+        val mTextView = multilineTextView
+        val mPlaceholder = multilinePlaceholderLabel
         captionLabel = null
         singleLineField = null
         secureField = null
         scrollView = null
         multilineTextView = null
         multilinePlaceholderLabel = null
+        val detach = {
+            sField?.setDelegate(null)
+            secField?.setDelegate(null)
+            mTextView?.setDelegate(null)
+            cLabel?.removeFromSuperview()
+            sField?.removeFromSuperview()
+            secField?.removeFromSuperview()
+            scView?.removeFromSuperview()
+            mPlaceholder?.removeFromSuperview()
+        }
+        if (dispatchOnMain) {
+            MacosAppKitDispatch.onMainOrDefer { detach() }
+        } else {
+            detach()
+        }
     }
 
     private fun ensureInnerViews(host: MacosStyledTextInputHostView, forceRebuild: Boolean) {
@@ -790,7 +803,7 @@ internal class MacosStyledTextInputNativeImpl(
 
     override fun dispose() {
         InputFocusManager.setEditableInputFocused(false, this)
-        clearSubReferences()
+        clearSubReferences(dispatchOnMain = true)
         val host = hostView
         hostView = null
         MacosAppKitDispatch.detachViewOnMain(host)

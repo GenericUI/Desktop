@@ -121,8 +121,8 @@ object LinuxOverlayTitleBarResolver {
                     themeName = if (targetIsDark) "BreezeDark" else "Breeze",
                     leftButtons = profile.leftButtons,
                     rightButtons = profile.rightButtons,
-                    kdeGlobalsSections = emptyMap(),
-                    breezeRcSections = emptyMap(),
+                    kdeGlobalsSections = profile.kdeGlobalsSections,
+                    breezeRcSections = profile.breezeRcSections,
                     portalColorScheme = if (targetIsDark) 1 else 2,
                     portalAccent = profile.palette.accentColor,
                     isDarkHint = targetIsDark
@@ -131,15 +131,30 @@ object LinuxOverlayTitleBarResolver {
             LinuxTitleBarThemeFamily.MINT_Y -> {
                 LinuxThemePaletteCatalog.resolveMintYProfile(
                     themeName = profile.themeName,
-                    accentKey = "default",
+                    accentKey = profile.accentKey ?: "default",
                     isDark = targetIsDark,
                     buttonLayout = null
+                )
+            }
+            LinuxTitleBarThemeFamily.MARCO -> {
+                LinuxThemePaletteCatalog.resolveMarcoProfile(
+                    themeName = profile.themeName,
+                    isDark = targetIsDark,
+                    buttonLayout = null
+                )
+            }
+            LinuxTitleBarThemeFamily.XFWM4 -> {
+                LinuxThemePaletteCatalog.resolveXfwm4Profile(
+                    themeName = profile.themeName,
+                    isDark = targetIsDark,
+                    buttonLayout = null,
+                    assets = profile.xfwm4Assets
                 )
             }
             else -> {
                 LinuxThemePaletteCatalog.resolveLibadwaitaProfile(
                     isDark = targetIsDark,
-                    accentKey = null,
+                    accentKey = profile.accentKey,
                     portalAccent = profile.palette.accentColor,
                     buttonLayout = null
                 )

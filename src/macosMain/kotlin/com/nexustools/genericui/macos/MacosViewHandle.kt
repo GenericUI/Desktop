@@ -66,6 +66,7 @@ class MacosViewHandle(
     }
 
     internal fun ensureNsViewOnMain(): NSView? {
+        if (disposed) return null
         val existing = nsView
         if (existing != null) {
             if (existing is MacosInteractiveSurfaceView) {

@@ -186,9 +186,39 @@ object MacosNativeWindowHost {
     internal const val UNDECORATED_RESIZE_CORNER_PT: Double = 14.0
     internal const val UNDECORATED_RESIZE_CONTROL_EDGE_PT: Double = 2.0
     private const val CUSTOM_TITLEBAR_INSET_PX: Int = 28
+    private const val CUSTOM_TITLEBAR_MAX_HEIGHT_PX: Int = 64
+    private const val CUSTOM_TITLEBAR_TOOLBAR_ID: String = "GenericUICustomTitleBar"
     private const val CHROME_MODE_STANDARD: Int = 0
     private const val CHROME_MODE_SEAMLESS_STACKED_NAVBAR: Int = 1
     private const val CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR: Int = 2
+
+    internal fun resolveCustomTitleBarHeightPx(
+        windowImpl: MacosWindowNativeImpl,
+        tbInstructions: com.nexustools.genericui.window.TitleBar?
+    ): Int {
+        val explicit = tbInstructions?.heightPx
+        if (explicit != null) {
+            return explicit.coerceAtLeast(CUSTOM_TITLEBAR_INSET_PX)
+        }
+        var maxSlotHeightPx = CUSTOM_TITLEBAR_INSET_PX
+        if (tbInstructions != null) {
+            val allSlots = sequenceOf(
+                tbInstructions.leadingComponents,
+                tbInstructions.centerComponents,
+                tbInstructions.trailingComponents
+            ).flatten()
+            for (comp in allSlots) {
+                if (!comp.isVisible) continue
+                val styleMinH = comp.style.minHeight?.resolvePx()?.toInt() ?: 0
+                val styleH = comp.style.height?.resolvePx()?.toInt() ?: 0
+                val candidate = maxOf(styleMinH, styleH)
+                if (candidate > maxSlotHeightPx) {
+                    maxSlotHeightPx = candidate
+                }
+            }
+        }
+        return maxSlotHeightPx.coerceIn(CUSTOM_TITLEBAR_INSET_PX, CUSTOM_TITLEBAR_MAX_HEIGHT_PX)
+    }
 
     private val sessions = LinkedHashMap<Long, MacosWindowSession>(8)
     private val syntheticKeySeq = AtomicLong(1000L)
@@ -1335,6 +1365,34 @@ object MacosNativeWindowHost {
         return searchTop(windowImpl, 0)
     }
 
+    private fun findTopUnifiedGlassContainerImpl(
+        windowImpl: MacosWindowNativeImpl,
+        expectedTopInsetPx: Int
+    ): MacosStyledContainerNativeImpl? {
+        fun searchTop(
+            container: com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>,
+            depth: Int
+        ): MacosStyledContainerNativeImpl? {
+            if (depth > 8) return null
+            for (child in container.getLogicalChildren()) {
+                if (child !is com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*> || !child.nativeWidget.visible) continue
+                if (child.nativeWidget.bounds.y > expectedTopInsetPx + 1) continue
+                if (child is MacosStyledContainerNativeImpl &&
+                    child.isFloatingGlassChrome &&
+                    child.glassSurfaceStyle != com.nexustools.genericui.enums.ui.GlassSurfaceStyle.NONE
+                ) {
+                    return child
+                }
+                if (child is com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>) {
+                    val found = searchTop(child, depth + 1)
+                    if (found != null) return found
+                }
+            }
+            return null
+        }
+        return searchTop(windowImpl, 0)
+    }
+
     private fun resolveChromeMode(windowImpl: MacosWindowNativeImpl): Int {
         val explicitTitleBar = windowImpl.getTitleBarInstructions()
         if (explicitTitleBar != null) return CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR
@@ -1350,15 +1408,18 @@ object MacosNativeWindowHost {
         val fsElement = win.getFullscreenElement()
         val mutVer = DesktopNativeWidget.globalLayoutMutationVersion
         val existingNav = session.attachedUnifiedNavbar
+        val existingGlass = session.attachedUnifiedGlassContainer
         if (mutVer == session.lastChromeSyncMutationVersion &&
             fsElement === session.lastChromeFullscreenElement &&
             undecorated == session.lastChromeUndecorated &&
             session.activeFullscreen == session.lastChromeActiveFullscreen &&
             nsWin.styleMask == session.lastChromeWindowStyleMask &&
-            (existingNav == null || (existingNav.nativeWidget.visible && !existingNav.isDisposed))
+            (existingNav == null || (existingNav.nativeWidget.visible && !existingNav.isDisposed)) &&
+            (existingGlass == null || (existingGlass.nativeWidget.visible && !existingGlass.isDisposed))
         ) {
             return
         }
+        val explicitTitleBar = win.getTitleBarInstructions()
         val stackedNav = if (!undecorated && !session.activeFullscreen && fsElement == null) {
             findTopStackedNavbarImpl(win)
         } else {
@@ -1370,6 +1431,24 @@ object MacosNativeWindowHost {
         }
         session.attachedUnifiedNavbar = stackedNav
         stackedNav?.setUnifiedWithMacosTitlebar(true)
+
+        val barH = if (explicitTitleBar != null) resolveCustomTitleBarHeightPx(win, explicitTitleBar) else 0
+        val stackedGlass = if (stackedNav == null &&
+            !undecorated &&
+            !session.activeFullscreen &&
+            fsElement == null &&
+            explicitTitleBar != null
+        ) {
+            findTopUnifiedGlassContainerImpl(win, barH)
+        } else {
+            null
+        }
+        val prevGlass = session.attachedUnifiedGlassContainer
+        if (prevGlass != null && prevGlass !== stackedGlass) {
+            prevGlass.setUnifiedTitlebarExtensionPx(0.0)
+        }
+        session.attachedUnifiedGlassContainer = stackedGlass
+        stackedGlass?.setUnifiedTitlebarExtensionPx(barH.toDouble())
 
         val hadSeamlessAttr = win.nativeWidget.attributes["hasSeamlessStackedNavbar"] == true
         val nowSeamless = stackedNav != null
@@ -1394,7 +1473,6 @@ object MacosNativeWindowHost {
         ) {
             syncWindowProperties(win)
         }
-        val explicitTitleBar = win.getTitleBarInstructions()
         val hasEmbeddedExplicitBar = chromeMode == CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR &&
             explicitTitleBar?.customTitleBar == true &&
             !undecorated &&
@@ -1405,7 +1483,7 @@ object MacosNativeWindowHost {
                 explicitTitleBar.centerComponents.isNotEmpty() ||
                 explicitTitleBar.trailingComponents.isNotEmpty())
         val topInset = if (hasEmbeddedExplicitBar && explicitTitleBar != null) {
-            (explicitTitleBar.heightPx ?: CUSTOM_TITLEBAR_INSET_PX).coerceAtLeast(CUSTOM_TITLEBAR_INSET_PX)
+            resolveCustomTitleBarHeightPx(win, explicitTitleBar)
         } else if (stackedNav != null && !undecorated && !session.activeFullscreen && fsElement == null) {
             val contentH = nsWin.contentRectForFrameRect(nsWin.frame).useContents { size.height }
             val layoutH = nsWin.contentLayoutRect.useContents { size.height }
@@ -1427,6 +1505,15 @@ object MacosNativeWindowHost {
         chromeMode: Int,
         undecorated: Boolean
     ): ULong {
+        val isCustomOverlayChrome = windowImpl.chromePreference == com.nexustools.genericui.window.WindowChromePreference.CUSTOM_OVERLAY_CHROME
+        if (isCustomOverlayChrome) {
+            val isMaximizable = windowImpl.nativeWidget.attributes["maximizable"] != "false"
+            var mask = platform.AppKit.NSWindowStyleMaskBorderless or NSWindowStyleMaskClosable or NSWindowStyleMaskResizable
+            if (windowImpl.minimizable && !(windowImpl.isToolModalWindow && !isMaximizable)) {
+                mask = mask or NSWindowStyleMaskMiniaturizable
+            }
+            return mask
+        }
         if (undecorated) {
             return UNDECORATED_WINDOWED_STYLE_MASK
         }
@@ -1447,7 +1534,8 @@ object MacosNativeWindowHost {
         syncingChromeSessionKey = session.windowKey
         try {
             val chromeMode = resolveChromeMode(windowImpl)
-            val undecorated = windowImpl.isUndecorated()
+            val isCustomOverlayChrome = windowImpl.chromePreference == com.nexustools.genericui.window.WindowChromePreference.CUSTOM_OVERLAY_CHROME
+            val undecorated = if (isCustomOverlayChrome) true else windowImpl.isUndecorated()
             val desiredMask = computeStyleMask(windowImpl, chromeMode, undecorated)
             val hostWin = nsWin as? MacosHostWindow
             val isTransitioningFs = hostWin?.isTransitioningFullscreen == true
@@ -1467,13 +1555,22 @@ object MacosNativeWindowHost {
                 nsWin.setStyleMask(desiredMask)
                 nsWin.setFrame(savedFrame, display = false)
             }
-            val wantsSquareCorners = undecorated &&
+            val wantsSquareCorners = (isCustomOverlayChrome || (undecorated && !windowImpl.isToolModalWindow)) &&
                 !session.activeFullscreen &&
-                !isTransitioningFs &&
-                !windowImpl.isToolModalWindow
+                !isTransitioningFs
             hostWin?.syncSquareWindowCorners(enabled = wantsSquareCorners, forceRefresh = maskChanged)
             val showWindowIcon = windowImpl.getTitleBarInstructions()?.showWindowIcon != false
-            if (undecorated && !treatOverlayAsFullscreen) {
+            if (isCustomOverlayChrome && !treatOverlayAsFullscreen) {
+                hostWin?.applyUndecoratedChromeAttributes() ?: run {
+                    nsWin.setTitlebarAppearsTransparent(true)
+                    nsWin.setTitleVisibility(NSWindowTitleHidden)
+                }
+                hostWin?.hideStandardWindowButtons()
+                syncOverlayTitleBarChrome(windowImpl, windowImpl.pendingOverlayChromeState)
+            } else if (isCustomOverlayChrome && treatOverlayAsFullscreen) {
+                hostWin?.applyFullscreenMenuBarHoverChrome(windowImpl.getTitle(), showWindowIcon = showWindowIcon)
+                session.overlayTrafficLightsView?.setHidden(true)
+            } else if (undecorated && !treatOverlayAsFullscreen) {
                 hostWin?.applyUndecoratedChromeAttributes() ?: run {
                     nsWin.setTitlebarAppearsTransparent(true)
                     nsWin.setTitleVisibility(NSWindowTitleHidden)
@@ -1597,6 +1694,9 @@ object MacosNativeWindowHost {
         undecorated: Boolean
     ) {
         if (undecorated || chromeMode != CHROME_MODE_EXPLICIT_CUSTOM_TITLEBAR) {
+            if (session.nsWindow.toolbar?.identifier == CUSTOM_TITLEBAR_TOOLBAR_ID) {
+                session.nsWindow.toolbar = null
+            }
             session.titleBarView?.removeFromSuperview()
             session.titleBarView = null
             session.rootView.titleBarOverlayView = null
@@ -1604,7 +1704,19 @@ object MacosNativeWindowHost {
         }
         val (w, _) = session.currentClientSize()
         val tbInstructions = windowImpl.getTitleBarInstructions()
-        val barH = (tbInstructions?.heightPx ?: CUSTOM_TITLEBAR_INSET_PX).coerceAtLeast(CUSTOM_TITLEBAR_INSET_PX)
+        val barH = resolveCustomTitleBarHeightPx(windowImpl, tbInstructions)
+        if (barH >= 36) {
+            val existingTb = session.nsWindow.toolbar
+            if (existingTb == null || existingTb.identifier != CUSTOM_TITLEBAR_TOOLBAR_ID) {
+                val tbHost = platform.AppKit.NSToolbar(identifier = CUSTOM_TITLEBAR_TOOLBAR_ID).apply {
+                    showsBaselineSeparator = false
+                }
+                session.nsWindow.toolbar = tbHost
+                session.nsWindow.toolbarStyle = platform.AppKit.NSWindowToolbarStyle.NSWindowToolbarStyleUnifiedCompact
+            }
+        } else if (session.nsWindow.toolbar?.identifier == CUSTOM_TITLEBAR_TOOLBAR_ID) {
+            session.nsWindow.toolbar = null
+        }
         val tb = session.titleBarView ?: MacosTitleBarView(
             owner = null,
             frameRect = NSMakeRect(0.0, 0.0, w.toDouble(), barH.toDouble())
@@ -1851,6 +1963,48 @@ object MacosNativeWindowHost {
         performWindowDragWithCursorLock(session.nsWindow, dragEvent)
     }
 
+    fun syncOverlayTitleBarChrome(
+        windowImpl: MacosWindowNativeImpl,
+        state: com.nexustools.genericui.window.OverlayTitleBarChromeState?
+    ) = MacosAppKitDispatch.onMainOrDefer {
+        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@onMainOrDefer
+        if (session.isClosing) return@onMainOrDefer
+        if (state == null) {
+            session.overlayTrafficLightsView?.setHidden(true)
+            return@onMainOrDefer
+        }
+        val isCustomOverlay = windowImpl.chromePreference == com.nexustools.genericui.window.WindowChromePreference.CUSTOM_OVERLAY_CHROME
+        if (!isCustomOverlay) {
+            return@onMainOrDefer
+        }
+        val tl = session.overlayTrafficLightsView ?: MacosNativeOverlayTrafficLightsView(session.nsWindow).also { created ->
+            session.overlayTrafficLightsView = created
+            session.rootView.addSubview(created)
+        }
+        tl.onHoverChanged = { hovered ->
+            windowImpl.nativeTitleBarHoverListener?.invoke(hovered)
+        }
+        tl.onAuxiliaryPopoverDismissedOutside = {
+            session.rootView.onWindowMouseExited?.invoke()
+        }
+        if (tl.superview !== session.rootView) {
+            session.rootView.addSubview(tl)
+        }
+        val (w, _) = session.currentClientSize()
+        val isRtl = session.rootView.userInterfaceLayoutDirection == platform.AppKit.NSUserInterfaceLayoutDirectionRightToLeft
+        tl.applyChromeState(state, w.toDouble(), isRtl)
+    }
+
+    fun performTitleBarDoubleClick(windowImpl: MacosWindowNativeImpl): Boolean {
+        val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return false
+        if (session.isClosing) return false
+        val hostWin = session.nsWindow as? MacosHostWindow ?: return false
+        MacosAppKitDispatch.onMainOrDefer {
+            hostWin.handleTitleBarDoubleClick()
+        }
+        return true
+    }
+
     fun syncFullscreen(windowImpl: MacosWindowNativeImpl, fullscreen: Boolean) = MacosAppKitDispatch.onMainOrDefer {
         val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@onMainOrDefer
         if (session.isClosing) return@onMainOrDefer
@@ -1963,6 +2117,7 @@ object MacosNativeWindowHost {
     fun syncWindowVisibility(windowImpl: MacosWindowNativeImpl, visible: Boolean) = runOnMainSync {
         val session = sessions[windowImpl.nativeWidget.nativePointer] ?: return@runOnMainSync
         if (visible) {
+            session.pendingHideAfterFullscreenExit = false
             session.nsWindow.makeKeyAndOrderFront(null)
             session.isShown = true
             session.nsWindow.setAcceptsMouseMovedEvents(true)
@@ -1973,8 +2128,47 @@ object MacosNativeWindowHost {
             )
             scheduleDeferredSquareCornerRefresh(session)
         } else {
-            session.nsWindow.orderOut(null)
-            session.isShown = false
+            val hasFullScreenMask = (session.nsWindow.styleMask and NSWindowStyleMaskFullScreen) != 0uL
+            val isTransitioning = (session.nsWindow as? MacosHostWindow)?.isTransitioningFullscreen == true
+            if (hasFullScreenMask) {
+                session.pendingHideAfterFullscreenExit = true
+                session.nsWindow.toggleFullScreen(null)
+                val stillActiveFullscreen = (session.nsWindow as? MacosHostWindow)?.isTransitioningFullscreen == true ||
+                    (session.nsWindow.styleMask and NSWindowStyleMaskFullScreen) != 0uL
+                if (!stillActiveFullscreen) {
+                    session.pendingHideAfterFullscreenExit = false
+                    session.activeFullscreen = false
+                    if (windowImpl.isFullscreen()) {
+                        val (w, h) = session.currentClientSize()
+                        windowImpl.notifyHostResizedFromOs(
+                            widthPx = w,
+                            heightPx = h,
+                            fullscreenNow = false,
+                            maximizedNow = session.nsWindow.isZoomed()
+                        )
+                        GenericUiThreading.drainUiQueue()
+                    }
+                    session.nsWindow.orderOut(null)
+                    session.isShown = false
+                }
+            } else if (isTransitioning) {
+                session.pendingHideAfterFullscreenExit = true
+            } else {
+                session.pendingHideAfterFullscreenExit = false
+                session.activeFullscreen = false
+                if (windowImpl.isFullscreen()) {
+                    val (w, h) = session.currentClientSize()
+                    windowImpl.notifyHostResizedFromOs(
+                        widthPx = w,
+                        heightPx = h,
+                        fullscreenNow = false,
+                        maximizedNow = session.nsWindow.isZoomed()
+                    )
+                    GenericUiThreading.drainUiQueue()
+                }
+                session.nsWindow.orderOut(null)
+                session.isShown = false
+            }
         }
         syncActivationPolicyForCurrentState()
     }
@@ -2047,6 +2241,8 @@ object MacosNativeWindowHost {
                     }
             }
         }
+        session.overlayTrafficLightsView?.dispose()
+        session.overlayTrafficLightsView = null
         MacosSurfaceLayerSupport.unregisterSupportsForWindow(session.nsWindow)
         session.stageViews.clear()
         session.dirtyViewportScrollViews.clear()
@@ -2395,6 +2591,23 @@ object MacosNativeWindowHost {
                 targetedHealthCheckOnly = false
             )
         }
+        if (session.pendingHideAfterFullscreenExit) {
+            session.pendingHideAfterFullscreenExit = false
+            session.activeFullscreen = false
+            if (win.isFullscreen()) {
+                val (cw, ch) = session.currentClientSize()
+                win.notifyHostResizedFromOs(
+                    widthPx = cw,
+                    heightPx = ch,
+                    fullscreenNow = false,
+                    maximizedNow = session.nsWindow.isZoomed()
+                )
+                GenericUiThreading.drainUiQueue()
+            }
+            session.nsWindow.orderOut(null)
+            session.isShown = false
+            syncActivationPolicyForCurrentState()
+        }
     }
 
     internal fun onNativeWindowFullscreenChanged(windowKey: Long, isDialog: Boolean, fullscreen: Boolean) {
@@ -2447,7 +2660,7 @@ object MacosNativeWindowHost {
                 dispatch_async(dispatch_get_main_queue()) {
                     val activeSession = sessions[windowKey] ?: return@dispatch_async
                     val activeWin = activeSession.windowImpl ?: return@dispatch_async
-                    if (activeSession.isClosing || activeSession.activeFullscreen) return@dispatch_async
+                    if (activeSession.isClosing || activeSession.activeFullscreen || !activeSession.isShown) return@dispatch_async
                     GenericUiThreading.drainUiQueue()
                     syncWindowProperties(activeWin)
                     activeSession.needsRelayout = true
@@ -2482,6 +2695,14 @@ object MacosNativeWindowHost {
                     forceRelayout = true,
                     targetedHealthCheckOnly = false
                 )
+            }
+            if (fullscreen && session.pendingHideAfterFullscreenExit) {
+                session.nsWindow.toggleFullScreen(null)
+            } else if (!fullscreen && session.pendingHideAfterFullscreenExit) {
+                session.pendingHideAfterFullscreenExit = false
+                session.nsWindow.orderOut(null)
+                session.isShown = false
+                syncActivationPolicyForCurrentState()
             }
         } finally {
             syncingChromeSessionKey = 0L
@@ -3181,7 +3402,9 @@ object MacosNativeWindowHost {
             session.lastRootOrderedViews = emptyList()
             session.lastRootPinnedBack = emptyList()
             session.lastHoverTargetView = null
-            MacosSurfaceLayerSupport.unregisterSupportsForWindow(session.nsWindow)
+            session.overlayTrafficLightsView?.dispose()
+        session.overlayTrafficLightsView = null
+        MacosSurfaceLayerSupport.unregisterSupportsForWindow(session.nsWindow)
             session.isShown = false
         }
         sessions.clear()

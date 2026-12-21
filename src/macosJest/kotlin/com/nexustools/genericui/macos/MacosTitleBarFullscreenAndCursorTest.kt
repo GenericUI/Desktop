@@ -1025,7 +1025,7 @@ val macosTitleBarFullscreenAndCursorSuite: JestSuiteNode = jestSuite("MacosTitle
 
                 val winImpl = window.ensureNativeImpl() as MacosWindowNativeImpl
                 val caps = winImpl.getTitleCapabilities()
-                expect(caps.usesNativeClientTitleBarControls).toBe(false)
+                expect(caps.usesNativeClientTitleBarControls).toBe(true)
                 expect(caps.prefersTranslucentCustomTitleBarBackdrop).toBe(true)
                 expect(caps.supportsCustomTitleBar).toBe(true)
 

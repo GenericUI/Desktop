@@ -16,5 +16,7 @@ data class LinuxTitleBarMetrics(
     val fontSizePx: Float,
     val fontBold: Boolean,
     val drawBottomSeparator: Boolean,
-    val drawMaximizedBorder: Boolean
+    val drawMaximizedBorder: Boolean,
+    val maximizedTopPaddingPx: Int = 0,
+    val maximizedHorizontalPaddingPx: Int = 0
 )

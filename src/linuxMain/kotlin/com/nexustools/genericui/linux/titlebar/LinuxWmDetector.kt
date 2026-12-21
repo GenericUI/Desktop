@@ -311,7 +311,10 @@ object LinuxWmDetector {
                 LinuxWmType.XFWM4
             desktopTokens.any { it == "mate" } ->
                 LinuxWmType.MARCO
-            desktopTokens.any { it == "gnome" || it == "ubuntu" || it == "pop" || it == "zorin" || it == "gnome-xorg" || it == "gnome-wayland" } ->
+            desktopTokens.any {
+                it == "gnome" || it == "ubuntu" || it == "ubuntu-wayland" || it == "ubuntu-xorg" ||
+                    it == "pop" || it == "zorin" || it == "gnome-xorg" || it == "gnome-wayland"
+            } ->
                 chooseMutterVariant(snapshot, desktopTokens)
             else -> null
         }
@@ -322,7 +325,8 @@ object LinuxWmDetector {
         desktopTokens: List<String>
     ): LinuxWmType {
         val gtkThemeLower = snapshot.gnomeGtkTheme?.trim()?.lowercase() ?: ""
-        return if (gtkThemeLower.startsWith("yaru") || (gtkThemeLower.isEmpty() && "ubuntu" in desktopTokens)) {
+        val isUbuntu = desktopTokens.any { it == "ubuntu" || it == "ubuntu-wayland" || it == "ubuntu-xorg" }
+        return if (gtkThemeLower.startsWith("yaru") || (gtkThemeLower.isEmpty() && isUbuntu)) {
             LinuxWmType.MUTTER_YARU
         } else {
             LinuxWmType.MUTTER_LIBADWAITA

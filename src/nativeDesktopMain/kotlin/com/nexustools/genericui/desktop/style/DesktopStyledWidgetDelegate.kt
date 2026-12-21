@@ -145,13 +145,14 @@ class DesktopStyledWidgetDelegate(
         setOrRemoveAttr("focusRingColor", resolved.focusRingColor)
         setOrRemoveAttr("focusRingWidthPx", resolved.focusRingWidthPx)
 
-        resolved.opacity?.let { op ->
-            val clampedOp = op.coerceIn(0f, 1f)
-            if (notifyHost) {
-                onOpacitySynced(clampedOp)
-            } else {
-                owner.setOpacityInternal(clampedOp, notifyTree = false)
-            }
+        val effOpacity = (resolved.opacity
+            ?: owner.getComponentStyle()?.opacity
+            ?: owner.getComputedStyle()?.opacity
+            ?: 1.0f).coerceIn(0f, 1f)
+        if (notifyHost) {
+            onOpacitySynced(effOpacity)
+        } else {
+            owner.setOpacityInternal(effOpacity, notifyTree = false)
         }
         resolved.padding?.let { pad ->
             owner.nativeWidget.padding = pad

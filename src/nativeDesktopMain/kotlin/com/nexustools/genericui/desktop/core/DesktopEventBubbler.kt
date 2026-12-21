@@ -83,8 +83,13 @@ object DesktopEventBubbler {
     fun dispatchClick(target: DesktopBaseNativeImpl<*>) {
         if (!target.nativeWidget.enabled || target.isPointerInteractionDisabled()) return
         if (DesktopNativeWidget.interceptPopupClick(Float.NaN, Float.NaN, target.nativeWidget)) return
-        bubbleSimpleEvent(target) { impl ->
-            impl.invokeDirectClick()
+        val nodes = snapshotTargets(target)
+        if (nodes.isEmpty()) return
+        runOnLogicThread {
+            for (node in nodes) {
+                node.impl.invokeDirectClick()
+                if (!node.impl.bubblesClickEventsState) break
+            }
         }
     }
 

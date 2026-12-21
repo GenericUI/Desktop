@@ -11,6 +11,7 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.style.bootstrap.ComponentBootstrap
 import com.nexustools.genericui.style.color.BootstrapColorPalette
+import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.ComponentStyle
 import com.nexustools.genericui.style.css.ComputedStyle
 import com.nexustools.genericui.style.css.CssCursorValue
@@ -204,7 +205,12 @@ internal class MacosButtonNativeImpl(
             }
         } else if (!isLinkMode && !isOutline && bType != null) {
             val accent = BootstrapColorPalette.resolveColor(bType, darkTheme)
-            val fg = BootstrapColorPalette.resolveForegroundOn(bType, darkTheme)
+            val fg = if (darkTheme && useGlass) {
+                val effectiveGlassBg = mixRgba(accent, RgbaColor(20, 22, 28), weightB = 0.35f)
+                ThemeConfig.wcagContrastForeground(effectiveGlassBg, darkBackdrop = darkTheme)
+            } else {
+                BootstrapColorPalette.resolveForegroundOn(bType, darkTheme)
+            }
             btn.setBordered(true)
             btn.setShowsBorderOnlyWhileMouseInside(false)
             btn.setBezelStyle(
@@ -227,7 +233,7 @@ internal class MacosButtonNativeImpl(
             }
         } else if (isOutlineMode) {
             val tintType = bType ?: BootstrapType.SECONDARY
-            val tint = BootstrapColorPalette.resolveColor(tintType, darkTheme)
+            val tint = BootstrapColorPalette.resolveOutlineForeground(tintType, darkTheme)
             btn.setAppearance(null)
             if (useGlass) {
                 btn.setBordered(true)
@@ -237,7 +243,8 @@ internal class MacosButtonNativeImpl(
                 btn.setContentTintColor(MacosAppKitAppearance.toNsColor(tint))
                 btn.setHasDestructiveAction(bType == BootstrapType.DANGER)
                 if (hasTintProminence) {
-                    btn.setValue(NSNumber.numberWithInteger(3L), forKey = "tintProminence")
+                    val prominence = if (tintType == BootstrapType.SECONDARY) 0L else 3L
+                    btn.setValue(NSNumber.numberWithInteger(prominence), forKey = "tintProminence")
                 }
             } else {
                 btn.setBordered(false)
@@ -291,10 +298,16 @@ internal class MacosButtonNativeImpl(
         val isFilledSemantic = !isLinkMode && !isOutline && bType != null
         if (resolvedDisplayTitle.isNotEmpty() && (isFilledSemantic || (isOutlineMode && useGlass))) {
             val textColor = if (isFilledSemantic) {
-                BootstrapColorPalette.resolveForegroundOn(bType!!, darkTheme)
+                val accent = BootstrapColorPalette.resolveColor(bType!!, darkTheme)
+                if (darkTheme && useGlass) {
+                    val effectiveGlassBg = mixRgba(accent, RgbaColor(20, 22, 28), weightB = 0.35f)
+                    ThemeConfig.wcagContrastForeground(effectiveGlassBg, darkBackdrop = darkTheme)
+                } else {
+                    BootstrapColorPalette.resolveForegroundOn(bType, darkTheme)
+                }
             } else {
                 val tintType = bType ?: BootstrapType.SECONDARY
-                BootstrapColorPalette.resolveColor(tintType, darkTheme)
+                BootstrapColorPalette.resolveOutlineForeground(tintType, darkTheme)
             }
             val font = btn.font ?: NSFont.systemFontOfSize(NSFont.systemFontSizeForControlSize(nsSizeEnum))
             btn.setAttributedTitle(
@@ -516,6 +529,17 @@ internal class MacosButtonNativeImpl(
             tintProminenceSupportedCached ?: btn.respondsToSelector(SEL_SET_TINT_PROMINENCE).also {
                 tintProminenceSupportedCached = it
             }
+
+        fun mixRgba(a: RgbaColor, b: RgbaColor, weightB: Float): RgbaColor {
+            val wb = weightB.coerceIn(0f, 1f)
+            val wa = 1f - wb
+            return RgbaColor(
+                r = (a.r * wa + b.r * wb).toInt().coerceIn(0, 255),
+                g = (a.g * wa + b.g * wb).toInt().coerceIn(0, 255),
+                b = (a.b * wa + b.b * wb).toInt().coerceIn(0, 255),
+                a = a.a * wa + b.a * wb
+            )
+        }
 
         val macos26OsSupportedCached: Boolean by lazy {
             NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(

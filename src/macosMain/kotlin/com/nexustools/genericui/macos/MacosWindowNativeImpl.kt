@@ -10,8 +10,10 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.nativeimpl.shell.MenuBarNativeImpl
 import com.nexustools.genericui.nativeimpl.shell.WindowNativeImpl
 import com.nexustools.genericui.style.transition.CssTransitionSpec
+import com.nexustools.genericui.window.OverlayTitleBarChromeState
 import com.nexustools.genericui.window.TitleBar
 import com.nexustools.genericui.window.TitleCapabilities
+import com.nexustools.genericui.window.WindowChromePreference
 import com.nexustools.genericui.window.WindowConfiguration
 
 /**
@@ -29,6 +31,12 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
     supportsMultiWindow = true
 ) {
     private var suppressHostSync: Boolean = false
+    internal var chromePreference: WindowChromePreference = WindowChromePreference.SYSTEM_DEFAULT
+        private set
+    internal var nativeTitleBarHoverListener: ((Boolean) -> Unit)? = null
+        private set
+    internal var pendingOverlayChromeState: OverlayTitleBarChromeState? = null
+        private set
 
     init {
         if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled) {
@@ -113,7 +121,9 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
         menuBarMergesIntoTitleNavbar = false,
         defaultControlsPlacement = TitleBarControlsPlacement.LEADING,
         prefersTranslucentCustomTitleBarBackdrop = true,
-        usesNativeClientTitleBarControls = false
+        usesNativeClientTitleBarControls = true,
+        usesNativeClientTitleBarTitle = false,
+        preferredOverlayTitleBarHeightPx = 28
     )
 
     override fun setTitle(title: String) {
@@ -212,6 +222,44 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
 
     override fun setOnWindowStateChanged(listener: ((WindowState) -> Unit)?) {
         super.setOnWindowStateChanged(listener)
+    }
+
+    override fun setWindowChromePreference(preference: WindowChromePreference) {
+        chromePreference = preference
+        nativeWidget.attributes["chromePreference"] = preference.name
+        if (preference == WindowChromePreference.CUSTOM_OVERLAY_CHROME) {
+            val isMaximizable = nativeWidget.attributes["maximizable"] != "false"
+            var mask = MacosViewHandle.NSWindowStyleMaskBorderless or
+                MacosViewHandle.NSWindowStyleMaskClosable or
+                MacosViewHandle.NSWindowStyleMaskResizable
+            if (minimizable && !(isToolModalWindow && !isMaximizable)) {
+                mask = mask or MacosViewHandle.NSWindowStyleMaskMiniaturizable
+            }
+            nativeWidget.styleMask = mask
+            nativeWidget.attributes["titlebarAppearsTransparent"] = true
+            nativeWidget.attributes["titleVisibility"] = "NSWindowTitleHidden"
+        }
+        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled && !suppressHostSync) {
+            MacosNativeWindowHost.syncWindowProperties(this)
+        }
+    }
+
+    override fun syncOverlayTitleBarChrome(state: OverlayTitleBarChromeState?) {
+        pendingOverlayChromeState = state
+        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled && !isDisposed) {
+            MacosNativeWindowHost.syncOverlayTitleBarChrome(this, state)
+        }
+    }
+
+    override fun setOnNativeTitleBarHoverChanged(listener: ((Boolean) -> Unit)?) {
+        nativeTitleBarHoverListener = listener
+    }
+
+    override fun performTitleBarDoubleClick(): Boolean {
+        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled && !isDisposed) {
+            return MacosNativeWindowHost.performTitleBarDoubleClick(this)
+        }
+        return false
     }
 
     override fun startSystemMove() {

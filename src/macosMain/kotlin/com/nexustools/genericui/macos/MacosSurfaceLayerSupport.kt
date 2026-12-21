@@ -556,6 +556,8 @@ internal class MacosSurfaceLayerSupport(private val view: NSView) {
     private var surfaceFillLayer: CALayer? = null
     private var gradientLayer: CAGradientLayer? = null
     private var borderLayer: CAShapeLayer? = null
+    private var bottomBorderLayer: CALayer? = null
+    private var concaveFilletLayer: CAShapeLayer? = null
     private var focusRingLayer: CAShapeLayer? = null
     private var activeSurfaceHostLayer: CALayer? = null
     private var lastUnderlayCaptureW: Double = -1.0
@@ -874,18 +876,68 @@ internal class MacosSurfaceLayerSupport(private val view: NSView) {
                 }
             }
 
-            borderLayer = AppleStyledSurfaceHelper.applyBorderLayer(
-                hostLayer = targetSurfaceLayer,
-                existingBorderLayer = borderLayer,
-                boundsWidth = boundsW,
-                boundsHeight = boundsH,
-                borderColor = spec.borderColor,
-                borderWidthPx = spec.borderWidthPx ?: 0f,
-                borderStyle = spec.borderStyle,
-                radii = cornerRadii,
-                fallbackUniformPx = fallbackRadius,
-                topLeftIsMinY = true
-            )
+            val filletR = spec.concaveBottomFilletRadiusPx.toDouble()
+            if (filletR > 0.0 && boundsW > 0.0 && boundsH > 0.0 && spec.backgroundColor != null) {
+                val resolvedR = AppleStyledSurfaceHelper.resolveCornerRadiiPx(cornerRadii, fallbackRadius, boundsW, boundsH)
+                val path = AppleStyledSurfaceHelper.createConcaveBottomTabPath(
+                    width = boundsW,
+                    height = boundsH,
+                    topLeftR = resolvedR[0],
+                    topRightR = resolvedR[1],
+                    filletRadius = filletR
+                )
+                targetSurfaceLayer.backgroundColor = null
+                targetSurfaceLayer.masksToBounds = false
+                targetSurfaceLayer.superlayer?.masksToBounds = false
+                view.superview?.layer?.masksToBounds = false
+                val fl = concaveFilletLayer ?: CAShapeLayer().also {
+                    it.actions = null
+                    targetSurfaceLayer.insertSublayer(it, 0u)
+                    concaveFilletLayer = it
+                }
+                fl.frame = CGRectMake(0.0, 0.0, boundsW, boundsH)
+                fl.path = path
+                if (path != null) {
+                    platform.CoreGraphics.CGPathRelease(path)
+                }
+                AppleStyledSurfaceHelper.withCgColor(spec.backgroundColor!!) { cg ->
+                    fl.fillColor = cg
+                }
+                fl.strokeColor = null
+            } else {
+                concaveFilletLayer?.removeFromSuperlayer()
+                concaveFilletLayer = null
+            }
+
+            val topBorderW = spec.borderWidthPx ?: 0f
+            val bottomBorderW = spec.borderBottomWidthPx
+            if (bottomBorderW > 0f && topBorderW == 0f) {
+                borderLayer?.removeFromSuperlayer()
+                borderLayer = null
+                bottomBorderLayer = AppleStyledSurfaceHelper.applyBottomBorderLayer(
+                    hostLayer = targetSurfaceLayer,
+                    existingLayer = bottomBorderLayer,
+                    boundsWidth = boundsW,
+                    boundsHeight = boundsH,
+                    borderColor = spec.borderBottomColor ?: spec.borderColor,
+                    borderWidthPx = bottomBorderW
+                )
+            } else {
+                bottomBorderLayer?.removeFromSuperlayer()
+                bottomBorderLayer = null
+                borderLayer = AppleStyledSurfaceHelper.applyBorderLayer(
+                    hostLayer = targetSurfaceLayer,
+                    existingBorderLayer = borderLayer,
+                    boundsWidth = boundsW,
+                    boundsHeight = boundsH,
+                    borderColor = spec.borderColor,
+                    borderWidthPx = topBorderW,
+                    borderStyle = spec.borderStyle,
+                    radii = cornerRadii,
+                    fallbackUniformPx = fallbackRadius,
+                    topLeftIsMinY = true
+                )
+            }
 
             focusRingLayer = AppleStyledSurfaceHelper.applyFocusRingLayer(
                 hostLayer = targetSurfaceLayer,

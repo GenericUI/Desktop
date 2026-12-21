@@ -66,8 +66,51 @@ object LinuxTitleBarProfileManager {
             menuBarRendersAsNavbar = false,
             menuBarMergesIntoTitleNavbar = false,
             defaultControlsPlacement = defaultPlacement,
-            prefersTranslucentCustomTitleBarBackdrop = false
+            prefersTranslucentCustomTitleBarBackdrop = false,
+            usesNativeClientTitleBarControls = replicable,
+            usesNativeClientTitleBarTitle = replicable,
+            preferredOverlayTitleBarHeightPx = if (replicable) profile.metrics.compactHeightPx else null
         )
+    }
+
+    /**
+     * Formats the active profile's left/right button lists into GTK `decoration-layout` syntax
+     * (e.g. `"menu:minimize,maximize,close"` or `"close,maximize,minimize:"`).
+     */
+    fun formatGtkButtonsLayout(profile: LinuxTitleBarProfile = currentProfile()): String {
+        fun token(kind: LinuxTitleButtonKind): String? = when (kind) {
+            LinuxTitleButtonKind.MENU -> "menu"
+            LinuxTitleButtonKind.APP_MENU -> "menu"
+            LinuxTitleButtonKind.MINIMIZE -> "minimize"
+            LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE -> "maximize"
+            LinuxTitleButtonKind.CLOSE -> "close"
+            else -> null
+        }
+        val left = profile.leftButtons.mapNotNull(::token).joinToString(",")
+        val right = profile.rightButtons.mapNotNull(::token).joinToString(",")
+        return "$left:$right"
+    }
+
+    /**
+     * Formats the active profile's left/right button lists into KDE `kwinrc` `ButtonsOnLeft`/`ButtonsOnRight`
+     * syntax (e.g. `Pair("M", "IAX")`).
+     */
+    fun formatKdeButtonsLayout(profile: LinuxTitleBarProfile = currentProfile()): Pair<String, String> {
+        fun code(kind: LinuxTitleButtonKind): String = when (kind) {
+            LinuxTitleButtonKind.MENU -> "M"
+            LinuxTitleButtonKind.APP_MENU -> "N"
+            LinuxTitleButtonKind.MINIMIZE -> "I"
+            LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE -> "A"
+            LinuxTitleButtonKind.CLOSE -> "X"
+            LinuxTitleButtonKind.KEEP_ABOVE -> "F"
+            LinuxTitleButtonKind.KEEP_BELOW -> "B"
+            LinuxTitleButtonKind.ON_ALL_DESKTOPS -> "S"
+            LinuxTitleButtonKind.SHADE -> "L"
+            LinuxTitleButtonKind.CONTEXT_HELP -> "H"
+            LinuxTitleButtonKind.SPACER -> "_"
+        }
+        return profile.leftButtons.joinToString("", transform = ::code) to
+            profile.rightButtons.joinToString("", transform = ::code)
     }
 
     fun resolveEmulatedMdiProfile(

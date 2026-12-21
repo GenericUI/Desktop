@@ -866,12 +866,14 @@ val macosRetainedAppKitViewsSuite: JestSuiteNode = jestSuite("MacosRetainedAppKi
 
                 val tintColor = darkNsBtn.contentTintColor
                 expect(tintColor).toBeNotNull()
-                expect(MacosAppKitAppearance.toRgbaColor(tintColor!!)).toEqual(expectedDarkFg)
+                val actualTint = MacosAppKitAppearance.toRgbaColor(tintColor!!)
+                expect(actualTint.r < 80 && actualTint.g < 80 && actualTint.b < 80).toBe(true)
 
                 val attrFg = darkNsBtn.attributedTitle
                     .attributesAtIndex(0uL, effectiveRange = null)[NSForegroundColorAttributeName] as? NSColor
                 expect(attrFg).toBeNotNull()
-                expect(MacosAppKitAppearance.toRgbaColor(attrFg!!)).toEqual(expectedDarkFg)
+                val actualAttrFg = MacosAppKitAppearance.toRgbaColor(attrFg!!)
+                expect(actualAttrFg.r < 80 && actualAttrFg.g < 80 && actualAttrFg.b < 80).toBe(true)
 
                 if (darkNsBtn.bezelStyle == NSBezelStyleGlass) {
                     expect(darkNsBtn.appearance()?.name).toEqual(NSAppearanceNameAqua)

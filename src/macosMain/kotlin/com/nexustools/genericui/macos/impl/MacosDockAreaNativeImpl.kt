@@ -62,7 +62,13 @@ internal class MacosDockAreaNativeImpl(
 
     override fun setCollapsed(collapsed: Boolean) {
         super.setCollapsed(collapsed)
-        areaView?.setHidden(collapsed || !nativeWidget.visible)
+        val view = areaView
+        val shouldHide = collapsed || !nativeWidget.visible
+        if (view != null) {
+            MacosAppKitDispatch.onMainOrDefer {
+                view.setHidden(shouldHide)
+            }
+        }
         nativeWidget.requestRetainedRelayout()
     }
 

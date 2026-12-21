@@ -82,6 +82,8 @@ internal class MacosTitleBarView(
 
     override fun isFlipped(): Boolean = true
 
+    override fun mouseDownCanMoveWindow(): Boolean = true
+
     override fun acceptsFirstMouse(event: NSEvent?): Boolean = true
 
     override fun setFrameSize(newSize: CValue<NSSize>) {
@@ -98,6 +100,8 @@ internal class MacosTitleBarView(
         }
         return hit
     }
+
+    internal var suppressGlassBackdrop: Boolean = false
 
     internal fun syncAndLayout(
         windowImpl: MacosWindowNativeImpl,
@@ -119,7 +123,7 @@ internal class MacosTitleBarView(
             clearMountedSlots()
             return
         }
-        val useGlass = glassView != null && owner?.isHostedInCustomStyleEngine() != true
+        val useGlass = glassView != null && !suppressGlassBackdrop && owner?.isHostedInCustomStyleEngine() != true
         glassView?.let { gv ->
             gv.setHidden(!useGlass)
             if (useGlass) {
@@ -337,6 +341,9 @@ internal class MacosTitleBarView(
 
     private fun resolveSlotItemHeight(impl: DesktopBaseNativeImpl<*>, prefHeight: Int, barH: Int): Int {
         if (impl is DesktopBaseContainerNativeImpl<*>) {
+            if (prefHeight >= barH - 4) {
+                return barH
+            }
             return (barH - 4).coerceAtLeast(24).coerceAtMost(barH)
         }
         return prefHeight.coerceIn(20.coerceAtMost(barH), barH)

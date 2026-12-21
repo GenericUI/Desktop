@@ -242,7 +242,7 @@ object KdeNativeWindowHost {
         if (winImpl.nativeWidget.kdeDestroyed) return
 
         var flags = if (winImpl.isToolModalWindow) KdeDynamicBindings.WINDOW_TOOL else KdeDynamicBindings.WINDOW_WINDOW
-        if (winImpl.isUndecorated() && !winImpl.isFullscreen()) {
+        if ((winImpl.isUndecorated() || winImpl.kdeCustomTitleBarActive) && !winImpl.isFullscreen()) {
             flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
         }
         if (winImpl.isAlwaysOnTop()) {
@@ -569,7 +569,7 @@ object KdeNativeWindowHost {
             val xid = KdeDynamicBindings.getWidgetWinId(qWin)
             if (xid != 0uL) {
                 session.x11WinId = xid
-                if (winImpl.isUndecorated() && !winImpl.isFullscreen()) {
+                if ((winImpl.isUndecorated() || winImpl.kdeCustomTitleBarActive) && !winImpl.isFullscreen()) {
                     LinuxX11WindowHintsBridge.setMotifDecorations(xid, decorated = false)
                 }
                 syncWindowAspectRatio(winImpl)

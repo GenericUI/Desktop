@@ -228,7 +228,7 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
 
     internal fun syncTitleBarDerivedAttributes() {
         var flags = if (isToolModalWindow) KdeDynamicBindings.WINDOW_TOOL else KdeDynamicBindings.WINDOW_WINDOW
-        if (isUndecorated() && !isFullscreen()) flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
+        if ((isUndecorated() || kdeCustomTitleBarActive) && !isFullscreen()) flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
         if (alwaysOnTopFlag || alwaysOnTopOfOwner) flags = flags or KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT
         nativeWidget.kdeWindowFlags = flags
         nativeWidget.attributes["kdeWindowFlags"] = flags
@@ -544,6 +544,7 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
         suppressHostSync = true
         try {
             dispatchFocusChanged(focused)
+            customTitleBarWidget?.handle?.requestRepaint()
         } finally {
             suppressHostSync = false
         }

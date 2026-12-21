@@ -216,7 +216,8 @@ object LinuxTitleBarLayoutEngine {
             actions.onMaximizeOrRestore()
             true
         }
-        LinuxTitleButtonKind.MENU -> {
+        LinuxTitleButtonKind.MENU,
+        LinuxTitleButtonKind.APP_MENU -> {
             actions.onShowWindowMenu(screenX, screenY)
             true
         }
@@ -257,7 +258,8 @@ object LinuxTitleBarLayoutEngine {
         val out = ArrayList<LinuxTitleButtonKind>(buttons.size)
         for (kind in buttons) {
             val include = when (kind) {
-                LinuxTitleButtonKind.MENU -> showWindowIcon
+                LinuxTitleButtonKind.MENU,
+                LinuxTitleButtonKind.APP_MENU -> showWindowIcon
                 LinuxTitleButtonKind.MINIMIZE -> showMinimize
                 LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE -> showMaximize
                 LinuxTitleButtonKind.CLOSE -> showClose

@@ -28,6 +28,8 @@ import com.nexustools.genericui.core.AbstractComponent
 import com.nexustools.genericui.core.AbstractContainer
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.desktop.core.DesktopInteractiveSurfaceSpec
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoDrawable
+import com.nexustools.genericui.desktop.core.DesktopNativeVideoHost
 import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.enums.bootstrap.JustifyContent
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
@@ -2061,6 +2063,68 @@ val macosWave2RegressionSuite: JestSuiteNode = jestSuite("MacosWave2RegressionTe
         } finally {
             MacosNativeWindowHost.visualTestMode = savedVisual
             MacosApplicationNativeImpl.interactiveMacosGuiEnabled = savedInteractive
+        }
+    }
+
+    it("createMacosInteractiveSurfaceHandleMaterializesViewAndBindsNativeVideoHostOffMainThread") {
+        withInteractiveMacosHost { _ ->
+            val mainHandle = createMacosInteractiveSurfaceHandle("main-video-surface")
+            try {
+                expect(mainHandle.nsView is MacosInteractiveSurfaceView).toBe(true)
+                expect(mainHandle.nativeVideoHost).toBeNotNull()
+                expect(mainHandle.nativeVideoHost?.currentDrawable() is DesktopNativeVideoDrawable.MacosNsView).toBe(true)
+            } finally {
+                mainHandle.disposed = true
+            }
+
+            var invokedOffMainThread = false
+            var offMainHandle: MacosViewHandle? = null
+            var observedVideoHost: DesktopNativeVideoHost? = null
+            var disposedOffMainHandle: MacosViewHandle? = null
+            val sem = dispatch_semaphore_create(0)
+            val bgQueue = dispatch_queue_create("com.nexustools.genericui.test.interactive_surface_off_main", null)
+            dispatch_async(bgQueue) {
+                invokedOffMainThread = !NSThread.isMainThread
+                val h = createMacosInteractiveSurfaceHandle("off-main-video-surface")
+                h.onNativeVideoHostChanged = { host ->
+                    observedVideoHost = host
+                }
+                offMainHandle = h
+
+                val disposedH = createMacosInteractiveSurfaceHandle("off-main-disposed-surface")
+                disposedH.disposed = true
+                disposedOffMainHandle = disposedH
+
+                sem?.let { dispatch_semaphore_signal(it) }
+            }
+            if (sem != null) {
+                dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER)
+            }
+
+            expect(invokedOffMainThread).toBe(true)
+            val createdHandle = offMainHandle
+            expect(createdHandle).toBeNotNull()
+            val disposedHandle = disposedOffMainHandle
+            expect(disposedHandle).toBeNotNull()
+            try {
+                val deadlineMark = kotlin.time.TimeSource.Monotonic.markNow()
+                while ((createdHandle?.nativeVideoHost == null || observedVideoHost == null) &&
+                    deadlineMark.elapsedNow().inWholeMilliseconds < 5000L
+                ) {
+                    MacosNativeWindowHost.pumpVisualWindowEvents(16L)
+                }
+                MacosNativeWindowHost.pumpVisualWindowEvents(16L)
+
+                expect(createdHandle?.nsView is MacosInteractiveSurfaceView).toBe(true)
+                expect(createdHandle?.nativeVideoHost).toBeNotNull()
+                expect(observedVideoHost === createdHandle?.nativeVideoHost).toBe(true)
+                expect(observedVideoHost?.currentDrawable() is DesktopNativeVideoDrawable.MacosNsView).toBe(true)
+                expect(disposedHandle?.nsView).toBeNull()
+                expect(disposedHandle?.nativeVideoHost).toBeNull()
+            } finally {
+                createdHandle?.disposed = true
+                disposedHandle?.disposed = true
+            }
         }
     }
 }

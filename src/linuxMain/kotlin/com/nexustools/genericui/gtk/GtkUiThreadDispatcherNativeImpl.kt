@@ -35,6 +35,7 @@ class GtkUiThreadDispatcherNativeImpl(
     private var uiMainThreadId: pthread_t = pthread_self()
     private var logicThreadId: pthread_t? = null
     private var uiIdleScheduled = false
+    private var uiDrainActive = false
 
     override val isSplitThreadingEnabled: Boolean
         get() = isSplitDispatchActive()
@@ -91,31 +92,39 @@ class GtkUiThreadDispatcherNativeImpl(
             }
         }
         queueSignal.signalAll()
-        if (needIdle && LinuxGlibGioBindings.ensureLoaded()) {
-            val cb = staticCFunction { userData: COpaquePointer? ->
-                if (userData != null) {
-                    val dispatcher = userData.asStableRef<GtkUiThreadDispatcherNativeImpl>().get()
-                    dispatcher.drainUiQueueFromIdle()
-                }
-                LinuxGlibGioBindings.G_SOURCE_REMOVE
+        if (needIdle) {
+            scheduleIdleWakeup()
+        }
+    }
+
+    private fun scheduleIdleWakeup() {
+        if (!LinuxGlibGioBindings.ensureLoaded()) {
+            lock.withLock { uiIdleScheduled = false }
+            return
+        }
+        val cb = staticCFunction { userData: COpaquePointer? ->
+            if (userData != null) {
+                val dispatcher = userData.asStableRef<GtkUiThreadDispatcherNativeImpl>().get()
+                dispatcher.drainUiQueueFromIdle()
             }
-            val destroyNotify = staticCFunction { userData: COpaquePointer? ->
-                if (userData != null) {
-                    userData.asStableRef<GtkUiThreadDispatcherNativeImpl>().dispose()
-                }
+            LinuxGlibGioBindings.G_SOURCE_REMOVE
+        }
+        val destroyNotify = staticCFunction { userData: COpaquePointer? ->
+            if (userData != null) {
+                userData.asStableRef<GtkUiThreadDispatcherNativeImpl>().dispose()
             }
-            val ref = StableRef.create(this)
-            val sourceId = LinuxGlibGioBindings.idleAddFull(
-                callback = cb,
-                userData = ref.asCPointer(),
-                destroyNotify = destroyNotify
-            )
-            if (sourceId != 0u) {
-                LinuxGlibGioBindings.mainContextWakeup(LinuxGlibGioBindings.mainContextDefault())
-            } else {
-                ref.dispose()
-                lock.withLock { uiIdleScheduled = false }
-            }
+        }
+        val ref = StableRef.create(this)
+        val sourceId = LinuxGlibGioBindings.idleAddFull(
+            callback = cb,
+            userData = ref.asCPointer(),
+            destroyNotify = destroyNotify
+        )
+        if (sourceId != 0u) {
+            LinuxGlibGioBindings.mainContextWakeup(LinuxGlibGioBindings.mainContextDefault())
+        } else {
+            ref.dispose()
+            lock.withLock { uiIdleScheduled = false }
         }
     }
 
@@ -188,15 +197,53 @@ class GtkUiThreadDispatcherNativeImpl(
     }
 
     private fun drainUiQueueOnMain(): Int {
-        var executed = 0
-        while (true) {
-            val next = lock.withLock { uiPendingTasks.removeFirstOrNull() } ?: break
-            next.invoke()
-            executed++
+        val acquired = lock.withLock {
+            if (uiDrainActive) {
+                false
+            } else {
+                uiDrainActive = true
+                true
+            }
         }
-        if (executed > 0) {
-            onUiDrainComplete?.invoke()
-            queueSignal.signalAll()
+        if (!acquired) return 0
+        var executed = 0
+        var completedNormally = false
+        try {
+            while (true) {
+                val next = lock.withLock {
+                    uiPendingTasks.removeFirstOrNull() ?: run {
+                        uiDrainActive = false
+                        null
+                    }
+                } ?: break
+                try {
+                    next.invoke()
+                } finally {
+                    executed++
+                }
+            }
+            completedNormally = true
+        } finally {
+            val needIdle = lock.withLock {
+                uiDrainActive = false
+                if (!completedNormally &&
+                    uiPendingTasks.isNotEmpty() &&
+                    GtkApplicationNativeImpl.interactiveGtkGuiEnabled &&
+                    !uiIdleScheduled
+                ) {
+                    uiIdleScheduled = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (needIdle) {
+                scheduleIdleWakeup()
+            }
+            if (executed > 0) {
+                onUiDrainComplete?.invoke()
+                queueSignal.signalAll()
+            }
         }
         return executed
     }
@@ -233,6 +280,9 @@ class GtkUiThreadDispatcherNativeImpl(
 
     override fun flushAllQueues() {
         val onUi = isOnUiThread()
+        if (onUi && lock.withLock { uiDrainActive }) {
+            return
+        }
         val ctx = if (onUi && GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
             LinuxGlibGioBindings.mainContextDefault()
         } else null

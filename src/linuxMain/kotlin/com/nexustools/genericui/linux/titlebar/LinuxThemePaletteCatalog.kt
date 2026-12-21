@@ -876,7 +876,8 @@ object LinuxThemePaletteCatalog {
         val out = ArrayList<LinuxTitleButtonKind>(spec.length)
         for (ch in spec) {
             when (ch) {
-                'M', 'N' -> out.add(LinuxTitleButtonKind.MENU)
+                'M' -> out.add(LinuxTitleButtonKind.MENU)
+                'N' -> out.add(LinuxTitleButtonKind.APP_MENU)
                 'S' -> out.add(LinuxTitleButtonKind.ON_ALL_DESKTOPS)
                 'H' -> out.add(LinuxTitleButtonKind.CONTEXT_HELP)
                 'I' -> out.add(LinuxTitleButtonKind.MINIMIZE)

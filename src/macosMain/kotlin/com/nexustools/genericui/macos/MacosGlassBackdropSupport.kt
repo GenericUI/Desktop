@@ -59,6 +59,7 @@ internal class MacosGlassBackdropSupport(
 ) {
     private var glassBackdropView: NonInteractiveGlassBackdropView? = null
     private var visualEffectBackdropView: NonInteractiveVisualEffectBackdropView? = null
+    internal var topUnifiedExtensionPx: Double = 0.0
 
     fun activeBackdropView(): NSView? = glassBackdropView ?: visualEffectBackdropView
 
@@ -74,16 +75,21 @@ internal class MacosGlassBackdropSupport(
 
     fun syncForHost(hostView: NSView?, width: Double, height: Double): Boolean {
         val style = owner.glassSurfaceStyle
-        val shouldHostGlass = style != GlassSurfaceStyle.NONE && !owner.isHostedInCustomStyleEngine()
+        val shouldHostGlass = style != GlassSurfaceStyle.NONE &&
+            !owner.isHostedInCustomStyleEngine()
         if (!shouldHostGlass) {
             return clearBackdrop()
         }
         val safeW = width.coerceAtLeast(0.0)
         val safeH = height.coerceAtLeast(0.0)
-        val radius = resolveEffectiveCornerRadius(safeW, safeH)
+        val ext = topUnifiedExtensionPx.coerceAtLeast(0.0)
+        val radius = resolveEffectiveCornerRadius(safeW, safeH + ext)
         val darkTheme = MacosAppKitAppearance.isDarkTheme(owner.nativeWidget)
         val appearanceName = if (darkTheme) NSAppearanceNameDarkAqua else NSAppearanceNameAqua
         val appearance = NSAppearance.appearanceNamed(appearanceName)
+        if (ext > 0.0) {
+            hostView?.layer?.masksToBounds = false
+        }
 
         if (MacosCardNativeImpl.isMacos26GlassSupported()) {
             var changed = false
@@ -93,7 +99,7 @@ internal class MacosGlassBackdropSupport(
                 changed = true
             }
             val gv = glassBackdropView ?: NonInteractiveGlassBackdropView(
-                NSMakeRect(0.0, 0.0, safeW, safeH)
+                NSMakeRect(0.0, -ext, safeW, safeH + ext)
             ).also {
                 glassBackdropView = it
                 changed = true
@@ -107,7 +113,7 @@ internal class MacosGlassBackdropSupport(
             gv.cornerRadius = radius
             gv.setAlphaValue(if (style == GlassSurfaceStyle.SUBTLE) 0.85 else 1.0)
             gv.setAppearance(appearance)
-            gv.setFrame(NSMakeRect(0.0, 0.0, safeW, safeH))
+            gv.setFrame(NSMakeRect(0.0, -ext, safeW, safeH + ext))
             if (hostView != null && !isSameObjcObject(gv.superview, hostView)) {
                 changed = true
             }
@@ -121,7 +127,7 @@ internal class MacosGlassBackdropSupport(
                 changed = true
             }
             val vev = visualEffectBackdropView ?: NonInteractiveVisualEffectBackdropView(
-                NSMakeRect(0.0, 0.0, safeW, safeH)
+                NSMakeRect(0.0, -ext, safeW, safeH + ext)
             ).also {
                 visualEffectBackdropView = it
                 changed = true
@@ -142,7 +148,7 @@ internal class MacosGlassBackdropSupport(
                 }
             )
             vev.setAppearance(appearance)
-            vev.setFrame(NSMakeRect(0.0, 0.0, safeW, safeH))
+            vev.setFrame(NSMakeRect(0.0, -ext, safeW, safeH + ext))
             vev.layer?.let { layer ->
                 layer.cornerRadius = radius
                 layer.masksToBounds = radius > 0.0
@@ -166,8 +172,12 @@ internal class MacosGlassBackdropSupport(
             w = owner.nativeWidget.bounds.width.coerceAtLeast(0).toDouble()
             h = owner.nativeWidget.bounds.height.coerceAtLeast(0).toDouble()
         }
-        active.setFrame(NSMakeRect(0.0, 0.0, w, h))
-        val radius = resolveEffectiveCornerRadius(w, h)
+        val ext = topUnifiedExtensionPx.coerceAtLeast(0.0)
+        if (ext > 0.0) {
+            hostView?.layer?.masksToBounds = false
+        }
+        active.setFrame(NSMakeRect(0.0, -ext, w, h + ext))
+        val radius = resolveEffectiveCornerRadius(w, h + ext)
         glassBackdropView?.let { it.cornerRadius = radius }
         visualEffectBackdropView?.layer?.let { layer ->
             layer.cornerRadius = radius

@@ -358,11 +358,18 @@ internal class MacosInteractiveLabelField(
         if (attr.string.isEmpty()) return
         val (bw, bh) = bounds.useContents { size.width to size.height }
         if (bw <= 0.0 || bh <= 0.0) return
-        val drawRect = NSMakeRect(2.0, 0.0, (bw - 4.0).coerceAtLeast(0.0), bh)
+        val drawW = (bw - 4.0).coerceAtLeast(0.0)
         var options = NSStringDrawingUsesLineFragmentOrigin or NSStringDrawingUsesFontLeading
         if (singleLineDraw || maxLinesDraw > 0) {
             options = options or NSStringDrawingTruncatesLastVisibleLine
         }
+        val textY = if (singleLineDraw) {
+            val lineH = attr.size().useContents { height }
+            if (bh > lineH + 1.0) (bh - lineH) * 0.5 else 0.0
+        } else {
+            0.0
+        }
+        val drawRect = NSMakeRect(2.0, textY, drawW, (bh - textY).coerceAtLeast(0.0))
         attr.drawWithRect(drawRect, options = options, context = null)
     }
 

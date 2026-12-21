@@ -40,7 +40,9 @@ import platform.AppKit.NSFontWeightRegular
 import platform.AppKit.NSGlassEffectView
 import platform.AppKit.NSGlassEffectViewStyle
 import platform.AppKit.NSImage
+import platform.AppKit.NSLineBreakByTruncatingTail
 import platform.AppKit.NSTextAlignmentCenter
+import platform.AppKit.NSTextAlignmentLeft
 import platform.AppKit.NSView
 import platform.AppKit.drawInRect
 import platform.AppKit.size
@@ -180,13 +182,6 @@ internal class MacosTabHeaderCellView(
         }
         val font = NSFont.systemFontOfSize(12.5, weight = if (isSelected) NSFontWeightMedium else NSFontWeightRegular)
         val displayTitle = if (tabImpl?.dirtyVal == true) "$title •" else title
-        val attr = MacosAppKitAppearance.buildAttributedString(
-            text = displayTitle,
-            style = null,
-            textColor = fg,
-            defaultFont = font,
-            alignment = NSTextAlignmentCenter
-        )
         val iconRes = tabImpl?.iconResVal
         val iconSpec = tabImpl?.iconVal
         val iconPx = (tabImpl?.iconSizePxVal ?: 16).coerceIn(12, 20)
@@ -197,6 +192,20 @@ internal class MacosTabHeaderCellView(
                 ?: resolveAsyncTabIconNsImage(iconSpec, iconPx, effectiveTint)
             else -> null
         }
+        val textAlignment = if (iconImg != null && tabImpl?.iconPlacementVal != TabIconPlacement.TOP) {
+            NSTextAlignmentLeft
+        } else {
+            NSTextAlignmentCenter
+        }
+        val attr = MacosAppKitAppearance.buildAttributedString(
+            text = displayTitle,
+            style = null,
+            textColor = fg,
+            defaultFont = font,
+            alignment = textAlignment,
+            applyLineHeight = false,
+            lineBreakMode = NSLineBreakByTruncatingTail
+        )
         val rightPad = if (closeButton != null) 24.0 else 8.0
         val usableW = (w - rightPad - 8.0).coerceAtLeast(16.0)
         val ts = attr.size().useContents { width to height }
@@ -228,8 +237,13 @@ internal class MacosTabHeaderCellView(
                     hints = null
                 )
             }
+            val textY = if (font.ascender > 0.0 && font.capHeight > 0.0) {
+                (h * 0.5) - (font.ascender - font.capHeight * 0.5)
+            } else {
+                (h - ts.second) * 0.5
+            }
             attr.drawInRect(
-                CGRectMake(textStartX, ((h - ts.second) * 0.5).coerceAtLeast(2.0), textDrawW, ts.second + 2.0)
+                CGRectMake(textStartX, textY, textDrawW, maxOf(ts.second + 2.0, h - textY))
             )
         }
     }
@@ -868,7 +882,9 @@ internal class MacosTabContainerNativeImpl(
         containerView = null
         lastLaidOutTabW = -1
         lastTabLayoutGlassOverlay = null
-        view?.disposeGlassHost()
+        MacosAppKitDispatch.onMainOrDefer {
+            view?.disposeGlassHost()
+        }
         MacosAppKitDispatch.detachViewOnMain(view)
         super.dispose()
     }

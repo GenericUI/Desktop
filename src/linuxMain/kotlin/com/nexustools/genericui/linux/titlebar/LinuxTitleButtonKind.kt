@@ -5,6 +5,7 @@ package com.nexustools.genericui.linux.titlebar
  */
 enum class LinuxTitleButtonKind {
     MENU,
+    APP_MENU,
     MINIMIZE,
     MAXIMIZE_OR_RESTORE,
     CLOSE,

@@ -347,6 +347,9 @@ internal fun isWithinOverlayTitleBarNonControlArea(view: NSView): Boolean {
                 return false
             }
         }
+        if (cur is MacosTitleBarView) {
+            return !cur.isHidden() && cur.alphaValue > 0.004
+        }
         cur = cur.superview
     }
     return false

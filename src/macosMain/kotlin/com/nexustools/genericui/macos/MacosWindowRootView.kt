@@ -151,6 +151,7 @@ class MacosWindowRootView(
 
     private fun shouldRecurseIntoChildSubviews(view: NSView): Boolean {
         if (view is MacosInteractiveSurfaceView) return false
+        if (view is MacosNativeOverlayTrafficLightsView) return false
         if (view is NSTextField ||
             view is NSButton ||
             view is NSSlider ||
@@ -439,6 +440,7 @@ class MacosWindowRootView(
 
     override fun mouseExited(event: NSEvent) {
         if (MacosNativeWindowHost.shouldIgnoreOsHoverEventInVisualTest(event)) return
+        if (window?.let { hasActiveAuxiliaryPopoverWindow(it) } == true) return
         clearLastKnownClientPoint()
         clearAllHoveredViews(event = event)
         if (!isCursorLockedNow()) {
@@ -637,7 +639,7 @@ class MacosWindowRootView(
     private fun isWindowControlHitView(hitView: NSView?): Boolean {
         var cur: NSView? = hitView
         while (cur != null && !isSameObjcObject(cur, this)) {
-            if (cur is NSButton || cur is MacosStyledButtonControl) {
+            if (cur is NSButton || cur is MacosStyledButtonControl || cur is MacosNativeOverlayTrafficLightsView) {
                 return true
             }
             val handle = MacosFocusSupport.directHandleForView(cur)

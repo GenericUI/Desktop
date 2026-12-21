@@ -77,6 +77,7 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
         }
 
     protected var onClickListener: (() -> Unit)? = null
+    internal var bubblesClickEventsState: Boolean = true
     protected var onDoubleClickListener: (() -> Unit)? = null
     protected var onContextMenuListener: ((PointerEvent) -> Unit)? = null
     protected var onPointerDownListener: ((PointerEvent) -> Unit)? = null
@@ -543,6 +544,10 @@ open class DesktopBaseNativeImpl<out W : DesktopNativeWidget>(
             cur = cur.parentWidget
         }
         return false
+    }
+
+    override fun setBubblesClickEvents(bubbles: Boolean) {
+        bubblesClickEventsState = bubbles
     }
 
     open fun dispatchClick() {

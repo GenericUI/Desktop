@@ -1118,6 +1118,10 @@ internal fun createMacosInteractiveSurfaceHandle(role: String): MacosViewHandle 
     }
     if (MacosAppKitDispatch.isMainThread()) {
         handle.ensureNsViewOnMain()
+    } else {
+        MacosAppKitDispatch.onMainOrDefer {
+            handle.ensureNsViewOnMain()
+        }
     }
     return handle
 }

@@ -145,12 +145,14 @@ internal class MacosPopoverNativeImpl(
         val cv = contentView
         val titleOffset = if (!titleText.isNullOrBlank()) 26f else 0f
         if (cv != null) {
-            if (titleOffset > 0f) {
-                cv.titleLabel.setHidden(false)
-                cv.titleLabel.setStringValue(titleText ?: "")
-                cv.titleLabel.setFrame(CGRectMake(10.0, 8.0, (popW - 20f).toDouble(), 18.0))
-            } else {
-                cv.titleLabel.setHidden(true)
+            MacosAppKitDispatch.onMainOrDefer {
+                if (titleOffset > 0f) {
+                    cv.titleLabel.setHidden(false)
+                    cv.titleLabel.setStringValue(titleText ?: "")
+                    cv.titleLabel.setFrame(CGRectMake(10.0, 8.0, (popW - 20f).toDouble(), 18.0))
+                } else {
+                    cv.titleLabel.setHidden(true)
+                }
             }
         }
         layoutController?.layoutInBounds(popW, (popH - titleOffset).coerceAtLeast(32f))
@@ -176,11 +178,13 @@ internal class MacosPopoverNativeImpl(
     override fun setTitle(title: String?) {
         super.setTitle(title)
         contentView?.let { cv ->
-            if (!title.isNullOrBlank()) {
-                cv.titleLabel.setStringValue(title)
-                cv.titleLabel.setHidden(false)
-            } else {
-                cv.titleLabel.setHidden(true)
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!title.isNullOrBlank()) {
+                    cv.titleLabel.setStringValue(title)
+                    cv.titleLabel.setHidden(false)
+                } else {
+                    cv.titleLabel.setHidden(true)
+                }
             }
         }
     }
@@ -219,8 +223,10 @@ internal class MacosPopoverNativeImpl(
 
     override fun hide() {
         popover?.let { pop ->
-            if (pop.isShown()) {
-                pop.performClose(null)
+            MacosAppKitDispatch.onMainOrDefer {
+                if (pop.isShown()) {
+                    pop.performClose(null)
+                }
             }
         }
         super.hide()

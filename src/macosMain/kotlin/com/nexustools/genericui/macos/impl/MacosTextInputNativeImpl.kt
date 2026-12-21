@@ -353,19 +353,14 @@ internal class MacosTextInputNativeImpl(
         }
     }
 
-    private fun clearSubReferences() {
-        singleLineField?.setDelegate(null)
-        singleLineField?.setTarget(null)
-        searchField?.setDelegate(null)
-        searchField?.setTarget(null)
-        secureField?.setDelegate(null)
-        secureField?.setTarget(null)
-        numberView?.textField?.setDelegate(null)
-        numberView?.textField?.setTarget(null)
-        numberView?.stepper?.setTarget(null)
-        multilineTextView?.setDelegate(null)
-        datePicker?.setTarget(null)
-        colorWell?.setTarget(null)
+    private fun clearSubReferences(dispatchOnMain: Boolean = false) {
+        val sField = singleLineField
+        val srField = searchField
+        val secField = secureField
+        val nView = numberView
+        val mTextView = multilineTextView
+        val dPicker = datePicker
+        val cWell = colorWell
         singleLineField = null
         searchField = null
         secureField = null
@@ -375,6 +370,25 @@ internal class MacosTextInputNativeImpl(
         datePicker = null
         colorWell = null
         labeledWrapper = null
+        val detach = {
+            sField?.setDelegate(null)
+            sField?.setTarget(null)
+            srField?.setDelegate(null)
+            srField?.setTarget(null)
+            secField?.setDelegate(null)
+            secField?.setTarget(null)
+            nView?.textField?.setDelegate(null)
+            nView?.textField?.setTarget(null)
+            nView?.stepper?.setTarget(null)
+            mTextView?.setDelegate(null)
+            dPicker?.setTarget(null)
+            cWell?.setTarget(null)
+        }
+        if (dispatchOnMain) {
+            MacosAppKitDispatch.onMainOrDefer { detach() }
+        } else {
+            detach()
+        }
     }
 
     private fun buildVariantInnerView(variantKey: String): NSView {
@@ -706,7 +720,7 @@ internal class MacosTextInputNativeImpl(
 
     override fun dispose() {
         InputFocusManager.setEditableInputFocused(false, this)
-        clearSubReferences()
+        clearSubReferences(dispatchOnMain = true)
         val view = rootMountedView
         rootMountedView = null
         MacosAppKitDispatch.detachViewOnMain(view)

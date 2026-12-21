@@ -39,6 +39,7 @@ internal class KdeUiThreadDispatcherNativeImpl(
     private var uiMainThreadId: pthread_t = pthread_self()
     private var logicThreadId: pthread_t? = null
     private var uiWakeupScheduled = false
+    private var uiDrainActive = false
     private var wakeupQObject: COpaquePointer? = null
 
     init {
@@ -199,15 +200,54 @@ internal class KdeUiThreadDispatcherNativeImpl(
     }
 
     private fun drainUiQueueOnMain(): Int {
-        var executed = 0
-        while (true) {
-            val next = lock.withLock { uiPendingTasks.removeFirstOrNull() } ?: break
-            next.invoke()
-            executed++
+        val acquired = lock.withLock {
+            if (uiDrainActive) {
+                false
+            } else {
+                uiDrainActive = true
+                true
+            }
         }
-        if (executed > 0) {
-            onUiDrainComplete?.invoke()
-            queueSignal.signalAll()
+        if (!acquired) return 0
+        var executed = 0
+        var completedNormally = false
+        try {
+            while (true) {
+                val next = lock.withLock {
+                    uiPendingTasks.removeFirstOrNull() ?: run {
+                        uiDrainActive = false
+                        null
+                    }
+                } ?: break
+                try {
+                    next.invoke()
+                } finally {
+                    executed++
+                }
+            }
+            completedNormally = true
+        } finally {
+            val wakeupTarget: COpaquePointer? = lock.withLock {
+                uiDrainActive = false
+                if (!completedNormally &&
+                    uiPendingTasks.isNotEmpty() &&
+                    KdeApplicationNativeImpl.interactiveKdeGuiEnabled &&
+                    !uiWakeupScheduled &&
+                    wakeupQObject != null
+                ) {
+                    uiWakeupScheduled = true
+                    wakeupQObject
+                } else {
+                    null
+                }
+            }
+            if (wakeupTarget != null) {
+                KdeDynamicBindings.postUserEvent(wakeupTarget)
+            }
+            if (executed > 0) {
+                onUiDrainComplete?.invoke()
+                queueSignal.signalAll()
+            }
         }
         return executed
     }
@@ -239,6 +279,9 @@ internal class KdeUiThreadDispatcherNativeImpl(
 
     override fun flushAllQueues() {
         val onUi = isOnUiThread()
+        if (onUi && lock.withLock { uiDrainActive }) {
+            return
+        }
         val processQt = onUi && KdeApplicationNativeImpl.interactiveKdeGuiEnabled
         while (true) {
             val drainedUi = if (onUi) drainUiQueueOnMain() else 0

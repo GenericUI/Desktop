@@ -300,9 +300,11 @@ internal class MacosStyledContainerNativeImpl(
         view.setAlphaValue(effOpacity.toDouble())
 
         val classTokens = getClassTokensSet()
-        val clipOverflow = overflowSupport.clipsOverflow() ||
-            "overflow-hidden" in classTokens ||
-            "gui-layered-container" in classTokens
+        val clipOverflow = glassBackdropSupport.topUnifiedExtensionPx <= 0.0 && (
+            overflowSupport.clipsOverflow() ||
+                "overflow-hidden" in classTokens ||
+                "gui-layered-container" in classTokens
+            )
         view.isClippingOverflow = clipOverflow
         overflowSupport.syncViewConfiguration(view)
         val effBackdrop = nativeWidget.attributes["backdropFilter"] as? CssFilter
@@ -347,6 +349,19 @@ internal class MacosStyledContainerNativeImpl(
 
     internal fun syncGlassBackdropFrameOnLayout() {
         glassBackdropSupport.syncFrame(styledView)
+    }
+
+    internal fun setUnifiedTitlebarExtensionPx(extensionPx: Double) {
+        val clamped = extensionPx.coerceAtLeast(0.0)
+        if (glassBackdropSupport.topUnifiedExtensionPx == clamped) return
+        glassBackdropSupport.topUnifiedExtensionPx = clamped
+        if (!MacosAppKitDispatch.isMainThread()) {
+            MacosAppKitDispatch.onMainOrDefer {
+                if (!isDisposed) syncMacosStyledContainerVisuals(syncChildren = true)
+            }
+            return
+        }
+        syncMacosStyledContainerVisuals(syncChildren = true)
     }
 
     internal fun hasOpaqueSurfaceForGlass(): Boolean {

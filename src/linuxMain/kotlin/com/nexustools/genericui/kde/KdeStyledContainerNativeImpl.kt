@@ -4,17 +4,28 @@ package com.nexustools.genericui.kde
 
 import com.nexustools.genericui.core.NativeImpl
 import com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl
+import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.layout.DesktopContainerLayoutController
+import com.nexustools.genericui.desktop.shell.DesktopWindowNativeImpl
 import com.nexustools.genericui.desktop.widget.DesktopStyledContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssDisplay
+import com.nexustools.genericui.enums.theme.ThemeMode
+import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.linux.titlebar.LinuxOverlayTitleBarResolver
+import com.nexustools.genericui.linux.titlebar.LinuxTitleBarLayoutEngine
+import com.nexustools.genericui.linux.titlebar.LinuxTitleBarProfileManager
+import com.nexustools.genericui.linux.titlebar.LinuxTitleBarRenderer
+import com.nexustools.genericui.linux.titlebar.LinuxTitleButtonKind
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
+import com.nexustools.genericui.theme.SystemThemeDetector
+import com.nexustools.genericui.window.WindowChromeRole
 import kotlinx.cinterop.COpaquePointer
 import kotlin.math.roundToInt
 
@@ -94,7 +105,73 @@ internal open class KdeStyledContainerNativeImpl(
         return effective
     }
 
+    internal fun isOverlayWindowTitleBarRole(): Boolean =
+        (nativeWidget.attributes["data-window-chrome-role"] as? String)
+            ?.trim()
+            ?.lowercase() == WindowChromeRole.TITLE_BAR.attributeValue
+
+    internal fun findAncestorWindowImpl(): DesktopWindowNativeImpl<*>? {
+        var cur: DesktopNativeWidget? = nativeWidget.parentWidget
+        while (cur != null) {
+            val impl = cur.attributes["nativeImpl"]
+            if (impl is DesktopWindowNativeImpl<*>) return impl
+            cur = cur.parentWidget
+        }
+        return null
+    }
+
+    internal fun shouldCollapseOverlayTitleBar(): Boolean {
+        if (!isOverlayWindowTitleBarRole()) return false
+        if (nativeWidget.attributes["data-titlebar-active"]?.toString()?.equals("false", ignoreCase = true) == true) {
+            return true
+        }
+        val profile = LinuxTitleBarProfileManager.currentProfile()
+        if (!profile.isReplicable) return true
+        return findAncestorWindowImpl()?.isFullscreen() == true
+    }
+
+    internal fun hitTestTitleBarButton(localX: Float, localY: Float): LinuxTitleButtonKind? {
+        if (!isOverlayWindowTitleBarRole() || shouldCollapseOverlayTitleBar()) return null
+        val profile = LinuxTitleBarProfileManager.currentProfile()
+        val w = nativeWidget.bounds.width.coerceAtLeast(1)
+        val h = nativeWidget.bounds.height.coerceAtLeast(1)
+        val layout = LinuxTitleBarLayoutEngine.computeLayout(profile, Rect(0, 0, w, h), isCompact = true)
+        return LinuxTitleBarLayoutEngine.hitTestButton(layout, localX, localY)?.kind
+    }
+
     private fun paintStyledContainer(widgetPtr: COpaquePointer, painter: COpaquePointer, w: Int, h: Int) {
+        if (isOverlayWindowTitleBarRole()) {
+            if (shouldCollapseOverlayTitleBar() || w <= 0 || h <= 0) return
+            val winImpl = findAncestorWindowImpl()
+            val dark = SystemThemeDetector.resolveTheme(ThemeMode.AUTO) == ThemeMode.DARK
+            val baseProfile = LinuxTitleBarProfileManager.currentProfile()
+            val isMaximized = winImpl?.getWindowState() == WindowState.MAXIMIZED
+            val isFocused = winImpl?.isFocusedState() ?: true
+            val titleLabel = LinuxOverlayTitleBarResolver.findTitleLabelWidget(nativeWidget)
+            val appearance = LinuxOverlayTitleBarResolver.resolveAppearance(
+                windowTitleBar = nativeWidget,
+                titleLabelWidget = titleLabel,
+                effectiveProfile = baseProfile,
+                contextIsDark = dark,
+                isUndecoratedWindow = winImpl?.isUndecorated() ?: false,
+                isMaximized = isMaximized
+            )
+            val layout = LinuxTitleBarLayoutEngine.computeLayout(
+                profile = appearance.profile,
+                barBounds = Rect(0, 0, w, h),
+                isCompact = true
+            )
+            val canvas = KdeTitleBarCanvas(painter)
+            LinuxTitleBarRenderer.render(
+                canvas = canvas,
+                profile = appearance.profile,
+                layout = layout,
+                title = winImpl?.getTitleInternal() ?: "",
+                isActiveWindow = isFocused,
+                isMaximized = isMaximized
+            )
+            return
+        }
         if (nativeWidget.interactiveSurfaceSpec != null) {
             if (KdeInteractiveSurfaceWidget.paintInteractiveSurface(nativeWidget, painter, w, h)) {
                 return

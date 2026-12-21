@@ -637,13 +637,31 @@ open class DesktopNativeWidget(
                 resetOverlaySubtreeFlagRecursive()
             }
         }
-    var nativeVideoHost: DesktopNativeVideoHost? = null
+    private val videoHostLock = KNodePlatformLock()
+    private var nativeVideoHostBacking: DesktopNativeVideoHost? = null
+    private var onNativeVideoHostChangedBacking: ((DesktopNativeVideoHost?) -> Unit)? = null
+
+    var nativeVideoHost: DesktopNativeVideoHost?
+        get() = videoHostLock.withLock { nativeVideoHostBacking }
         set(value) {
-            if (field === value) return
-            field = value
-            onNativeVideoHostChanged?.invoke(value)
+            val callback = videoHostLock.withLock {
+                if (nativeVideoHostBacking === value) return
+                nativeVideoHostBacking = value
+                onNativeVideoHostChangedBacking
+            }
+            callback?.invoke(value)
         }
-    var onNativeVideoHostChanged: ((DesktopNativeVideoHost?) -> Unit)? = null
+    var onNativeVideoHostChanged: ((DesktopNativeVideoHost?) -> Unit)?
+        get() = videoHostLock.withLock { onNativeVideoHostChangedBacking }
+        set(value) {
+            val currentHost = videoHostLock.withLock {
+                onNativeVideoHostChangedBacking = value
+                if (value != null) nativeVideoHostBacking else null
+            }
+            if (value != null && currentHost != null) {
+                value.invoke(currentHost)
+            }
+        }
     var parentWidget: DesktopNativeWidget? = null
         internal set
 

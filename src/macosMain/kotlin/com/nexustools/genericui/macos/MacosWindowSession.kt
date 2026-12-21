@@ -58,6 +58,7 @@ internal class MacosWindowSession(
     var lastChromeActiveFullscreen: Boolean = false
     var lastChromeWindowStyleMask: ULong = 0uL
     var pendingPostTransitionRecovery: Boolean = false
+    var pendingHideAfterFullscreenExit: Boolean = false
     var lastOverlayHoverDigest: Long = 0L
     var activeKeyDownDispatchEvent: platform.AppKit.NSEvent? = null
     var activeKeyUpDispatchEvent: platform.AppKit.NSEvent? = null
@@ -66,9 +67,11 @@ internal class MacosWindowSession(
     var lastRootPinnedBack: List<NSView> = emptyList()
     val stageViews = mutableListOf<MacosInteractiveSurfaceView>()
     var titleBarView: MacosTitleBarView? = null
+    internal var overlayTrafficLightsView: MacosNativeOverlayTrafficLightsView? = null
     internal var titleBarInsetTopPx: Int = 0
     internal var stageViewCollectCountForTest: Int = 0
     internal var attachedUnifiedNavbar: com.nexustools.genericui.macos.impl.MacosNavbarNativeImpl? = null
+    internal var attachedUnifiedGlassContainer: MacosStyledContainerNativeImpl? = null
     private var lastAppliedTitleBarGlassOverlayTop: Float = -1f
     val dirtyViewportScrollViews: MutableList<NSView> = mutableListOf()
     var hasNonViewportRedisplay: Boolean = false
@@ -247,32 +250,52 @@ internal class MacosWindowSession(
                         )
                     }
                     val unifiedNav = attachedUnifiedNavbar
-                    if (unifiedNav != null && topInset > 0) {
-                        val navBounds = unifiedNav.nativeWidget.bounds
+                    val unifiedGlass = attachedUnifiedGlassContainer
+                    val winForInset = windowImpl
+                    val effectiveTopInset = if (titleBarView != null && winForInset != null) {
+                        val tbInstructions = winForInset.getTitleBarInstructions()
+                        MacosNativeWindowHost.resolveCustomTitleBarHeightPx(winForInset, tbInstructions)
+                    } else {
+                        topInset
+                    }
+                    val hasUnifiedNavHeader = unifiedNav != null && effectiveTopInset > 0
+                    val hasUnifiedGlassHeader = (unifiedNav != null || unifiedGlass != null) && effectiveTopInset > 0
+                    if (hasUnifiedNavHeader) {
+                        val navBounds = unifiedNav!!.nativeWidget.bounds
                         val navH = (navBounds.y + navBounds.height).coerceAtLeast(44)
-                        val headerH = topInset + navH
+                        val headerH = effectiveTopInset + navH
                         val navDarkTheme = MacosAppKitAppearance.isDarkTheme(unifiedNav.nativeWidget)
                         rootView.unifiedHeaderView.setHidden(false)
                         rootView.unifiedHeaderView.updateChromeAppearance(navDarkTheme, w, headerH)
                         rootView.unifiedHeaderHeightPx = headerH.toDouble()
-                        if (underlapTitleBar) {
-                            orderedViews.add(rootView.unifiedHeaderView)
-                        } else {
-                            pinnedBack.add(0, rootView.unifiedHeaderView)
-                        }
+                        pinnedBack.add(0, rootView.unifiedHeaderView)
                     } else {
                         rootView.unifiedHeaderView.setHidden(true)
                         rootView.unifiedHeaderHeightPx = 0.0
                     }
+                    if (unifiedGlass != null && effectiveTopInset > 0) {
+                        unifiedGlass.setUnifiedTitlebarExtensionPx(effectiveTopInset.toDouble())
+                    }
                     titleBarView?.let { tb ->
+                        tb.suppressGlassBackdrop = hasUnifiedGlassHeader
                         val win = windowImpl
                         if (win != null) {
                             val tbInstructions = win.getTitleBarInstructions()
-                            val barH = (tbInstructions?.heightPx ?: 28).coerceAtLeast(28)
+                            val barH = MacosNativeWindowHost.resolveCustomTitleBarHeightPx(win, tbInstructions)
+                            if (barH != titleBarInsetTopPx) {
+                                titleBarInsetTopPx = barH
+                            }
                             tb.setFrame(platform.Foundation.NSMakeRect(0.0, 0.0, w.toDouble(), barH.toDouble()))
                             tb.syncAndLayout(win, nsWindow, w, barH, activeFullscreen || win.isFullscreen())
                         }
                         orderedViews.add(tb)
+                    }
+                    overlayTrafficLightsView?.let { tl ->
+                        if (!activeFullscreen) {
+                            val isRtl = rootView.userInterfaceLayoutDirection == platform.AppKit.NSUserInterfaceLayoutDirectionRightToLeft
+                            tl.updateLayoutForWindowWidth(w.toDouble(), isRtl)
+                            orderedViews.add(tl)
+                        }
                     }
                     if (needsRootHierarchySync(orderedViews, pinnedBack)) {
                         MacosAppKitDispatch.syncChildViewHierarchy(rootView, orderedViews, pinnedBack)

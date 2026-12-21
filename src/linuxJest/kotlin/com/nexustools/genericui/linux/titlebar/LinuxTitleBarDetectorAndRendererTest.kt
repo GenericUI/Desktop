@@ -912,4 +912,66 @@ val linuxTitleBarDetectorAndRendererSuite: JestSuiteNode = jestSuite("LinuxTitle
         expect(marcoNoIcon.rightButtons.size).toEqual(3)
 
     }
+
+    it("detects ubuntu-wayland and ubuntu-xorg session tokens as Mutter Yaru") {
+        val waylandProfile = LinuxWmDetector.detectFromSnapshot(
+            LinuxWmEnvironmentSnapshot(
+                xdgCurrentDesktop = "ubuntu-wayland",
+                gnomeColorScheme = "prefer-dark"
+            )
+        )
+        expect(waylandProfile.wmType).toEqual(LinuxWmType.MUTTER_YARU)
+        expect(waylandProfile.isReplicable).toBe(true)
+        expect(waylandProfile.palette.isDark).toBe(true)
+
+        val xorgProfile = LinuxWmDetector.detectFromSnapshot(
+            LinuxWmEnvironmentSnapshot(
+                xdgCurrentDesktop = "ubuntu-xorg",
+                gnomeColorScheme = "prefer-light"
+            )
+        )
+        expect(xorgProfile.wmType).toEqual(LinuxWmType.MUTTER_YARU)
+        expect(xorgProfile.isReplicable).toBe(true)
+        expect(xorgProfile.palette.isDark).toBe(false)
+    }
+
+    it("distinguishes KDE APP_MENU (N) from MENU (M) and formats button layouts") {
+        val parsed = LinuxThemePaletteCatalog.parseKwinButtonChars("MNIAX")
+        expect(parsed).toEqual(
+            listOf(
+                LinuxTitleButtonKind.MENU,
+                LinuxTitleButtonKind.APP_MENU,
+                LinuxTitleButtonKind.MINIMIZE,
+                LinuxTitleButtonKind.MAXIMIZE_OR_RESTORE,
+                LinuxTitleButtonKind.CLOSE
+            )
+        )
+        val profile = LinuxWmDetector.detectFromSnapshot(
+            LinuxWmEnvironmentSnapshot(
+                xdgCurrentDesktop = "KDE",
+                ewmhWmName = "KWin",
+                kwinRcContent = "[org.kde.kdecoration2]\nButtonsOnLeft=MN\nButtonsOnRight=IAX\n"
+            )
+        )
+        expect(LinuxTitleBarProfileManager.formatKdeButtonsLayout(profile)).toEqual("MN" to "IAX")
+        expect(LinuxTitleBarProfileManager.formatGtkButtonsLayout(profile)).toEqual("menu,menu:minimize,maximize,close")
+    }
+
+    it("exposes native client titlebar capabilities when profile is replicable") {
+        val profile = LinuxWmDetector.detectFromSnapshot(
+            LinuxWmEnvironmentSnapshot(
+                xdgCurrentDesktop = "KDE",
+                ewmhWmName = "KWin"
+            )
+        )
+        LinuxTitleBarProfileManager.setTestProfileOverride(profile)
+        try {
+            val caps = LinuxTitleBarProfileManager.resolveTitleCapabilities()
+            expect(caps.usesNativeClientTitleBarControls).toBe(true)
+            expect(caps.usesNativeClientTitleBarTitle).toBe(true)
+            expect(caps.preferredOverlayTitleBarHeightPx).toEqual(profile.metrics.compactHeightPx)
+        } finally {
+            LinuxTitleBarProfileManager.setTestProfileOverride(null)
+        }
+    }
 }
