@@ -81,6 +81,7 @@ internal object LinuxGlibGioBindings {
     private var fnVariantUnref: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
 
     private var fnObjectUnref: CPointer<CFunction<(COpaquePointer?) -> Unit>>? = null
+    private var fnObjectRef: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>? = null
     private var fnObjectRefSink: CPointer<CFunction<(COpaquePointer?) -> COpaquePointer?>>? = null
     private var fnSignalConnectData: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, COpaquePointer?, COpaquePointer?, COpaquePointer?, UInt) -> ULong>>? = null
     private var fnSignalHandlerDisconnect: CPointer<CFunction<(COpaquePointer?, ULong) -> Unit>>? = null
@@ -170,6 +171,7 @@ internal object LinuxGlibGioBindings {
 
         if (gobject != null) {
             fnObjectUnref = LinuxDynamicLibraryLoader.symbol(gobject, "g_object_unref")?.reinterpret()
+            fnObjectRef = LinuxDynamicLibraryLoader.symbol(gobject, "g_object_ref")?.reinterpret()
             fnObjectRefSink = LinuxDynamicLibraryLoader.symbol(gobject, "g_object_ref_sink")?.reinterpret()
             fnSignalConnectData = LinuxDynamicLibraryLoader.symbol(gobject, "g_signal_connect_data")?.reinterpret()
             fnSignalHandlerDisconnect = LinuxDynamicLibraryLoader.symbol(gobject, "g_signal_handler_disconnect")?.reinterpret()
@@ -282,6 +284,9 @@ internal object LinuxGlibGioBindings {
     fun objectUnref(obj: COpaquePointer?) {
         if (obj != null) fnObjectUnref?.invoke(obj)
     }
+
+    fun objectRef(obj: COpaquePointer?): COpaquePointer? =
+        if (obj != null) fnObjectRef?.invoke(obj) else null
 
     fun objectRefSink(obj: COpaquePointer?): COpaquePointer? =
         if (obj != null) fnObjectRefSink?.invoke(obj) else null

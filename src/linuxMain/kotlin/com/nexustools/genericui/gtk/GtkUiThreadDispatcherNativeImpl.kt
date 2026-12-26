@@ -37,6 +37,14 @@ class GtkUiThreadDispatcherNativeImpl(
     private var uiIdleScheduled = false
     private var uiDrainActive = false
 
+    init {
+        activeInstance = this
+    }
+
+    companion object {
+        internal var activeInstance: GtkUiThreadDispatcherNativeImpl? = null
+    }
+
     override val isSplitThreadingEnabled: Boolean
         get() = isSplitDispatchActive()
 
@@ -130,6 +138,7 @@ class GtkUiThreadDispatcherNativeImpl(
 
     override fun <T> runOnUiBlocking(block: () -> T): T {
         if (!isSplitThreadingEnabled || isOnUiThread()) {
+            drainUiQueueOnMain()
             return block()
         }
         var value: Any? = null

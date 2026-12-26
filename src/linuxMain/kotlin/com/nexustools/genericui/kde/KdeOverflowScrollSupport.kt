@@ -111,7 +111,7 @@ class KdeOverflowScrollSupport(
         for (child in owner.getLogicalChildren()) {
             val base = child as? DesktopBaseNativeImpl<*> ?: continue
             val ch = base.nativeWidget as? KdeWidgetHandle ?: continue
-            val shifted = applyChildFrameOffset(base.getBounds())
+            val shifted = applyChildFrameOffset(ch.bounds)
             ch.applyBoundsToNative(shifted)
         }
     }

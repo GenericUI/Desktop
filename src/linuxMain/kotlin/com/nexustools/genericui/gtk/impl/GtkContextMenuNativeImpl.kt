@@ -72,7 +72,9 @@ internal class GtkContextMenuNativeImpl(
                 Gtk4DynamicBindings.gtkWidgetSetParent(pm, anchorPtr)
             }
             Gtk4DynamicBindings.gtkPopoverSetPointingTo(pm, x, y, 1, 1)
-            Gtk4DynamicBindings.gtkPopoverPopup(pm)
+            if (Gtk4DynamicBindings.gtkWidgetGetRealized(anchorPtr)) {
+                Gtk4DynamicBindings.gtkPopoverPopup(pm)
+            }
         }
     }
 

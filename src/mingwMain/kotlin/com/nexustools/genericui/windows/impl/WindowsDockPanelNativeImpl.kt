@@ -65,7 +65,8 @@ internal class WindowsDockPanelNativeImpl(
         if (dark) RgbaColor(36, 39, 46) else RgbaColor(250, 251, 253)
 
     override fun setTitle(title: String) {
-        super.setTitle(title)
+        val escaped = title.replace("&", "&&")
+        super.setTitle(escaped)
         val hwnd = nativeWidget.hwnd
         if (floatingState && hwnd != null && IsWindow(hwnd) != 0) {
             SetWindowTextW(hwnd, title)

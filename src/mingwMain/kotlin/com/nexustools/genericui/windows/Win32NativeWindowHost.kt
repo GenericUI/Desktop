@@ -57,6 +57,7 @@ import kotlinx.coroutines.Job
 import com.nexustools.genericui.resources.ResourceID
 import com.nexustools.genericui.resources.ResourceResolver
 import com.nexustools.genericui.resources.ResourceType
+import com.nexustools.genericui.style.color.BootstrapColorPalette
 import com.nexustools.genericui.style.color.RgbaColor
 import com.nexustools.genericui.style.css.CssLength
 import com.nexustools.genericui.style.theme.SystemThemeDetector
@@ -467,6 +468,10 @@ object Win32NativeWindowHost {
         if (customBg != null && customBg.a > 0) {
             return customBg
         }
+        val themeBg = BootstrapColorPalette.activeThemeConfig.resolveEffectiveColors(isDark).background
+        if (themeBg != null && themeBg.a > 0) {
+            return themeBg
+        }
         return if (isDark) RgbaColor(24, 24, 28) else RgbaColor(245, 246, 248)
     }
 
@@ -733,6 +738,9 @@ object Win32NativeWindowHost {
             metricsFullWindowPaints++
         }
         metricsLastPaintUs = safeUs
+        if (metricsSamplesUs.size >= 512) {
+            metricsSamplesUs.removeAt(0)
+        }
         metricsSamplesUs.add(safeUs)
         if (safeUs > 8000L) {
             metricsLastSlowBreakdown = if (isSurfaceStageOnly) "stage=${safeUs}us" else "window=${safeUs}us"
@@ -1370,6 +1378,7 @@ object Win32NativeWindowHost {
         var hwnd = resolveHwndForWindow(windowImpl)
         if (hwnd == null || IsWindow(hwnd) == 0) {
             createAndShowWin32Window(windowImpl, startHidden = false)
+            WindowsUiThreadDispatcherNativeImpl.drainPendingUiQueue()
             return
         }
         val winRect = memScoped {
@@ -3605,6 +3614,17 @@ object Win32NativeWindowHost {
                     return 0L
                 }
                 if (winImpl != null) {
+                    if (hwnd == activeHwnd) {
+                        for (panel in panelHwnds.keys.toList()) {
+                            closeDockPanelWindow(panel)
+                        }
+                        for (dlg in dialogHwnds.keys.toList()) {
+                            dlg.closeDialog()
+                        }
+                        for (secHwnd in secondaryWindowHwnds.values.toList()) {
+                            if (IsWindow(secHwnd) != 0) DestroyWindow(secHwnd)
+                        }
+                    }
                     winImpl.closeWindow()
                     return 0L
                 }
@@ -3883,7 +3903,7 @@ object Win32NativeWindowHost {
         val captionCount = (if (tb.showCloseButton) 1 else 0) + (if (showMax) 1 else 0) + (if (showMin) 1 else 0)
         var rightEdge = (clientW - palette.captionButtonWidthPx * captionCount - 8).coerceAtLeast(64)
         val hasAppIcon = tb.showWindowIcon && resolveTitleBarIcon(hostHwnd) != null
-        var leftEdge = if (hasAppIcon) 32 else 8
+        var leftEdge = if (hasAppIcon) 38 else 8
         val compH = (titleBarH - 6).coerceIn(18, 28)
         val compY = ((titleBarH - compH) / 2).coerceAtLeast(2)
 

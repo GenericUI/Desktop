@@ -18,10 +18,10 @@ import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.value
 
 /**
- * Retained GTK4 custom titlebar widget mounting a `GtkOverlay` with a `GtkDrawingArea` header
- * surface and a `GtkCustomLayout` overlay container holding live retained `TitleBar` child
- * `GtkWidget*`s (`leading`/`center`/`trailing`/`MenuBar`), collapsing cleanly to `0px` when
- * the host WM is non-replicable or the window is fullscreen.
+ * Retained GTK4 custom titlebar widget mounting a single `GtkBox` with a `GtkDrawingArea` header
+ * surface and a `GtkCustomLayout` manager holding live retained `TitleBar` child `GtkWidget*`s
+ * (`leading`/`center`/`trailing`/`MenuBar`), collapsing cleanly to `0px` when the host WM is
+ * non-replicable or the window is fullscreen.
  */
 class GtkCustomTitleBarWidget(
     val windowImpl: DesktopWindowNativeImpl<*>
@@ -38,9 +38,8 @@ class GtkCustomTitleBarWidget(
         rootWidgetPtr?.let { return it }
         if (!Gtk4DynamicBindings.ensureGtkInitialized()) return null
 
-        val overlay = Gtk4DynamicBindings.gtkOverlayNew() ?: return null
+        val rootBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, 0) ?: return null
         val da = Gtk4DynamicBindings.gtkDrawingAreaNew() ?: return null
-        val slotsBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, 0) ?: return null
 
         val ref = StableRef.create(this)
         selfRef = ref
@@ -53,36 +52,36 @@ class GtkCustomTitleBarWidget(
             destroy = null
         )
 
-        Gtk4DynamicBindings.gObjectSetQdataFull(slotsBox, quarkTitleBarSlotsHost, userData, null)
+        Gtk4DynamicBindings.gObjectSetQdataFull(rootBox, quarkTitleBarSlotsHost, userData, null)
         val slotsMgr = Gtk4DynamicBindings.gtkCustomLayoutNew(
             requestMode = slotsRequestModeCb.reinterpret(),
             measure = slotsMeasureCb.reinterpret(),
             allocate = slotsAllocateCb.reinterpret()
         )
         if (slotsMgr != null) {
-            Gtk4DynamicBindings.gtkWidgetSetLayoutManager(slotsBox, slotsMgr)
+            Gtk4DynamicBindings.gtkWidgetSetLayoutManager(rootBox, slotsMgr)
         }
 
-        Gtk4DynamicBindings.gtkOverlaySetChild(overlay, da)
-        Gtk4DynamicBindings.gtkOverlayAddOverlay(overlay, slotsBox)
+        Gtk4DynamicBindings.gtkWidgetSetCanTarget(da, false)
+        Gtk4DynamicBindings.gtkWidgetInsertAfter(da, rootBox, null)
 
         Gtk4DynamicBindings.gtkEventControllerMotionNew()?.let { motion ->
             LinuxGlibGioBindings.signalConnect(motion, "motion", motionMoveCb.reinterpret(), userData)
             LinuxGlibGioBindings.signalConnect(motion, "leave", motionLeaveCb.reinterpret(), userData)
-            Gtk4DynamicBindings.gtkWidgetAddController(overlay, motion)
+            Gtk4DynamicBindings.gtkWidgetAddController(rootBox, motion)
         }
         Gtk4DynamicBindings.gtkGestureClickNew()?.let { click ->
             Gtk4DynamicBindings.gtkGestureSingleSetButton(click, 0u)
             LinuxGlibGioBindings.signalConnect(click, "pressed", clickPressedCb.reinterpret(), userData)
             LinuxGlibGioBindings.signalConnect(click, "released", clickReleasedCb.reinterpret(), userData)
-            Gtk4DynamicBindings.gtkWidgetAddController(overlay, click)
+            Gtk4DynamicBindings.gtkWidgetAddController(rootBox, click)
         }
 
-        rootWidgetPtr = overlay
+        rootWidgetPtr = rootBox
         bgDrawingAreaPtr = da
-        slotsOverlayBoxPtr = slotsBox
+        slotsOverlayBoxPtr = rootBox
         syncVisibilityAndHeight(windowWidth = windowImpl.getWindowSize().width)
-        return overlay
+        return rootBox
     }
 
     fun syncVisibilityAndHeight(windowWidth: Int) {
@@ -107,6 +106,7 @@ class GtkCustomTitleBarWidget(
 
     fun syncSlotChildren() {
         val box = slotsOverlayBoxPtr ?: return
+        val bgPtr = bgDrawingAreaPtr
         val positioned = GtkWindowTitleBarController.getLatestSlotWidgets(windowKey)
         val desiredPtrs = ArrayList<COpaquePointer>(positioned.size)
         for ((widget, _) in positioned) {
@@ -118,30 +118,56 @@ class GtkCustomTitleBarWidget(
         var cur = Gtk4DynamicBindings.gtkWidgetGetFirstChild(box)
         while (cur != null) {
             val next = Gtk4DynamicBindings.gtkWidgetGetNextSibling(cur)
-            if (cur !in desiredPtrs) {
-                Gtk4DynamicBindings.gtkWidgetUnparent(cur)
+            if (cur != bgPtr && cur !in desiredPtrs) {
+                val reRef = LinuxGlibGioBindings.objectRef(cur)
+                try {
+                    Gtk4DynamicBindings.gtkWidgetUnparent(cur)
+                } finally {
+                    LinuxGlibGioBindings.objectUnref(reRef)
+                }
             }
             cur = next
         }
+        if (bgPtr != null &&
+            (Gtk4DynamicBindings.gtkWidgetGetParent(bgPtr) != box ||
+                Gtk4DynamicBindings.gtkWidgetGetFirstChild(box) != bgPtr)
+        ) {
+            Gtk4DynamicBindings.gtkWidgetInsertAfter(bgPtr, box, null)
+        }
+        var prev: COpaquePointer? = bgPtr
         for (ptr in desiredPtrs) {
             if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) != box) {
-                GtkCustomLayoutManager.attachChildWidget(box, ptr, null)
+                GtkCustomLayoutManager.attachChildWidget(box, ptr, prev)
             }
+            prev = ptr
         }
         GtkCustomLayoutManager.requestRelayout(box)
     }
 
-    private fun allocateSlots(width: Int) {
+    private fun allocateSlots(width: Int, height: Int) {
+        val box = slotsOverlayBoxPtr ?: return
+        val bgPtr = bgDrawingAreaPtr
+        if (bgPtr != null) {
+            if (Gtk4DynamicBindings.gtkWidgetGetParent(bgPtr) != box) {
+                Gtk4DynamicBindings.gtkWidgetInsertAfter(bgPtr, box, null)
+            }
+            Gtk4DynamicBindings.gtkWidgetMeasure(bgPtr, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+            Gtk4DynamicBindings.gtkWidgetMeasure(bgPtr, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, width.coerceAtLeast(1))
+            Gtk4DynamicBindings.gtkWidgetSizeAllocate(bgPtr, 0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1), -1)
+        }
         val layout = GtkWindowTitleBarController.computeAndApplySlotLayout(windowImpl, width) ?: return
         if (layout.barBounds.height <= 0) return
         val positioned = GtkWindowTitleBarController.getLatestSlotWidgets(windowKey)
-        val box = slotsOverlayBoxPtr ?: return
+        var prev: COpaquePointer? = bgPtr
         for ((widget, rect) in positioned) {
             val h = widget as? GtkWidgetHandle ?: continue
             val ptr = h.ensureLiveWidgetPtr() ?: h.realGtkWidgetPtr ?: continue
             if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) != box) {
-                GtkCustomLayoutManager.attachChildWidget(box, ptr, null)
+                GtkCustomLayoutManager.attachChildWidget(box, ptr, prev)
             }
+            prev = ptr
+            Gtk4DynamicBindings.gtkWidgetMeasure(ptr, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+            Gtk4DynamicBindings.gtkWidgetMeasure(ptr, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, rect.width.coerceAtLeast(1))
             Gtk4DynamicBindings.gtkWidgetSizeAllocate(ptr, rect.x, rect.y, rect.width, rect.height, -1)
         }
     }
@@ -167,7 +193,6 @@ class GtkCustomTitleBarWidget(
             if (cr == null || userData == null || width <= 0 || height <= 0) return@staticCFunction
             val owner = userData.asStableRef<GtkCustomTitleBarWidget>().get()
             GtkWindowTitleBarController.renderTopLevelTitleBarToCairo(cr, owner.windowImpl, width, height)
-            owner.syncSlotChildren()
         }
 
         private val motionMoveCb = staticCFunction<COpaquePointer?, Double, Double, COpaquePointer?, Unit> { _, x, y, userData ->
@@ -218,19 +243,42 @@ class GtkCustomTitleBarWidget(
             kotlinx.cinterop.CPointer<IntVar>?,
             kotlinx.cinterop.CPointer<IntVar>?,
             Unit
-        > { _, orientation, _, minPtr, natPtr, minBasePtr, natBasePtr ->
-            val v = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL) 120 else 36
-            minPtr?.pointed?.value = v
-            natPtr?.pointed?.value = v
+        > { box, orientation, forSize, minPtr, natPtr, minBasePtr, natBasePtr ->
+            val owner = box?.let {
+                Gtk4DynamicBindings.gObjectGetQdata(it, quarkTitleBarSlotsHost)
+                    ?.asStableRef<GtkCustomTitleBarWidget>()?.get()
+            }
+            owner?.bgDrawingAreaPtr?.let { bgPtr ->
+                Gtk4DynamicBindings.gtkWidgetMeasure(bgPtr, orientation, forSize)
+            }
+            if (box != null) {
+                var cur = Gtk4DynamicBindings.gtkWidgetGetFirstChild(box)
+                while (cur != null) {
+                    if (cur != owner?.bgDrawingAreaPtr && Gtk4DynamicBindings.gtkWidgetGetVisible(cur)) {
+                        Gtk4DynamicBindings.gtkWidgetMeasure(cur, orientation, forSize)
+                    }
+                    cur = Gtk4DynamicBindings.gtkWidgetGetNextSibling(cur)
+                }
+            }
+            if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL) {
+                minPtr?.pointed?.value = 0
+                natPtr?.pointed?.value = 120
+            } else {
+                val barH = owner?.let {
+                    GtkWindowTitleBarController.getEffectiveTitleBarHeight(it.windowKey).takeIf { h -> h > 0 }
+                } ?: 36
+                minPtr?.pointed?.value = barH
+                natPtr?.pointed?.value = barH
+            }
             minBasePtr?.pointed?.value = -1
             natBasePtr?.pointed?.value = -1
         }
 
-        private val slotsAllocateCb = staticCFunction<COpaquePointer?, Int, Int, Int, Unit> { box, width, _, _ ->
+        private val slotsAllocateCb = staticCFunction<COpaquePointer?, Int, Int, Int, Unit> { box, width, height, _ ->
             box ?: return@staticCFunction
             val owner = Gtk4DynamicBindings.gObjectGetQdata(box, quarkTitleBarSlotsHost)
                 ?.asStableRef<GtkCustomTitleBarWidget>()?.get() ?: return@staticCFunction
-            owner.allocateSlots(width)
+            owner.allocateSlots(width, height)
         }
     }
 }

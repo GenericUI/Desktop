@@ -75,6 +75,17 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     override val supportsEmbeddedMenuBarInTitleBar: Boolean = false
     override val supportsMultiWindow: Boolean = true
 
+    private var headlessModeFlag: Boolean = false
+    override val isHeadlessMode: Boolean
+        get() = headlessModeFlag
+
+    override fun setHeadlessMode(headless: Boolean) {
+        headlessModeFlag = headless
+        if (headless) {
+            runOnEdt { jFrame?.isVisible = false }
+        }
+    }
+
     var isToolModalWindow: Boolean = false
         private set
     var showInTaskbar: Boolean = true
@@ -1853,11 +1864,11 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
 
     override fun setVisible(visible: Boolean) {
         super.setVisible(visible)
-        if (visible) {
+        if (visible && !isHeadlessMode) {
             registerWithAnimationScheduler()
         }
         runOnEdt {
-            if (!visible) {
+            if (!visible || isHeadlessMode) {
                 jFrame?.isVisible = false
             } else if (SwingApplicationImpl.isInteractiveSwingDisplayEnabled) {
                 jFrame?.isVisible = true
@@ -1866,7 +1877,7 @@ class SwingWindowImpl : SwingBaseContainerNativeImpl(JPanel(BorderLayout()), "wi
     }
 
     override fun showWindow() {
-        if (!isVisible()) {
+        if (!isVisible() || isHeadlessMode) {
             runOnEdt { jFrame?.isVisible = false }
             return
         }

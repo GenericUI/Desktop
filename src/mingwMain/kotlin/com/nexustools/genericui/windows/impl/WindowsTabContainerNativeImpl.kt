@@ -24,6 +24,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.wcstr
 import platform.windows.CreateSolidBrush
@@ -313,10 +314,25 @@ internal class WindowsTabContainerNativeImpl(
             1L
         }
 
-        nativeWidget.customMessageCallback = msg@{ hwnd, msg, _, lParam ->
+        nativeWidget.customMessageCallback = msg@{ hwnd, msg, wParam, lParam ->
             val mx = (lParam and 0xFFFFL).toShort().toInt()
             val my = ((lParam shr 16) and 0xFFFFL).toShort().toInt()
             when (msg.toInt()) {
+                platform.windows.WM_ERASEBKGND -> {
+                    val hdc = wParam.toLong().toCPointer<platform.windows.HDC__>()
+                    if (hdc != null) {
+                        val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
+                        val bg = if (dark) RgbaColor(32, 34, 39) else RgbaColor(243, 244, 246)
+                        val bgRef = Win32DwmUxThemeBridge.colorRefRgb(bg.r, bg.g, bg.b)
+                        memScoped {
+                            val rc = alloc<RECT>()
+                            platform.windows.GetClientRect(hwnd, rc.ptr)
+                            obtainBrush(bgRef)?.let { FillRect(hdc, rc.ptr, it) }
+                        }
+                        return@msg 1L
+                    }
+                    null
+                }
                 WM_MOUSEMOVE -> {
                     val nextTab = hitTestTabAt(hwnd, mx, my)
                     val nextClose = hitTestTabCloseButtonAt(hwnd, mx, my)
@@ -648,6 +664,7 @@ internal class WindowsTabContainerNativeImpl(
     }
 
     override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
+        if (!isVisible() || tabTitles.isEmpty()) return Size(0, 0)
         val tabBarW = tabTitles.sumOf { (it.length * 8 + 28).coerceAtLeast(64) }.coerceAtLeast(180)
         return Size(tabBarW, 200)
     }

@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlinx.cinterop.BetaInteropApi::class)
 
 package com.nexustools.genericui.macos
 
@@ -13,6 +13,7 @@ import com.nexustools.genericui.event.WheelEvent
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssCustomCursor
 import com.nexustools.genericui.threading.GenericUiThreading
+import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSCursor
 import platform.AppKit.NSEvent
@@ -26,6 +27,9 @@ import platform.AppKit.NSEventTypeOtherMouseDown
 import platform.AppKit.NSEventTypeOtherMouseDragged
 import platform.AppKit.NSEventTypeRightMouseDown
 import platform.AppKit.NSEventTypeRightMouseDragged
+import platform.AppKit.NSGestureRecognizerStateBegan
+import platform.AppKit.NSGestureRecognizerStateChanged
+import platform.AppKit.NSMagnificationGestureRecognizer
 import platform.AppKit.NSTrackingActiveAlways
 import platform.AppKit.NSTrackingArea
 import platform.AppKit.NSTrackingAssumeInside
@@ -38,8 +42,20 @@ import platform.AppKit.NSWindow
 import platform.AppKit.NSWindowStyleMaskFullScreen
 import platform.Foundation.NSMakePoint
 import platform.Foundation.NSMakeRect
+import platform.Foundation.NSSelectorFromString
 import platform.darwin.NSObject
 import kotlin.math.hypot
+
+private class MacosMagnifyGestureTarget(
+    private val onMagnify: (NSMagnificationGestureRecognizer?) -> Unit
+) : NSObject() {
+    val actionSelector = NSSelectorFromString("handleMagnify:")
+
+    @ObjCAction
+    fun handleMagnify(sender: NSMagnificationGestureRecognizer?) {
+        onMagnify(sender)
+    }
+}
 
 internal fun resolveHoverInteractionController(view: NSView): MacosViewInteractionController? = when (view) {
     is MacosStyledButtonControl -> view.hoverInteractionController
@@ -60,6 +76,8 @@ internal class MacosViewInteractionController(
     private val hasWheelListener: () -> Boolean = { false }
 ) {
     private var trackingArea: NSTrackingArea? = null
+    private var magnifyRecognizer: NSMagnificationGestureRecognizer? = null
+    private var magnifyTarget: MacosMagnifyGestureTarget? = null
     private var lastTrackingWindow: NSWindow? = null
     private var lastTrackingInFullscreen: Boolean? = null
     private var lastTrackingWindowVisible: Boolean? = null
@@ -106,14 +124,38 @@ internal class MacosViewInteractionController(
         lastTrackingWindow = win
         lastTrackingInFullscreen = inFullscreen
         lastTrackingWindowVisible = winVisible
+        syncMagnificationGestureRecognizer()
     }
 
     fun clearTrackingArea() {
         trackingArea?.let { view.removeTrackingArea(it) }
         trackingArea = null
+        magnifyRecognizer?.let { view.removeGestureRecognizer(it) }
+        magnifyRecognizer = null
         lastTrackingWindow = null
         lastTrackingInFullscreen = null
         lastTrackingWindowVisible = null
+    }
+
+    private fun syncMagnificationGestureRecognizer() {
+        if (hasAnyWheelListenerInChain()) {
+            if (magnifyRecognizer == null) {
+                val target = magnifyTarget ?: MacosMagnifyGestureTarget { recognizer ->
+                    handleMagnifyGesture(recognizer)
+                }.also { magnifyTarget = it }
+                val recognizer = NSMagnificationGestureRecognizer(
+                    target = target,
+                    action = target.actionSelector
+                )
+                view.addGestureRecognizer(recognizer)
+                magnifyRecognizer = recognizer
+            }
+        } else {
+            magnifyRecognizer?.let {
+                view.removeGestureRecognizer(it)
+                magnifyRecognizer = null
+            }
+        }
     }
 
     private fun enclosingRootView(): MacosWindowRootView? =
@@ -478,18 +520,68 @@ internal class MacosViewInteractionController(
         }
         val (lx, ly) = view.convertPoint(event.locationInWindow, fromView = null).useContents { x.toFloat() to y.toFloat() }
         val mod = event.modifierFlags
+        val mode = if (event.hasPreciseScrollingDeltas) WheelEvent.DeltaMode.PIXEL else WheelEvent.DeltaMode.LINE
+        val rawDx = (-event.scrollingDeltaX).toFloat()
+        val rawDy = (-event.scrollingDeltaY).toFloat()
         val wheel = WheelEvent(
             x = lx,
             y = ly,
-            deltaX = (-event.scrollingDeltaX).toFloat(),
-            deltaY = (-event.scrollingDeltaY).toFloat(),
+            deltaX = WheelEvent.normalizeDelta(rawDx, mode),
+            deltaY = WheelEvent.normalizeDelta(rawDy, mode),
             shiftKey = (mod and NSEventModifierFlagShift) != 0uL,
             ctrlKey = (mod and NSEventModifierFlagControl) != 0uL,
             altKey = (mod and NSEventModifierFlagOption) != 0uL,
-            metaKey = (mod and NSEventModifierFlagCommand) != 0uL
+            metaKey = (mod and NSEventModifierFlagCommand) != 0uL,
+            deltaMode = WheelEvent.DeltaMode.PIXEL
         )
         DesktopEventBubbler.dispatchWheel(owner, wheel)
         return true
+    }
+
+    fun magnifyWithEvent(event: NSEvent): Boolean = handleMagnifyWithEvent(event)
+
+    fun handleMagnifyWithEvent(event: NSEvent): Boolean {
+        if (!owner.nativeWidget.enabled || owner.isPointerInteractionDisabled() || !hasAnyWheelListenerInChain()) {
+            return false
+        }
+        val mag = event.magnification
+        if (!mag.isFinite() || mag == 0.0) return false
+        val (lx, ly) = view.convertPoint(event.locationInWindow, fromView = null).useContents { x.toFloat() to y.toFloat() }
+        dispatchMagnification(lx, ly, mag, event.modifierFlags)
+        return true
+    }
+
+    private fun handleMagnifyGesture(recognizer: NSMagnificationGestureRecognizer?) {
+        val r = recognizer ?: return
+        if (!owner.nativeWidget.enabled || owner.isPointerInteractionDisabled() || !hasAnyWheelListenerInChain()) {
+            return
+        }
+        val state = r.state
+        if (state != NSGestureRecognizerStateBegan && state != NSGestureRecognizerStateChanged) {
+            return
+        }
+        val mag = r.magnification
+        if (!mag.isFinite() || mag == 0.0) return
+        r.magnification = 0.0
+        val (lx, ly) = r.locationInView(view).useContents { x.toFloat() to y.toFloat() }
+        dispatchMagnification(lx, ly, mag, NSEvent.modifierFlags)
+    }
+
+    private fun dispatchMagnification(lx: Float, ly: Float, magnificationDelta: Double, mod: ULong) {
+        val wheel = WheelEvent(
+            x = lx,
+            y = ly,
+            deltaX = 0f,
+            deltaY = (-magnificationDelta * 120.0).toFloat(),
+            shiftKey = (mod and NSEventModifierFlagShift) != 0uL,
+            ctrlKey = true,
+            altKey = (mod and NSEventModifierFlagOption) != 0uL,
+            metaKey = (mod and NSEventModifierFlagCommand) != 0uL,
+            deltaMode = WheelEvent.DeltaMode.PIXEL,
+            isPinchGesture = true,
+            magnification = magnificationDelta.toFloat()
+        )
+        DesktopEventBubbler.dispatchWheel(owner, wheel)
     }
 
     private fun toPointerEvent(event: NSEvent, button: Int, clickCount: Int = 1): PointerEvent {

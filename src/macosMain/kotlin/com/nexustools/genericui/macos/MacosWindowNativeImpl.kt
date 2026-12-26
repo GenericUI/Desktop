@@ -294,15 +294,15 @@ class MacosWindowNativeImpl : DesktopWindowNativeImpl<MacosViewHandle>(
 
     override fun showWindow() {
         super.showWindow()
-        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled && isVisible()) {
+        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled && isVisible() && !isHeadlessMode) {
             MacosNativeWindowHost.presentWindow(this)
         }
     }
 
     override fun setVisible(visible: Boolean) {
         super.setVisible(visible)
-        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled) {
-            MacosNativeWindowHost.syncWindowVisibility(this, visible)
+        if (MacosApplicationNativeImpl.interactiveMacosGuiEnabled && (!isHeadlessMode || !visible)) {
+            MacosNativeWindowHost.syncWindowVisibility(this, visible && !isHeadlessMode)
         }
     }
 

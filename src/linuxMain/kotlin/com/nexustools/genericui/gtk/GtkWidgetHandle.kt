@@ -23,6 +23,7 @@ class GtkWidgetHandle(
     val gtkCssClasses: MutableSet<String> = linkedSetOf()
     var activeGtkClassName: String = gtkTypeName
     var realGtkWidgetPtr: COpaquePointer? = null
+    private var ownedRootWidgetPtr: COpaquePointer? = null
     var focusTargetPtr: COpaquePointer? = null
     var containerLayoutBoxPtr: COpaquePointer? = null
     var backgroundSurfacePtr: COpaquePointer? = null
@@ -68,6 +69,38 @@ class GtkWidgetHandle(
     fun updateActiveGtkClassName(name: String) {
         activeGtkClassName = name
         attributes["gtkClassName"] = name
+    }
+
+    fun retainOwnedRootWidget(ptr: COpaquePointer?) {
+        if (ptr === ownedRootWidgetPtr) return
+        if (ptr != null) {
+            com.nexustools.genericui.linux.LinuxGlibGioBindings.objectRefSink(ptr)
+        }
+        val prev = ownedRootWidgetPtr
+        ownedRootWidgetPtr = ptr
+        if (prev != null) {
+            com.nexustools.genericui.linux.LinuxGlibGioBindings.objectUnref(prev)
+        }
+    }
+
+    override fun onDisposed() {
+        val owned = ownedRootWidgetPtr
+        ownedRootWidgetPtr = null
+        realGtkWidgetPtr = null
+        focusTargetPtr = null
+        containerLayoutBoxPtr = null
+        backgroundSurfacePtr = null
+        primaryLeafPtr = null
+        secondaryLeafPtr = null
+        scrolledWindowPtr = null
+        gtkLayoutManagerPtr = null
+        popoverPtr = null
+        if (owned != null) {
+            if (Gtk4DynamicBindings.gtkWidgetGetParent(owned) != null) {
+                Gtk4DynamicBindings.gtkWidgetUnparent(owned)
+            }
+            com.nexustools.genericui.linux.LinuxGlibGioBindings.objectUnref(owned)
+        }
     }
 
     override fun onEffectiveFocusableChanged(focusable: Boolean) {

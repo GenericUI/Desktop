@@ -15,6 +15,7 @@ import com.nexustools.genericui.event.PointerEvent
 import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
+import com.nexustools.genericui.gtk.widget.GtkCustomLayoutManager
 import com.nexustools.genericui.gtk.widget.GtkRetainedContainerSupport
 import com.nexustools.genericui.gtk.widget.GtkSemanticContainerWidget
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
@@ -207,57 +208,17 @@ internal open class GtkContainerNativeImpl(
             nativeWidget.backgroundSurfacePtr?.let { Gtk4DynamicBindings.gtkWidgetQueueDraw(it) }
             return
         }
-        val controller = layoutController ?: return
-        val isLayered = GtkRetainedContainerSupport.isLayeredHostTagOrClass(
-            classPrefix = "",
-            tagName = tagName,
-            classes = nativeWidget.cachedAllClassTokens
-        )
+        val layoutBox = nativeWidget.containerLayoutBoxPtr ?: existingPtr
         val painter: (COpaquePointer, Int, Int) -> Unit = { cr, w, h ->
             GtkSemanticContainerWidget.paintIfSemanticOrInteractive(this, cr, w, h)
         }
-        if (isLayered) {
-            val bgDa = GtkWidgetLifecycleBridge.createDrawingSurfaceForPainter(nativeWidget, painter) ?: return
-            Gtk4DynamicBindings.gtkWidgetSetCanTarget(bgDa, false)
-            Gtk4DynamicBindings.gtkOverlaySetChild(existingPtr, bgDa)
-            nativeWidget.backgroundSurfacePtr = bgDa
-            Gtk4DynamicBindings.gtkWidgetQueueDraw(bgDa)
-            return
-        }
-        // Replace plain GtkBox cleanly with GtkOverlay(bgDrawingArea + contentBox) preserving children/bounds.
-        val hadScrolled = nativeWidget.scrolledWindowPtr != null
-        if (hadScrolled) {
-            GtkRetainedContainerSupport.syncOverflowPolicy(this, OverflowBehavior.HIDDEN, OverflowBehavior.HIDDEN)
-        }
-        val basePtr = nativeWidget.realGtkWidgetPtr ?: return
-        val detachedChildren = mutableListOf<COpaquePointer>()
-        var cur = Gtk4DynamicBindings.gtkWidgetGetFirstChild(basePtr)
-        while (cur != null) {
-            val next = Gtk4DynamicBindings.gtkWidgetGetNextSibling(cur)
-            Gtk4DynamicBindings.gtkWidgetUnparent(cur)
-            detachedChildren.add(cur)
-            cur = next
-        }
-        nativeWidget.realGtkWidgetPtr = null
-        val newPtr = GtkRetainedContainerSupport.materializeContainer(
-            host = this,
-            controller = controller,
-            isLayeredHost = false,
-            useSurfaceOverlay = true,
-            surfacePainter = painter
-        )
-        if (newPtr != null) {
-            val layoutBox = nativeWidget.containerLayoutBoxPtr ?: newPtr
-            for (c in detachedChildren) {
-                if (Gtk4DynamicBindings.gtkWidgetGetParent(c) == null) {
-                    Gtk4DynamicBindings.gtkWidgetInsertAfter(c, layoutBox, null)
-                }
-            }
-            GtkWidgetLifecycleBridge.swapLiveWidgetInParent(this, basePtr, newPtr)
-            if (hadScrolled) {
-                GtkRetainedContainerSupport.syncOverflowPolicy(this, overflowXState, overflowYState)
-            }
-        }
+        val bgDa = GtkWidgetLifecycleBridge.createDrawingSurfaceForPainter(nativeWidget, painter) ?: return
+        Gtk4DynamicBindings.gtkWidgetSetCanTarget(bgDa, false)
+        Gtk4DynamicBindings.gtkWidgetInsertAfter(bgDa, layoutBox, null)
+        nativeWidget.backgroundSurfacePtr = bgDa
+        GtkCustomLayoutManager.setFixedBackground(layoutBox, bgDa)
+        GtkCustomLayoutManager.requestRelayout(layoutBox)
+        Gtk4DynamicBindings.gtkWidgetQueueDraw(bgDa)
     }
 
     override fun onNativeOverflowPolicySynced(overflowX: OverflowBehavior, overflowY: OverflowBehavior) {

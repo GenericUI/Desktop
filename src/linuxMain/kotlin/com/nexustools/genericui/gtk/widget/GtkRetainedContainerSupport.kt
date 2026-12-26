@@ -132,50 +132,23 @@ object GtkRetainedContainerSupport {
         handle.realGtkWidgetPtr?.let { return it }
         if (!Gtk4DynamicBindings.ensureGtkInitialized()) return null
 
-        val rootPtr: COpaquePointer
-        val layoutChildHostPtr: COpaquePointer
+        val box = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0) ?: return null
         var fixedBgPtr: COpaquePointer? = null
-
-        if (isLayeredHost) {
-            val overlay = Gtk4DynamicBindings.gtkOverlayNew() ?: return null
-            if (useSurfaceOverlay && surfacePainter != null) {
-                val bgDa = GtkWidgetLifecycleBridge.createDrawingSurfaceForPainter(handle, surfacePainter)
-                if (bgDa != null) {
-                    Gtk4DynamicBindings.gtkWidgetSetCanTarget(bgDa, false)
-                    Gtk4DynamicBindings.gtkOverlaySetChild(overlay, bgDa)
-                    handle.backgroundSurfacePtr = bgDa
-                    fixedBgPtr = bgDa
-                }
-            }
-            GtkCustomLayoutManager.attachToContainer(host, overlay, controller, fixedBgPtr)
-            rootPtr = overlay
-            layoutChildHostPtr = overlay
-            handle.updateActiveGtkClassName("GtkOverlay")
-        } else if (useSurfaceOverlay && surfacePainter != null) {
-            val overlay = Gtk4DynamicBindings.gtkOverlayNew() ?: return null
+        if (useSurfaceOverlay && surfacePainter != null) {
             val bgDa = GtkWidgetLifecycleBridge.createDrawingSurfaceForPainter(handle, surfacePainter)
             if (bgDa != null) {
                 Gtk4DynamicBindings.gtkWidgetSetCanTarget(bgDa, false)
-                Gtk4DynamicBindings.gtkOverlaySetChild(overlay, bgDa)
+                Gtk4DynamicBindings.gtkWidgetInsertAfter(bgDa, box, null)
                 handle.backgroundSurfacePtr = bgDa
+                fixedBgPtr = bgDa
             }
-            val contentBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0)
-            if (contentBox == null) {
-                GtkCustomLayoutManager.attachToContainer(host, overlay, controller, bgDa)
-                rootPtr = overlay
-                layoutChildHostPtr = overlay
-            } else {
-                Gtk4DynamicBindings.gtkOverlayAddOverlay(overlay, contentBox)
-                GtkCustomLayoutManager.attachToContainer(host, contentBox, controller, null)
-                rootPtr = overlay
-                layoutChildHostPtr = contentBox
-            }
-        } else {
-            val box = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0) ?: return null
-            GtkCustomLayoutManager.attachToContainer(host, box, controller, null)
-            rootPtr = box
-            layoutChildHostPtr = box
         }
+        GtkCustomLayoutManager.attachToContainer(host, box, controller, fixedBgPtr)
+        if (isLayeredHost) {
+            handle.updateActiveGtkClassName("GtkOverlay")
+        }
+        val rootPtr = box
+        val layoutChildHostPtr = box
 
         handle.containerLayoutBoxPtr = layoutChildHostPtr
         GtkWidgetLifecycleBridge.attachControllersAndState(
@@ -212,7 +185,7 @@ object GtkRetainedContainerSupport {
         GtkCustomLayoutManager.syncChildrenZOrder(
             parentPtr = parentPtr,
             orderedChildren = host.getLogicalChildren().filterIsInstance<DesktopBaseNativeImpl<*>>(),
-            fixedFirstChildPtr = if (parentPtr == host.nativeWidget.realGtkWidgetPtr) host.nativeWidget.backgroundSurfacePtr else null
+            fixedFirstChildPtr = if (parentPtr == host.nativeWidget.containerLayoutBoxPtr) host.nativeWidget.backgroundSurfacePtr else null
         )
         GtkCustomLayoutManager.requestRelayout(parentPtr)
     }
@@ -266,8 +239,14 @@ object GtkRetainedContainerSupport {
                 binding = newBinding
                 handle.attributes["gtkOverflowBinding"] = newBinding
                 handle.scrolledWindowPtr = createdSw
-                GtkWidgetLifecycleBridge.swapLiveWidgetInParent(host, innerRoot, createdSw)
-                Gtk4DynamicBindings.gtkScrolledWindowSetChild(createdSw, innerRoot)
+                handle.containerLayoutBoxPtr = innerRoot
+                LinuxGlibGioBindings.objectRef(innerRoot)
+                try {
+                    GtkWidgetLifecycleBridge.swapLiveWidgetInParent(host, innerRoot, createdSw)
+                    Gtk4DynamicBindings.gtkScrolledWindowSetChild(createdSw, innerRoot)
+                } finally {
+                    LinuxGlibGioBindings.objectUnref(innerRoot)
+                }
 
                 val ref = StableRef.create(newBinding)
                 newBinding.signalRef = ref
@@ -299,8 +278,14 @@ object GtkRetainedContainerSupport {
                 binding.disposeSignals()
                 handle.attributes.remove("gtkOverflowBinding")
                 handle.scrolledWindowPtr = null
-                Gtk4DynamicBindings.gtkScrolledWindowSetChild(existingSw, null)
-                GtkWidgetLifecycleBridge.swapLiveWidgetInParent(host, existingSw, innerRoot)
+                handle.containerLayoutBoxPtr = innerRoot
+                LinuxGlibGioBindings.objectRef(innerRoot)
+                try {
+                    Gtk4DynamicBindings.gtkScrolledWindowSetChild(existingSw, null)
+                    GtkWidgetLifecycleBridge.swapLiveWidgetInParent(host, existingSw, innerRoot)
+                } finally {
+                    LinuxGlibGioBindings.objectUnref(innerRoot)
+                }
             }
             val livePtr = handle.realGtkWidgetPtr ?: return
             val shouldClip = overflowX != OverflowBehavior.VISIBLE || overflowY != OverflowBehavior.VISIBLE

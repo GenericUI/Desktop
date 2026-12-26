@@ -99,8 +99,11 @@ internal open class KdeScrollViewNativeImpl(
             if (child is DesktopBaseNativeImpl<*>) {
                 val pref = child.measureIntrinsicSize(contentW, null)
                 val cw = pref.width.toFloat().coerceAtLeast(contentW)
-                val ch = pref.height.toFloat().coerceAtLeast(1f)
+                val ch = maxOf(pref.height.toFloat(), height.coerceAtLeast(1f))
                 child.setBounds(Rect(0f, 0f, cw, ch))
+                if (child is com.nexustools.genericui.desktop.core.DesktopBaseContainerNativeImpl<*>) {
+                    child.layoutChildrenInBounds(cw, ch)
+                }
                 maxContentW = maxOf(maxContentW, cw)
                 maxContentH = maxOf(maxContentH, ch)
             }

@@ -522,6 +522,7 @@ object GtkWidgetLifecycleBridge {
         )
 
         val handle = impl.nativeWidget
+        handle.retainOwnedRootWidget(rootPtr)
         handle.realGtkWidgetPtr = rootPtr
         handle.focusTargetPtr = focusTargetPtr
         handle.attachedControllerMask = 0
@@ -633,7 +634,9 @@ object GtkWidgetLifecycleBridge {
     fun syncAllStoredState(impl: DesktopBaseNativeImpl<GtkWidgetHandle>) {
         val handle = impl.nativeWidget
         val ptr = handle.realGtkWidgetPtr ?: return
-        Gtk4DynamicBindings.gtkWidgetSetVisible(ptr, handle.visible)
+        if (handle.popoverPtr !== ptr) {
+            Gtk4DynamicBindings.gtkWidgetSetVisible(ptr, handle.visible)
+        }
         Gtk4DynamicBindings.gtkWidgetSetSensitive(ptr, handle.enabled)
         Gtk4DynamicBindings.gtkWidgetSetOpacity(ptr, impl.getOpacityInternal().toDouble())
         Gtk4DynamicBindings.gtkWidgetSetTooltipText(ptr, impl.getTooltipText())
@@ -710,7 +713,9 @@ object GtkWidgetLifecycleBridge {
     fun onVisibilityChanged(impl: DesktopBaseNativeImpl<GtkWidgetHandle>, visible: Boolean) {
         val handle = impl.nativeWidget
         val ptr = handle.realGtkWidgetPtr ?: return
-        Gtk4DynamicBindings.gtkWidgetSetVisible(ptr, visible)
+        if (handle.popoverPtr !== ptr) {
+            Gtk4DynamicBindings.gtkWidgetSetVisible(ptr, visible)
+        }
         Gtk4DynamicBindings.gtkWidgetSetCanTarget(ptr, !handle.pointerEventsNone && visible)
         requestParentRelayout(impl)
     }
@@ -822,10 +827,13 @@ object GtkWidgetLifecycleBridge {
             }
             Gtk4DynamicBindings.gtkWidgetInsertAfter(newPtr, parentPtr, prevSibling)
         }
+        handle.retainOwnedRootWidget(newPtr)
         handle.realGtkWidgetPtr = newPtr
         syncAllStoredState(impl)
-        val bounds = impl.getBounds()
+        val bounds = handle.bounds
         if (parentPtr != null && bounds.width > 0 && bounds.height > 0) {
+            Gtk4DynamicBindings.gtkWidgetMeasure(newPtr, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+            Gtk4DynamicBindings.gtkWidgetMeasure(newPtr, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, bounds.width.coerceAtLeast(1))
             Gtk4DynamicBindings.gtkWidgetSizeAllocate(newPtr, bounds.x, bounds.y, bounds.width, bounds.height, -1)
         }
         if (hadFocus && handle.isEffectivelyFocusable()) {
@@ -946,7 +954,7 @@ object GtkWidgetLifecycleBridge {
         if (handle === stopBeforeHandle) return true
         if (!includeMountedTitleBar && handle.attributes["mountedInTitleBar"] == true) return false
         val impl = handle.ownerImpl as? DesktopBaseNativeImpl<*>
-        val bounds = impl?.getBounds() ?: handle.bounds
+        val bounds = handle.bounds
         val w = bounds.width
         val h = bounds.height
         val visible = handle.visible
@@ -1068,8 +1076,7 @@ object GtkWidgetLifecycleBridge {
         var accY = 0
         var root: GtkWidgetHandle = target
         while (cur != null) {
-            val impl = (cur as? GtkWidgetHandle)?.ownerImpl as? DesktopBaseNativeImpl<*>
-            val b = impl?.getBounds() ?: cur.bounds
+            val b = cur.bounds
             val parent = cur.parentWidget
             if (parent == null && cur is GtkWidgetHandle) {
                 root = cur

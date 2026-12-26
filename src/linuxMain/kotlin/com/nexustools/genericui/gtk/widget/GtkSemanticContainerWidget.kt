@@ -46,7 +46,7 @@ object GtkSemanticContainerWidget {
         val semanticSpec = host.resolveSemanticSurfaceSpec(dark) ?: return
         val paintSpec = GtkSurfaceRenderHelper.fromSemanticSpec(
             spec = semanticSpec,
-            opacity = host.getOpacityInternal(),
+            opacity = if (host.nativeWidget.realGtkWidgetPtr != null) 1f else host.getOpacityInternal(),
             darkTheme = dark
         )
         GtkSurfaceRenderHelper.paintSurface(

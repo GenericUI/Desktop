@@ -91,6 +91,7 @@ internal class WindowsDockWorkspaceNativeImpl(
         fun placeArea(pos: DockPosition) {
             val area = dockAreas[pos] as? DesktopBaseNativeImpl<*> ?: return
             if (!area.isVisible() || area.isDisposed) return
+            if (area is DesktopBaseContainerNativeImpl<*> && area.getLogicalChildren().isEmpty()) return
             val collapsed = (dockAreas[pos]?.isCollapsed() == true)
             val pref = area.measureIntrinsicSize(w.toFloat(), h.toFloat())
             val rect = when (pos) {

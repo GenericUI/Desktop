@@ -5,11 +5,21 @@ package com.nexustools.genericui.kde
 import com.nexustools.genericui.component.layout.LayoutFactory
 import com.nexustools.genericui.core.GenericUI
 import com.nexustools.genericui.core.NativeFactory
+import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
 import com.nexustools.genericui.enums.system.BackendTarget
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.image.ImageLoader
+import com.nexustools.genericui.linux.LinuxBackendRuntimeHooks
+import kotlinx.cinterop.CFunction
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.invoke
+import kotlinx.cinterop.reinterpret
+import platform.posix.RTLD_NOW
+import platform.posix.dlopen
+import platform.posix.dlsym
 import com.nexustools.genericui.linux.LinuxClipboardService
 import com.nexustools.genericui.linux.LinuxGdkPixbufImageCodecNativeImpl
 import com.nexustools.genericui.linux.LinuxGioNetworkMonitorNativeImpl
@@ -105,11 +115,15 @@ class KdeNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsHeadlessWindowMode: Boolean = true
+
     override val supportsScreenWakeLock: Boolean = true
 
     override val supportsClipboardService: Boolean = true
 
     override val supportsSecureCredentialStore: Boolean = true
+
+    override val requiresUiThreadNativePeerLifecycle: Boolean = true
 
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         LinuxDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
@@ -130,6 +144,43 @@ class KdeNativeFactory : NativeFactory {
         )
     }
 
+    private var kdeScaleLookupResolved = false
+    private var fnQWidgetScreen: CPointer<CFunction<(COpaquePointer) -> COpaquePointer?>>? = null
+    private var fnQGuiPrimaryScreen: CPointer<CFunction<() -> COpaquePointer?>>? = null
+    private var fnQScreenDevicePixelRatio: CPointer<CFunction<(COpaquePointer) -> Double>>? = null
+
+    private fun resolveKdeDevicePixelRatio(widget: DesktopNativeWidget): Float {
+        val handle = widget as? KdeWidgetHandle ?: return 1.0f
+        val ptr = handle.qWidgetPtr ?: return 1.0f
+        if (!kdeScaleLookupResolved) {
+            kdeScaleLookupResolved = true
+            val widgetsLib = dlopen("libQt6Widgets.so.6", RTLD_NOW) ?: dlopen("libQt6Widgets.so", RTLD_NOW)
+            val guiLib = dlopen("libQt6Gui.so.6", RTLD_NOW) ?: dlopen("libQt6Gui.so", RTLD_NOW)
+            if (widgetsLib != null) {
+                fnQWidgetScreen = dlsym(widgetsLib, "_ZNK7QWidget6screenEv")?.reinterpret()
+            }
+            if (guiLib != null) {
+                fnQGuiPrimaryScreen = dlsym(guiLib, "_ZN15QGuiApplication13primaryScreenEv")?.reinterpret()
+                fnQScreenDevicePixelRatio = dlsym(guiLib, "_ZNK7QScreen16devicePixelRatioEv")?.reinterpret()
+            }
+        }
+        val screen = fnQWidgetScreen?.invoke(ptr) ?: fnQGuiPrimaryScreen?.invoke()
+        if (screen != null) {
+            val dpr = fnQScreenDevicePixelRatio?.invoke(screen) ?: 1.0
+            if (dpr.isFinite() && dpr > 0.0) return dpr.toFloat()
+        }
+        return 1.0f
+    }
+
+    private fun installLinuxRuntimeHooks() {
+        LinuxBackendRuntimeHooks.isInteractiveGuiActive = {
+            KdeApplicationNativeImpl.interactiveKdeGuiEnabled
+        }
+        LinuxBackendRuntimeHooks.resolveDevicePixelRatio = { widget ->
+            resolveKdeDevicePixelRatio(widget)
+        }
+    }
+
     init {
         configureKNodeRuntime(KNodeEventLoop.default)
         DesktopImageCodecHooks.install(backendName)
@@ -137,12 +188,14 @@ class KdeNativeFactory : NativeFactory {
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
             createInteractiveSurfaceDescriptor(role)
         }
+        installLinuxRuntimeHooks()
     }
 
     override fun createApplication(): ApplicationNativeImpl<*> {
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
             createInteractiveSurfaceDescriptor(role)
         }
+        installLinuxRuntimeHooks()
         return KdeApplicationNativeImpl()
     }
 
@@ -229,7 +282,12 @@ class KdeNativeFactory : NativeFactory {
             classPrefix = classPrefix
         )
 
-    override fun createSelect(): SelectNativeImpl<*> = KdeSelectNativeImpl()
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> = KdeSelectNativeImpl().apply {
+        if (editable) {
+            setAttribute("data-control-variant", "combobox")
+            setAttribute("data-allow-custom-input", "true")
+        }
+    }
 
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         KdeCheckboxNativeImpl(switchStyle = switchStyle, radioStyle = radioStyle)

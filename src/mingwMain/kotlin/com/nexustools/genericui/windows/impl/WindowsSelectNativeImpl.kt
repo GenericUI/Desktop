@@ -12,7 +12,10 @@ import com.nexustools.genericui.windows.Win32DwmUxThemeBridge
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.wcstr
 import platform.windows.CBN_EDITCHANGE
@@ -25,13 +28,29 @@ import platform.windows.CB_GETCURSEL
 import platform.windows.CB_RESETCONTENT
 import platform.windows.CB_SETITEMHEIGHT
 import platform.windows.CB_SETCURSEL
+import platform.windows.CreateSolidBrush
+import platform.windows.DT_END_ELLIPSIS
+import platform.windows.DT_LEFT
+import platform.windows.DT_NOPREFIX
+import platform.windows.DT_SINGLELINE
+import platform.windows.DT_VCENTER
+import platform.windows.DeleteObject
+import platform.windows.DrawFocusRect
+import platform.windows.DrawTextW
+import platform.windows.FillRect
+import platform.windows.FindWindowExW
 import platform.windows.HWND
 import platform.windows.IsWindow
+import platform.windows.RECT
+import platform.windows.SelectObject
 import platform.windows.SendMessageW
+import platform.windows.SetBkMode
+import platform.windows.SetTextColor
 import platform.windows.SetWindowPos
 import platform.windows.SWP_NOACTIVATE
 import platform.windows.SWP_NOMOVE
 import platform.windows.SWP_NOZORDER
+import platform.windows.TRANSPARENT
 import platform.windows.WS_CHILD
 import platform.windows.WS_CLIPSIBLINGS
 import platform.windows.WS_TABSTOP
@@ -125,8 +144,21 @@ internal class WindowsSelectNativeImpl(
         return if (isComboBoxVariant()) {
             base or CBS_DROPDOWN or CBS_AUTOHSCROLL
         } else {
-            base or CBS_DROPDOWNLIST
+            base or CBS_DROPDOWNLIST or CBS_OWNERDRAWFIXED_STYLE or CBS_HASSTRINGS_STYLE
         }
+    }
+
+    private fun applyEditableMarginsIfPresent(hwnd: HWND) {
+        if (!isComboBoxVariant() || IsWindow(hwnd) == 0) return
+        val editHwnd = FindWindowExW(hwnd, null, "Edit", null) ?: return
+        if (IsWindow(editHwnd) == 0) return
+        val margins = (EDIT_MARGIN_RIGHT_PX shl 16) or (EDIT_MARGIN_LEFT_PX and 0xFFFF)
+        SendMessageW(
+            editHwnd,
+            EM_SETMARGINS_MSG,
+            (EC_LEFTMARGIN_FLAG or EC_RIGHTMARGIN_FLAG).toULong(),
+            margins.toLong()
+        )
     }
 
     private fun wireCommands() {
@@ -145,6 +177,78 @@ internal class WindowsSelectNativeImpl(
                     }
                 }
             }
+        }
+        if (isComboBoxVariant()) {
+            nativeWidget.onMeasureItemCallback = null
+            nativeWidget.onDrawItemCallback = null
+            nativeWidget.hwnd?.let { applyEditableMarginsIfPresent(it) }
+            return
+        }
+        nativeWidget.onMeasureItemCallback = { misPtr ->
+            val mis = misPtr.pointed
+            val activeH = nativeWidget.bounds.height.takeIf { it > 6 } ?: nativeWidget.lastAppliedH.takeIf { it > 6 }
+            val layoutH = (activeH ?: 32).coerceAtLeast(24)
+            mis.itemHeight = if (mis.itemID == UInt.MAX_VALUE) {
+                (layoutH - 6).coerceAtLeast(16).toUInt()
+            } else {
+                DROPDOWN_ROW_HEIGHT_PX.toUInt()
+            }
+            1L
+        }
+        nativeWidget.onDrawItemCallback = { disPtr ->
+            val dis = disPtr.pointed
+            val hdc = dis.hDC
+            if (hdc != null) {
+                val isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
+                val isSelected = (dis.itemState and ODS_SELECTED_FLAG) != 0u
+                val isFocus = (dis.itemState and ODS_FOCUS_FLAG) != 0u
+                val isComboEdit = (dis.itemState and ODS_COMBOBOXEDIT_FLAG) != 0u
+                val isDisabled = (dis.itemState and ODS_DISABLED_FLAG) != 0u || !nativeWidget.effectiveEnabled
+
+                val bgRef = when {
+                    isSelected && !isComboEdit -> if (isDark) colorRefRgb(47, 94, 158) else colorRefRgb(0, 120, 212)
+                    isDark -> colorRefRgb(42, 42, 48)
+                    else -> colorRefRgb(255, 255, 255)
+                }
+                val fgRef = when {
+                    isDisabled -> if (isDark) colorRefRgb(120, 120, 128) else colorRefRgb(150, 150, 158)
+                    isSelected && !isComboEdit -> colorRefRgb(255, 255, 255)
+                    nativeWidget.hasCustomColors -> nativeWidget.fgColorRef
+                    isDark -> colorRefRgb(242, 242, 245)
+                    else -> colorRefRgb(20, 20, 24)
+                }
+
+                val bgBrush = CreateSolidBrush(bgRef)
+                if (bgBrush != null) {
+                    FillRect(hdc, dis.rcItem.ptr, bgBrush)
+                    DeleteObject(bgBrush)
+                }
+
+                val itemIdx = dis.itemID.toInt()
+                val text = if (itemIdx in optionsList.indices) optionsList[itemIdx].second else ""
+                if (text.isNotEmpty()) {
+                    val prevFont = nativeWidget.fontHandle?.let { SelectObject(hdc, it) }
+                    SetBkMode(hdc, TRANSPARENT)
+                    SetTextColor(hdc, fgRef)
+                    memScoped {
+                        val textRc = alloc<RECT>()
+                        textRc.left = dis.rcItem.left + ITEM_TEXT_PAD_X_PX
+                        textRc.top = dis.rcItem.top
+                        textRc.right = (dis.rcItem.right - ITEM_TEXT_PAD_X_PX).coerceAtLeast(textRc.left)
+                        textRc.bottom = dis.rcItem.bottom
+                        val drawFlags = (DT_SINGLELINE or DT_VCENTER or DT_LEFT or DT_END_ELLIPSIS or DT_NOPREFIX).toUInt()
+                        DrawTextW(hdc, text, text.length, textRc.ptr, drawFlags)
+                    }
+                    if (prevFont != null) {
+                        SelectObject(hdc, prevFont)
+                    }
+                }
+
+                if (isFocus && !isDisabled) {
+                    DrawFocusRect(hdc, dis.rcItem.ptr)
+                }
+            }
+            1L
         }
     }
 
@@ -262,8 +366,24 @@ internal class WindowsSelectNativeImpl(
         super.dispose()
     }
 
+    private fun colorRefRgb(r: Int, g: Int, b: Int): UInt =
+        (r.coerceIn(0, 255) or (g.coerceIn(0, 255) shl 8) or (b.coerceIn(0, 255) shl 16)).toUInt()
+
     private companion object {
         private const val CB_SETDROPPEDWIDTH_MSG: UInt = 0x0160u
         private const val CBS_NOINTEGRALHEIGHT_STYLE: Int = 0x0400
+        private const val CBS_OWNERDRAWFIXED_STYLE: Int = 0x0010
+        private const val CBS_HASSTRINGS_STYLE: Int = 0x0200
+        private const val EM_SETMARGINS_MSG: UInt = 0x00D3u
+        private const val EC_LEFTMARGIN_FLAG: Int = 0x0001
+        private const val EC_RIGHTMARGIN_FLAG: Int = 0x0002
+        private const val EDIT_MARGIN_LEFT_PX: Int = 8
+        private const val EDIT_MARGIN_RIGHT_PX: Int = 6
+        private const val ITEM_TEXT_PAD_X_PX: Int = 8
+        private const val DROPDOWN_ROW_HEIGHT_PX: Int = 28
+        private const val ODS_SELECTED_FLAG: UInt = 0x0001u
+        private const val ODS_DISABLED_FLAG: UInt = 0x0004u
+        private const val ODS_FOCUS_FLAG: UInt = 0x0010u
+        private const val ODS_COMBOBOXEDIT_FLAG: UInt = 0x1000u
     }
 }

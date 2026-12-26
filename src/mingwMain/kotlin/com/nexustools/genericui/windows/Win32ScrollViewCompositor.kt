@@ -376,8 +376,7 @@ object Win32ScrollViewCompositor {
                 if (c.effectiveEnabled &&
                     (c.dwStyle and WS_BORDER_L) == 0L &&
                     (c.dwExStyle and WS_EX_CLIENTEDGE_L) == 0L &&
-                    (c.dwStyle and SS_TYPEMASK_L) <= 2L &&
-                    !textOwner.getText().contains('&')
+                    (c.dwStyle and SS_TYPEMASK_L) <= 2L
                 ) {
                     KIND_STATIC_DIRECT
                 } else {
@@ -434,7 +433,7 @@ object Win32ScrollViewCompositor {
             return false
         }
         if (Win32LayeredStageHostHwnd.hasAnyStageHosts() &&
-            Win32LayeredStageHostHwnd.isDescendantOfStageHost(svHwnd)
+            Win32LayeredStageHostHwnd.hasActiveInteractiveStageAncestor(svHwnd)
         ) {
             return false
         }
@@ -676,50 +675,23 @@ object Win32ScrollViewCompositor {
         isDark: Boolean,
         fillTransparentBgRef: UInt? = null
     ) {
-        val textOwner = opHandle.ownerImpl as? DesktopTextNativeImpl<*> ?: return
-        val text = textOwner.getText()
+        val hwnd = opHandle.hwnd ?: return
         if (w <= 0 || h <= 0 || clipR <= clipL || clipB <= clipT) return
         SelectClipRgn(targetDc, null)
         IntersectClipRect(targetDc, clipL, clipT, clipR, clipB)
         try {
-            val rc = scratchStaticRc ?: nativeHeap.alloc<RECT>().also { scratchStaticRc = it }
-            rc.left = x
-            rc.top = y
-            rc.right = x + w
-            rc.bottom = y + h
-            if (!opHandle.isTransparentCtlColor) {
-                Win32ControlMessageRouter.obtainCachedSolidBrush(opHandle.bgColorRef)?.let { brush ->
-                    FillRect(targetDc, rc.ptr, brush)
-                }
-            } else if (fillTransparentBgRef != null) {
-                Win32ControlMessageRouter.obtainCachedSolidBrush(fillTransparentBgRef)?.let { brush ->
-                    FillRect(targetDc, rc.ptr, brush)
-                }
-            }
-            if (text.isNotEmpty()) {
-                val fgRef = if (opHandle.hasCustomColors) {
-                    opHandle.fgColorRef
-                } else if (isDark) {
-                    Win32DwmUxThemeBridge.colorRefRgb(242, 242, 245)
-                } else {
-                    Win32DwmUxThemeBridge.colorRefRgb(20, 20, 24)
-                }
-                val alignFlag = when ((opHandle.dwStyle and SS_TYPEMASK_L).toInt()) {
-                    1 -> DT_CENTER
-                    2 -> DT_RIGHT
-                    else -> DT_LEFT
-                }
-                val oldFont = opHandle.fontHandle?.let { SelectObject(targetDc, it) }
-                val prevBk = SetBkMode(targetDc, TRANSPARENT)
-                val prevColor = SetTextColor(targetDc, fgRef)
-                try {
-                    DrawTextW(targetDc, text, -1, rc.ptr, (alignFlag or DT_WORDBREAK or DT_NOPREFIX).toUInt())
-                } finally {
-                    if (prevColor != 0xFFFFFFFFu) SetTextColor(targetDc, prevColor)
-                    if (prevBk != 0) SetBkMode(targetDc, prevBk)
-                    if (oldFont != null) SelectObject(targetDc, oldFont)
-                }
-            }
+            Win32StaticTextRenderer.paintStaticTextToDc(
+                entry = opHandle,
+                hwnd = hwnd,
+                hdc = targetDc,
+                x = x,
+                y = y,
+                w = w,
+                h = h,
+                isDark = isDark,
+                fillTransparentBgRef = fillTransparentBgRef,
+                paintBackground = true
+            )
         } finally {
             SelectClipRgn(targetDc, null)
         }

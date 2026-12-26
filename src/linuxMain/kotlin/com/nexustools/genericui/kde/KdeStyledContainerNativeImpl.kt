@@ -11,7 +11,7 @@ import com.nexustools.genericui.desktop.widget.DesktopStyledContainerNativeImpl
 import com.nexustools.genericui.enums.bootstrap.FlexDirection
 import com.nexustools.genericui.enums.bootstrap.OverflowBehavior
 import com.nexustools.genericui.enums.css.CssDisplay
-import com.nexustools.genericui.enums.theme.ThemeMode
+import com.nexustools.genericui.enums.ui.ThemeMode
 import com.nexustools.genericui.enums.window.WindowState
 import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.geometry.Size
@@ -24,7 +24,6 @@ import com.nexustools.genericui.style.css.CssCursorValue
 import com.nexustools.genericui.style.css.CssFilter
 import com.nexustools.genericui.style.css.CssTransform
 import com.nexustools.genericui.style.gradient.Gradient.Gradient
-import com.nexustools.genericui.theme.SystemThemeDetector
 import com.nexustools.genericui.window.WindowChromeRole
 import kotlinx.cinterop.COpaquePointer
 import kotlin.math.roundToInt
@@ -136,14 +135,14 @@ internal open class KdeStyledContainerNativeImpl(
         val w = nativeWidget.bounds.width.coerceAtLeast(1)
         val h = nativeWidget.bounds.height.coerceAtLeast(1)
         val layout = LinuxTitleBarLayoutEngine.computeLayout(profile, Rect(0, 0, w, h), isCompact = true)
-        return LinuxTitleBarLayoutEngine.hitTestButton(layout, localX, localY)?.kind
+        return LinuxTitleBarLayoutEngine.hitTestButton(layout, localX.toInt(), localY.toInt())?.kind
     }
 
     private fun paintStyledContainer(widgetPtr: COpaquePointer, painter: COpaquePointer, w: Int, h: Int) {
         if (isOverlayWindowTitleBarRole()) {
             if (shouldCollapseOverlayTitleBar() || w <= 0 || h <= 0) return
             val winImpl = findAncestorWindowImpl()
-            val dark = SystemThemeDetector.resolveTheme(ThemeMode.AUTO) == ThemeMode.DARK
+            val dark = KdeApplicationNativeImpl.detectKdeSystemTheme() == ThemeMode.DARK
             val baseProfile = LinuxTitleBarProfileManager.currentProfile()
             val isMaximized = winImpl?.getWindowState() == WindowState.MAXIMIZED
             val isFocused = winImpl?.isFocusedState() ?: true
@@ -161,12 +160,12 @@ internal open class KdeStyledContainerNativeImpl(
                 barBounds = Rect(0, 0, w, h),
                 isCompact = true
             )
-            val canvas = KdeTitleBarCanvas(painter)
+            val canvas = KdePainterSupport.KdeTitleBarPainterCanvas(painter)
             LinuxTitleBarRenderer.render(
                 canvas = canvas,
                 profile = appearance.profile,
                 layout = layout,
-                title = winImpl?.getTitleInternal() ?: "",
+                title = winImpl?.getTitle() ?: "",
                 isActiveWindow = isFocused,
                 isMaximized = isMaximized
             )

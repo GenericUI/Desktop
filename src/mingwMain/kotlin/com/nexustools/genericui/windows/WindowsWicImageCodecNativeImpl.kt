@@ -39,6 +39,7 @@ import platform.windows.CLSCTX_INPROC_SERVER
 import platform.windows.COINIT_APARTMENTTHREADED
 import platform.windows.CoCreateInstance
 import platform.windows.CoInitializeEx
+import platform.windows.CoUninitialize
 import platform.windows.CreateStreamOnHGlobal
 import platform.windows.GMEM_MOVEABLE
 import platform.windows.GetHGlobalFromStream
@@ -359,19 +360,26 @@ class WindowsWicImageCodecNativeImpl : DesktopLibJpegImageCodecImpl(
     private inline fun <T> withWicFactory(block: (COpaquePointer) -> T?): T? {
         val hrCo = CoInitializeEx(null, COINIT_APARTMENTTHREADED)
         if (hrCo < 0 && hrCo != RPC_E_CHANGED_MODE) return null
-        val factory = memScoped {
-            val clsid = alloc<GUID>()
-            fillGuid(clsid, 0xcacaf262u, 0x9370u, 0x4615u, 0xa1u, 0x3bu, 0x9fu, 0x55u, 0x39u, 0xdau, 0x4cu, 0x0au)
-            val iid = alloc<GUID>()
-            fillGuid(iid, 0xec5ec8a9u, 0xc395u, 0x4314u, 0x9cu, 0x77u, 0x54u, 0xd7u, 0xa9u, 0x35u, 0xffu, 0x70u)
-            val outPtr = alloc<COpaquePointerVar>()
-            val hr = CoCreateInstance(clsid.ptr, null, CLSCTX_INPROC_SERVER.toUInt(), iid.ptr, outPtr.ptr)
-            if (hr < 0) null else outPtr.value
-        } ?: return null
+        val shouldUninitialize = hrCo == 0 || hrCo == 1 // S_OK || S_FALSE
         return try {
-            block(factory)
+            val factory = memScoped {
+                val clsid = alloc<GUID>()
+                fillGuid(clsid, 0xcacaf262u, 0x9370u, 0x4615u, 0xa1u, 0x3bu, 0x9fu, 0x55u, 0x39u, 0xdau, 0x4cu, 0x0au)
+                val iid = alloc<GUID>()
+                fillGuid(iid, 0xec5ec8a9u, 0xc395u, 0x4314u, 0x9cu, 0x77u, 0x54u, 0xd7u, 0xa9u, 0x35u, 0xffu, 0x70u)
+                val outPtr = alloc<COpaquePointerVar>()
+                val hr = CoCreateInstance(clsid.ptr, null, CLSCTX_INPROC_SERVER.toUInt(), iid.ptr, outPtr.ptr)
+                if (hr < 0) null else outPtr.value
+            } ?: return null
+            try {
+                block(factory)
+            } finally {
+                comRelease(factory)
+            }
         } finally {
-            comRelease(factory)
+            if (shouldUninitialize) {
+                CoUninitialize()
+            }
         }
     }
 

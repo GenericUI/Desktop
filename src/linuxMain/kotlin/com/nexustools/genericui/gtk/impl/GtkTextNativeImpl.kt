@@ -125,6 +125,11 @@ internal class GtkTextNativeImpl(
 
         val rawText = getText()
         val color = LinuxStyledSurfaceHelper.resolveWidgetTextColor(nativeWidget) ?: computed?.textColor
+        val effectiveColor = color ?: if (com.nexustools.genericui.gtk.widget.GtkRetainedContainerSupport.resolveDarkTheme()) {
+            com.nexustools.genericui.style.color.RgbaColor(232, 234, 240, 255)
+        } else {
+            com.nexustools.genericui.style.color.RgbaColor(28, 32, 38, 255)
+        }
         val fontSizePx = resolvedFontSizePx()
         val isBold = resolvedFontWeight() >= 600
         val italic = computed?.fontStyle == CssFontStyle.ITALIC || (nativeWidget.attributes["italic"] as? Boolean == true)
@@ -141,9 +146,13 @@ internal class GtkTextNativeImpl(
         if (italic) attrs.append(" style=\"italic\"")
         if (underline) attrs.append(" underline=\"single\"")
         if (strike) attrs.append(" strikethrough=\"true\"")
-        if (color != null && color.a > 0) {
-            val hex = "#${hex2(color.r)}${hex2(color.g)}${hex2(color.b)}"
+        if (effectiveColor.a > 0) {
+            val hex = "#${hex2(effectiveColor.r)}${hex2(effectiveColor.g)}${hex2(effectiveColor.b)}"
             attrs.append(" foreground=\"$hex\"")
+            if (effectiveColor.a in 1..254) {
+                val fgAlpha = ((effectiveColor.a / 255f) * 65535f).roundToInt().coerceIn(1, 65535)
+                attrs.append(" fgalpha=\"$fgAlpha\"")
+            }
         }
 
         if (attrs.isNotEmpty()) {

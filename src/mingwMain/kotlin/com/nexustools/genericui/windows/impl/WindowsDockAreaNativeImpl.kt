@@ -56,8 +56,11 @@ internal class WindowsDockAreaNativeImpl(
     private fun resolveDockAreaSurfaceBg(dark: Boolean): RgbaColor =
         if (dark) RgbaColor(30, 32, 38) else RgbaColor(244, 246, 249)
 
+    private var currentPosition: DockPosition = DockPosition.LEFT
+
     override fun setPosition(position: DockPosition) {
         super.setPosition(position)
+        currentPosition = position
         val flex = if (position == DockPosition.TOP || position == DockPosition.BOTTOM) {
             FlexDirection.ROW
         } else {
@@ -72,8 +75,28 @@ internal class WindowsDockAreaNativeImpl(
         Win32RetainedControlSupport.onVisibilityChanged(nativeWidget, isVisible() && !collapsed)
     }
 
-    override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size =
-        if (collapsedState) Size(28, 28) else Size(240, 200)
+    override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
+        if (collapsedState) return Size(28, 28)
+        val visibleChildren = getLogicalChildren().filter { it.isVisible() }
+        if (visibleChildren.isEmpty()) return Size(0, 0)
+        val gap = 4
+        val isHorizontal = (currentPosition == DockPosition.TOP || currentPosition == DockPosition.BOTTOM)
+        var totalW = 0
+        var totalH = 0
+        for ((idx, child) in visibleChildren.withIndex()) {
+            val sz = (child as? com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>)
+                ?.measureIntrinsicSize(maxWidth, maxHeight)
+                ?: Size(child.getBounds().width, child.getBounds().height)
+            if (isHorizontal) {
+                totalW += sz.width + if (idx > 0) gap else 0
+                if (sz.height > totalH) totalH = sz.height
+            } else {
+                if (sz.width > totalW) totalW = sz.width
+                totalH += sz.height + if (idx > 0) gap else 0
+            }
+        }
+        return Size(totalW, totalH)
+    }
 
     override fun onChildAddedNative(childImpl: NativeImpl<*>, index: Int) {
         Win32RetainedControlSupport.onContainerChildAdded(this, nativeWidget, childImpl)

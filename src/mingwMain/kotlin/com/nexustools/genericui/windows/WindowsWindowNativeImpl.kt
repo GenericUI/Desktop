@@ -422,16 +422,25 @@ class WindowsWindowNativeImpl : DesktopWindowNativeImpl<Win32HwndHandle>(
             nativeWidget.dwStyle = nativeWidget.dwStyle and Win32HwndHandle.WS_VISIBLE.inv()
         }
         Win32ControlMessageRouter.applyVisibility(nativeWidget, visible)
-        if ((hasShownNativeWindow && WindowsApplicationNativeImpl.interactiveWin32GuiEnabled) ||
-            Win32NativeWindowHost.hasWindow(this)
+        if (!isHeadlessMode &&
+            ((hasShownNativeWindow && WindowsApplicationNativeImpl.interactiveWin32GuiEnabled) ||
+                Win32NativeWindowHost.hasWindow(this))
         ) {
             Win32NativeWindowHost.setWindowVisible(this, visible)
+        } else if (isHeadlessMode && Win32NativeWindowHost.hasWindow(this)) {
+            Win32NativeWindowHost.setWindowVisible(this, false)
         }
     }
 
     override fun showWindow() {
         hasShownNativeWindow = true
         val visible = isVisible()
+        if (isHeadlessMode) {
+            if (Win32NativeWindowHost.hasWindow(this)) {
+                Win32NativeWindowHost.setWindowVisible(this, false)
+            }
+            return
+        }
         if (WindowsApplicationNativeImpl.interactiveWin32GuiEnabled) {
             Win32NativeWindowHost.createAndShowWin32Window(this, startHidden = !visible)
         }

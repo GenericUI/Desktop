@@ -43,12 +43,13 @@ internal object GtkBadgeWidget {
         } else {
             (if (allowAesthetics) computed?.borderRadius?.topLeft?.resolvePx() else null) ?: 6f
         }
+        val paintOpacity = if (handle.realGtkWidgetPtr != null) 1f else impl.getOpacityInternal()
         val spec = GtkSurfacePaintSpec(
             backgroundColor = bg,
             borderColor = if (allowAesthetics) computed?.borderColor else null,
             borderWidthPx = if (allowAesthetics) computed?.borderWidth?.top?.resolvePx() ?: 0f else 0f,
             fallbackRadiusPx = radius,
-            opacity = impl.getOpacityInternal(),
+            opacity = paintOpacity,
             darkTheme = dark
         )
         GtkSurfaceRenderHelper.paintSurface(cr, width, height, spec)
@@ -70,7 +71,7 @@ internal object GtkBadgeWidget {
                 fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD,
                 align = Gtk4DynamicBindings.PANGO_ALIGN_CENTER,
                 singleLine = true,
-                opacity = impl.getOpacityInternal()
+                opacity = paintOpacity
             )
         }
     }

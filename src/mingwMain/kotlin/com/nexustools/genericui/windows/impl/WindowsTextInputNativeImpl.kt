@@ -11,16 +11,22 @@ import com.nexustools.genericui.windows.Win32ControlMessageRouter
 import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32NativeWindowHost
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toLong
 import kotlinx.cinterop.wcstr
+import platform.windows.CreateSolidBrush
 import platform.windows.CreateWindowExW
 import platform.windows.DTN_DATETIMECHANGE
 import platform.windows.DTS_SHORTDATECENTURYFORMAT
 import platform.windows.DTS_TIMEFORMAT
+import platform.windows.DeleteObject
 import platform.windows.DestroyWindow
+import platform.windows.DefSubclassProc
 import platform.windows.EM_SETCUEBANNER
 import platform.windows.EM_SETPASSWORDCHAR
 import platform.windows.EM_SETREADONLY
@@ -32,11 +38,36 @@ import platform.windows.ES_NUMBER
 import platform.windows.ES_PASSWORD
 import platform.windows.ES_READONLY
 import platform.windows.ES_WANTRETURN
+import platform.windows.ExcludeClipRect
+import platform.windows.FillRect
+import platform.windows.FrameRect
 import platform.windows.GDT_VALID
+import platform.windows.GetDC
 import platform.windows.GetModuleHandleW
+import platform.windows.GetTextMetricsW
+import platform.windows.GetWindowDC
+import platform.windows.GetWindowRect
+import platform.windows.HDC
+import platform.windows.HDC__
+import platform.windows.HFONT__
+import platform.windows.HWND
 import platform.windows.IsWindow
+import platform.windows.NCCALCSIZE_PARAMS
 import platform.windows.NMDATETIMECHANGE
+import platform.windows.RECT
+import platform.windows.RDW_FRAME
+import platform.windows.RDW_INVALIDATE
+import platform.windows.RedrawWindow
+import platform.windows.ReleaseDC
+import platform.windows.SWP_FRAMECHANGED
+import platform.windows.SWP_NOACTIVATE
+import platform.windows.SWP_NOMOVE
+import platform.windows.SWP_NOSIZE
+import platform.windows.SWP_NOZORDER
+import platform.windows.SelectObject
 import platform.windows.SendMessageW
+import platform.windows.SetWindowPos
+import platform.windows.TEXTMETRICW
 import platform.windows.UDM_GETPOS32
 import platform.windows.UDM_SETBUDDY
 import platform.windows.UDM_SETPOS32
@@ -45,6 +76,7 @@ import platform.windows.UDS_ALIGNRIGHT
 import platform.windows.UDS_ARROWKEYS
 import platform.windows.UDS_SETBUDDYINT
 import platform.windows.VK_RETURN
+import platform.windows.WM_GETFONT
 import platform.windows.WM_KEYDOWN
 import platform.windows.WS_BORDER
 import platform.windows.WS_CHILD
@@ -67,6 +99,7 @@ internal class WindowsTextInputNativeImpl(
 ) : DesktopTextInputNativeImpl<Win32HwndHandle>(widget, multiline) {
 
     private var updating: Boolean = false
+    private var inFrameChangedSync: Boolean = false
 
     init {
         nativeWidget.attributes["nativeImpl"] = this
@@ -216,6 +249,10 @@ internal class WindowsTextInputNativeImpl(
             }
         }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
+        if (isEdit && kind != "textarea") {
+            applySingleLineEditMargins(hwnd)
+            triggerFrameChanged(hwnd)
+        }
     }
 
     private fun wireVariantCallbacks(kind: String) {
@@ -269,10 +306,54 @@ internal class WindowsTextInputNativeImpl(
                         }
                     }
                 }
-                nativeWidget.customMessageCallback = { _, msg, wParam, _ ->
-                    if (!multilineState && msg.toInt() == WM_KEYDOWN && (wParam and 0xFFFFuL).toInt() == VK_RETURN) {
+                nativeWidget.customMessageCallback = { hwnd, msg, wParam, lParam ->
+                    val msgInt = msg.toInt()
+                    val isSingleLineEdit = !multilineState && resolveVariantKind() != "textarea"
+                    if (isSingleLineEdit && msgInt == WM_KEYDOWN && (wParam and 0xFFFFuL).toInt() == VK_RETURN) {
                         onSubmitListener?.invoke(textValue)
                         0L
+                    } else if (isSingleLineEdit && msgInt == WM_NCCALCSIZE_MSG && lParam != 0L) {
+                        val rcPtr = if (wParam != 0uL) {
+                            lParam.toCPointer<NCCALCSIZE_PARAMS>()?.pointed?.rgrc
+                        } else {
+                            lParam.toCPointer<RECT>()
+                        }
+                        if (rcPtr != null) {
+                            val rc = rcPtr.pointed
+                            val border = BORDER_INSET_PX
+                            val windowH = (rc.bottom - rc.top).coerceAtLeast(0)
+                            val (topPad, bottomPad) = computeSingleLineEditVerticalPads(hwnd, windowH)
+                            rc.left += border
+                            rc.right = (rc.right - border).coerceAtLeast(rc.left)
+                            rc.top += border + topPad
+                            rc.bottom = (rc.bottom - border - bottomPad).coerceAtLeast(rc.top)
+                            0L
+                        } else {
+                            null
+                        }
+                    } else if (isSingleLineEdit && msgInt == WM_NCPAINT_MSG) {
+                        paintSingleLineEditNonClient(hwnd)
+                        0L
+                    } else if (isSingleLineEdit && (msgInt == WM_SETFONT_MSG || msgInt == WM_THEMECHANGED_MSG)) {
+                        val res = DefSubclassProc(hwnd, msg, wParam, lParam)
+                        if (!inFrameChangedSync) {
+                            inFrameChangedSync = true
+                            try {
+                                applySingleLineEditMargins(hwnd)
+                                triggerFrameChanged(hwnd)
+                                RedrawWindow(hwnd, null, null, (RDW_FRAME or RDW_INVALIDATE).toUInt())
+                            } finally {
+                                inFrameChangedSync = false
+                            }
+                        }
+                        res
+                    } else if (isSingleLineEdit && msgInt == WM_PRINT_MSG && (lParam and PRF_NONCLIENT_FLAG) != 0L) {
+                        val res = DefSubclassProc(hwnd, msg, wParam, lParam)
+                        val targetHdc = wParam.toLong().toCPointer<HDC__>()
+                        if (targetHdc != null) {
+                            paintSingleLineEditNonClientToDc(hwnd, targetHdc)
+                        }
+                        res
                     } else {
                         null
                     }
@@ -286,6 +367,117 @@ internal class WindowsTextInputNativeImpl(
         if (nativeWidget.actualWin32ClassName != "Edit") return
         memScoped {
             SendMessageW(hwnd, EM_SETCUEBANNER.toUInt(), 1uL, placeholderText.wcstr.ptr.toLong())
+        }
+    }
+
+    private fun applySingleLineEditMargins(hwnd: HWND) {
+        if (multilineState || nativeWidget.actualWin32ClassName != "Edit" || IsWindow(hwnd) == 0) return
+        val padding = getEffectivePaddingInsets()
+        val leftPx = if (padding.left > 0) padding.left else EDIT_MARGIN_LEFT_PX
+        val rightPx = if (padding.right > 0) padding.right else EDIT_MARGIN_RIGHT_PX
+        val margins = (rightPx shl 16) or (leftPx and 0xFFFF)
+        SendMessageW(
+            hwnd,
+            EM_SETMARGINS_MSG,
+            (EC_LEFTMARGIN_FLAG or EC_RIGHTMARGIN_FLAG).toULong(),
+            margins.toLong()
+        )
+    }
+
+    private fun triggerFrameChanged(hwnd: HWND) {
+        if (IsWindow(hwnd) == 0) return
+        SetWindowPos(
+            hwnd,
+            null,
+            0,
+            0,
+            0,
+            0,
+            (SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED).toUInt()
+        )
+    }
+
+    private fun measureSingleLineFontHeight(hwnd: HWND): Int {
+        val hdc = GetDC(hwnd) ?: return 16
+        return try {
+            val activeFont = nativeWidget.fontHandle
+                ?: SendMessageW(hwnd, WM_GETFONT.toUInt(), 0uL, 0L).takeIf { it != 0L }?.toCPointer<HFONT__>()
+            val prevFont = activeFont?.let { SelectObject(hdc, it) }
+            val lineH = memScoped {
+                val tm = alloc<TEXTMETRICW>()
+                if (GetTextMetricsW(hdc, tm.ptr) != 0) tm.tmHeight else 16
+            }
+            if (prevFont != null) {
+                SelectObject(hdc, prevFont)
+            }
+            lineH.coerceAtLeast(10)
+        } finally {
+            ReleaseDC(hwnd, hdc)
+        }
+    }
+
+    private fun computeSingleLineEditVerticalPads(hwnd: HWND, windowH: Int): Pair<Int, Int> {
+        val lineH = measureSingleLineFontHeight(hwnd)
+        val availH = (windowH - BORDER_INSET_PX * 2).coerceAtLeast(0)
+        val topPad = ((availH - lineH + 1) / 2).coerceAtLeast(0)
+        val bottomPad = (availH - lineH - topPad).coerceAtLeast(0)
+        return topPad to bottomPad
+    }
+
+    private fun paintSingleLineEditNonClient(hwnd: HWND) {
+        val hdc = GetWindowDC(hwnd) ?: return
+        try {
+            paintSingleLineEditNonClientToDc(hwnd, hdc)
+        } finally {
+            ReleaseDC(hwnd, hdc)
+        }
+    }
+
+    private fun paintSingleLineEditNonClientToDc(hwnd: HWND, hdc: HDC) {
+        memScoped {
+            val wRc = alloc<RECT>()
+            if (GetWindowRect(hwnd, wRc.ptr) == 0) return
+            val w = (wRc.right - wRc.left).coerceAtLeast(0)
+            val h = (wRc.bottom - wRc.top).coerceAtLeast(0)
+            if (w == 0 || h == 0) return
+
+            val border = BORDER_INSET_PX
+            val (topPad, bottomPad) = computeSingleLineEditVerticalPads(hwnd, h)
+
+            val fullRc = alloc<RECT>()
+            fullRc.left = 0
+            fullRc.top = 0
+            fullRc.right = w
+            fullRc.bottom = h
+
+            val dark = Win32NativeWindowHost.isEffectivelyDarkTheme()
+            val bgRef = if (nativeWidget.hasCustomColors && !nativeWidget.isTransparentCtlColor) {
+                nativeWidget.bgColorRef
+            } else if (dark) {
+                colorRefRgb(34, 34, 40)
+            } else {
+                colorRefRgb(255, 255, 255)
+            }
+            val borderRef = if (dark) colorRefRgb(78, 78, 90) else colorRefRgb(190, 194, 202)
+
+            // Exclude the inset client rect so we only paint the border & vertical padding band.
+            ExcludeClipRect(
+                hdc,
+                border,
+                border + topPad,
+                (w - border).coerceAtLeast(border),
+                (h - border - bottomPad).coerceAtLeast(border + topPad)
+            )
+            val bgBrush = CreateSolidBrush(bgRef)
+            if (bgBrush != null) {
+                FillRect(hdc, fullRc.ptr, bgBrush)
+                DeleteObject(bgBrush)
+            }
+            val borderBrush = CreateSolidBrush(borderRef)
+            if (borderBrush != null) {
+                FrameRect(hdc, fullRc.ptr, borderBrush)
+                DeleteObject(borderBrush)
+            }
         }
     }
 
@@ -375,6 +567,11 @@ internal class WindowsTextInputNativeImpl(
 
     override fun onNativeBoundsChanged(rect: Rect) {
         Win32RetainedControlSupport.onLeafBoundsChanged(nativeWidget, rect)
+        val hwnd = nativeWidget.hwnd
+        if (hwnd != null && !multilineState && resolveVariantKind() != "textarea") {
+            applySingleLineEditMargins(hwnd)
+            triggerFrameChanged(hwnd)
+        }
     }
 
     override fun onNativeVisibilityChanged(visible: Boolean) {
@@ -407,11 +604,34 @@ internal class WindowsTextInputNativeImpl(
 
     override fun onNativeStyleSynced() {
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = false)
+        val hwnd = nativeWidget.hwnd
+        if (hwnd != null && !multilineState && resolveVariantKind() != "textarea") {
+            applySingleLineEditMargins(hwnd)
+            triggerFrameChanged(hwnd)
+        }
     }
 
     override fun dispose() {
         InputFocusManager.setEditableInputFocused(false, this)
         Win32RetainedControlSupport.onDispose(nativeWidget)
         super.dispose()
+    }
+
+    private fun colorRefRgb(r: Int, g: Int, b: Int): UInt =
+        (r.coerceIn(0, 255) or (g.coerceIn(0, 255) shl 8) or (b.coerceIn(0, 255) shl 16)).toUInt()
+
+    private companion object {
+        private const val EM_SETMARGINS_MSG: UInt = 0x00D3u
+        private const val EC_LEFTMARGIN_FLAG: Int = 0x0001
+        private const val EC_RIGHTMARGIN_FLAG: Int = 0x0002
+        private const val EDIT_MARGIN_LEFT_PX: Int = 8
+        private const val EDIT_MARGIN_RIGHT_PX: Int = 6
+        private const val BORDER_INSET_PX: Int = 1
+        private const val WM_SETFONT_MSG: Int = 0x0030
+        private const val WM_NCCALCSIZE_MSG: Int = 0x0083
+        private const val WM_NCPAINT_MSG: Int = 0x0085
+        private const val WM_PRINT_MSG: Int = 0x0317
+        private const val WM_THEMECHANGED_MSG: Int = 0x031A
+        private const val PRF_NONCLIENT_FLAG: Long = 0x00000002L
     }
 }

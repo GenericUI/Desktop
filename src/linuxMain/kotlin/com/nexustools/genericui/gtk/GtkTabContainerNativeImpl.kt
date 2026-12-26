@@ -13,6 +13,7 @@ import com.nexustools.genericui.geometry.Size
 import com.nexustools.genericui.gtk.impl.GtkTabNativeImpl
 import com.nexustools.genericui.gtk.widget.GtkCustomLayoutManager
 import com.nexustools.genericui.gtk.widget.GtkWidgetLifecycleBridge
+import com.nexustools.genericui.linux.LinuxGlibGioBindings
 import com.nexustools.genericui.nativeimpl.tabs.TabNativeImpl
 import com.nexustools.genericui.style.css.CssTransform
 import kotlinx.cinterop.COpaquePointer
@@ -118,43 +119,53 @@ internal class GtkTabContainerNativeImpl(
         val strip = tabStripBoxPtr ?: return
         val stack = contentStackPtr ?: return
 
-        var stripChild = Gtk4DynamicBindings.gtkWidgetGetFirstChild(strip)
-        while (stripChild != null) {
-            val next = Gtk4DynamicBindings.gtkWidgetGetNextSibling(stripChild)
-            Gtk4DynamicBindings.gtkWidgetUnparent(stripChild)
-            stripChild = next
-        }
-
-        for ((_, pagePtr) in stackedPages.values) {
-            Gtk4DynamicBindings.gtkStackRemove(stack, pagePtr)
-        }
-        stackedPages.clear()
-
-        val count = tabTitles.size
-        for (i in 0 until count) {
-            val tabImpl = tabImpls.getOrNull(i)
-            wireTabCallbacks(tabImpl, i)
-            val tabHandle = tabImpl?.nativeWidget as? GtkWidgetHandle
-            val tabPtr = tabHandle?.ensureLiveWidgetPtr() ?: tabHandle?.realGtkWidgetPtr
-            if (tabPtr != null) {
-                GtkCustomLayoutManager.attachChildWidget(strip, tabPtr, null)
-            } else {
-                val fallbackBtn = Gtk4DynamicBindings.gtkButtonNewWithLabel(tabTitles[i])
-                if (fallbackBtn != null) {
-                    Gtk4DynamicBindings.gtkBoxAppend(strip, fallbackBtn)
-                }
+        val detachedRefs = ArrayList<COpaquePointer>()
+        try {
+            var stripChild = Gtk4DynamicBindings.gtkWidgetGetFirstChild(strip)
+            while (stripChild != null) {
+                val next = Gtk4DynamicBindings.gtkWidgetGetNextSibling(stripChild)
+                LinuxGlibGioBindings.objectRef(stripChild)?.let { detachedRefs.add(it) }
+                Gtk4DynamicBindings.gtkWidgetUnparent(stripChild)
+                stripChild = next
             }
 
-            val contentImpl = contentImpls.getOrNull(i)
-            val contentHandle = contentImpl?.nativeWidget as? GtkWidgetHandle
-            val pagePtr = contentHandle?.ensureLiveWidgetPtr() ?: contentHandle?.realGtkWidgetPtr
-            if (pagePtr != null) {
-                if (Gtk4DynamicBindings.gtkWidgetGetParent(pagePtr) != null) {
-                    Gtk4DynamicBindings.gtkWidgetUnparent(pagePtr)
+            for ((_, pagePtr) in stackedPages.values) {
+                LinuxGlibGioBindings.objectRef(pagePtr)?.let { detachedRefs.add(it) }
+                Gtk4DynamicBindings.gtkStackRemove(stack, pagePtr)
+            }
+            stackedPages.clear()
+
+            val count = tabTitles.size
+            for (i in 0 until count) {
+                val tabImpl = tabImpls.getOrNull(i)
+                wireTabCallbacks(tabImpl, i)
+                val tabHandle = tabImpl?.nativeWidget as? GtkWidgetHandle
+                val tabPtr = tabHandle?.ensureLiveWidgetPtr() ?: tabHandle?.realGtkWidgetPtr
+                if (tabPtr != null) {
+                    GtkCustomLayoutManager.attachChildWidget(strip, tabPtr, null)
+                } else {
+                    val fallbackBtn = Gtk4DynamicBindings.gtkButtonNewWithLabel(tabTitles[i])
+                    if (fallbackBtn != null) {
+                        Gtk4DynamicBindings.gtkBoxAppend(strip, fallbackBtn)
+                    }
                 }
-                val pageName = "tab_$i"
-                Gtk4DynamicBindings.gtkStackAddNamed(stack, pagePtr, pageName)
-                stackedPages[i] = pageName to pagePtr
+
+                val contentImpl = contentImpls.getOrNull(i)
+                val contentHandle = contentImpl?.nativeWidget as? GtkWidgetHandle
+                val pagePtr = contentHandle?.ensureLiveWidgetPtr() ?: contentHandle?.realGtkWidgetPtr
+                if (pagePtr != null) {
+                    if (Gtk4DynamicBindings.gtkWidgetGetParent(pagePtr) != null) {
+                        LinuxGlibGioBindings.objectRef(pagePtr)?.let { detachedRefs.add(it) }
+                        Gtk4DynamicBindings.gtkWidgetUnparent(pagePtr)
+                    }
+                    val pageName = "tab_$i"
+                    Gtk4DynamicBindings.gtkStackAddNamed(stack, pagePtr, pageName)
+                    stackedPages[i] = pageName to pagePtr
+                }
+            }
+        } finally {
+            for (ref in detachedRefs) {
+                LinuxGlibGioBindings.objectUnref(ref)
             }
         }
         syncVisibleStackPage()
@@ -188,9 +199,13 @@ internal class GtkTabContainerNativeImpl(
         }
 
         tabStripBoxPtr?.let {
+            Gtk4DynamicBindings.gtkWidgetMeasure(it, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+            Gtk4DynamicBindings.gtkWidgetMeasure(it, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, stripRect.width.coerceAtLeast(1))
             Gtk4DynamicBindings.gtkWidgetSizeAllocate(it, stripRect.x, stripRect.y, stripRect.width, stripRect.height, -1)
         }
         contentStackPtr?.let {
+            Gtk4DynamicBindings.gtkWidgetMeasure(it, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+            Gtk4DynamicBindings.gtkWidgetMeasure(it, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, contentRect.width.coerceAtLeast(1))
             Gtk4DynamicBindings.gtkWidgetSizeAllocate(it, contentRect.x, contentRect.y, contentRect.width, contentRect.height, -1)
         }
 
@@ -320,12 +335,18 @@ internal class GtkTabContainerNativeImpl(
                 if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL && forSize > 0) forSize.toFloat() else null,
                 null
             ) ?: Size(240, 180)
+            host?.tabStripBoxPtr?.let {
+                Gtk4DynamicBindings.gtkWidgetMeasure(it, orientation, forSize)
+            }
+            host?.contentStackPtr?.let {
+                Gtk4DynamicBindings.gtkWidgetMeasure(it, orientation, forSize)
+            }
             val v = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL) {
                 size.width
             } else {
                 size.height
             }
-            minPtr?.pointed?.value = v
+            minPtr?.pointed?.value = 0
             natPtr?.pointed?.value = v
             minBasePtr?.pointed?.value = -1
             natBasePtr?.pointed?.value = -1

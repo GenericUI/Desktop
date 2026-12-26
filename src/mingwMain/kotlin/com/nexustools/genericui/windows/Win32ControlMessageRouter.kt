@@ -85,6 +85,7 @@ import platform.windows.GetCapture
 import platform.windows.GetClientRect
 import platform.windows.GetClipBox
 import platform.windows.GetFocus
+import platform.windows.GetKeyState
 import platform.windows.GetModuleHandleW
 import platform.windows.GetParent
 import platform.windows.GetStockObject
@@ -133,6 +134,7 @@ import platform.windows.MK_MBUTTON
 import platform.windows.MK_RBUTTON
 import platform.windows.MK_SHIFT
 import platform.windows.MapWindowPoints
+import platform.windows.MEASUREITEMSTRUCT
 import platform.windows.NMCUSTOMDRAW
 import platform.windows.NMHDR
 import platform.windows.NM_CUSTOMDRAW
@@ -181,6 +183,9 @@ import platform.windows.TTM_DELTOOLW
 import platform.windows.TTM_UPDATETIPTEXTW
 import platform.windows.TrackMouseEvent
 import platform.windows.UINT
+import platform.windows.VK_LWIN
+import platform.windows.VK_MENU
+import platform.windows.VK_RWIN
 import platform.windows.ValidateRect
 import platform.windows.WNDCLASSEXW
 import platform.windows.WM_CHAR
@@ -202,6 +207,7 @@ import platform.windows.WM_LBUTTONDOWN
 import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_MBUTTONDOWN
 import platform.windows.WM_MBUTTONUP
+import platform.windows.WM_MEASUREITEM
 import platform.windows.WM_MENUCHAR
 import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
@@ -519,7 +525,9 @@ object Win32ControlMessageRouter {
             if (hoveredEntry === handle) hoveredEntry = null
             if (activePressEntry === handle) activePressEntry = null
             if (handle.tooltipHwnd != null) {
-                removeTooltipTool(oldHwnd)
+                removeTooltipTool(oldHwnd, handle.tooltipRegisteredParentHwnd)
+                handle.tooltipHwnd = null
+                handle.tooltipRegisteredParentHwnd = null
             }
         }
         oldParent?.let {
@@ -890,11 +898,23 @@ object Win32ControlMessageRouter {
         }
         if (hwReparented) {
             val oldStyle = GetWindowLongPtrW(hwnd, GWL_STYLE).toInt()
-            val baseStyle = (oldStyle and WS_POPUP.toInt().inv()) or WS_CHILD or WS_CLIPSIBLINGS
+            val nonClientMask = WS_POPUP.toInt() or
+                platform.windows.WS_CAPTION or
+                platform.windows.WS_THICKFRAME or
+                platform.windows.WS_SYSMENU or
+                platform.windows.WS_BORDER or
+                platform.windows.WS_DLGFRAME
+            val baseStyle = (oldStyle and nonClientMask.inv()) or WS_CHILD or WS_CLIPSIBLINGS
             val deferShowInScroll = deferShowInLayout && shouldShow
             val newStyle = if (deferShowInScroll) (baseStyle and WS_VISIBLE.inv()) else baseStyle
             if (newStyle != oldStyle) {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, newStyle.toLong())
+            }
+            val oldExStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).toInt()
+            val newExStyle = oldExStyle and platform.windows.WS_EX_TOOLWINDOW.inv()
+            if (newExStyle != oldExStyle) {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, newExStyle.toLong())
+                child.dwExStyle = newExStyle.toLong()
             }
             SetParent(hwnd, parentHwnd)
             child.parentHwnd = parentHwnd
@@ -911,7 +931,7 @@ object Win32ControlMessageRouter {
             } else {
                 Win32StyledWidgetHelper.invalidateSubtreeAndDirectSiblingsBackdropCache(child, parentHwnd)
             }
-            val frameStyleChanged = (oldStyle and WS_POPUP.toInt()) != 0 || (oldStyle and WS_CHILD) == 0
+            val frameStyleChanged = (oldStyle and nonClientMask) != 0 || (oldStyle and WS_CHILD) == 0 || newExStyle != oldExStyle
             if (frameStyleChanged) {
                 SetWindowPos(
                     hwnd,
@@ -1189,7 +1209,9 @@ object Win32ControlMessageRouter {
             if (handle.isNativeEditTarget) {
                 InputFocusManager.setEditableInputFocused(false, handle.ownerImpl ?: hwndKey)
             }
-            removeTooltipTool(hwnd)
+            removeTooltipTool(hwnd, handle.tooltipRegisteredParentHwnd)
+            handle.tooltipHwnd = null
+            handle.tooltipRegisteredParentHwnd = null
             if (hoveredEntry === handle) hoveredEntry = null
             if (activePressEntry === handle) activePressEntry = null
             if (IsWindow(hwnd) != 0) {
@@ -1536,6 +1558,12 @@ object Win32ControlMessageRouter {
                     }
                     if (!posChanged) flags = flags or SWP_NOMOVE.toUInt()
                     if (!sizeChanged) flags = flags or SWP_NOSIZE.toUInt()
+                    if (sizeChanged &&
+                        singleItem.handle.actualWin32ClassName == "Edit" &&
+                        (singleItem.handle.dwStyle and 0x0004L /* ES_MULTILINE */) == 0L
+                    ) {
+                        flags = flags or SWP_FRAMECHANGED.toUInt()
+                    }
                     if (singleItem.needsShow) {
                         flags = flags or SWP_SHOWWINDOW.toUInt()
                         syncCachedVisibleBit(singleItem.handle, true)
@@ -1605,6 +1633,12 @@ object Win32ControlMessageRouter {
                         }
                         if (!posChanged) flags = flags or SWP_NOMOVE.toUInt()
                         if (!sizeChanged) flags = flags or SWP_NOSIZE.toUInt()
+                        if (sizeChanged &&
+                            item.handle.actualWin32ClassName == "Edit" &&
+                            (item.handle.dwStyle and 0x0004L /* ES_MULTILINE */) == 0L
+                        ) {
+                            flags = flags or SWP_FRAMECHANGED.toUInt()
+                        }
                         if (item.needsShow) {
                             flags = flags or SWP_SHOWWINDOW.toUInt()
                             syncCachedVisibleBit(item.handle, true)
@@ -1965,8 +1999,8 @@ object Win32ControlMessageRouter {
         val mainW = (w - spinnerW).coerceAtLeast(0)
         val deferH = if (isCombo) maxOf(h, 260) else h
 
-        val changed = handle.lastAppliedX != x || handle.lastAppliedY != y ||
-            handle.lastAppliedW != mainW || handle.lastAppliedH != h
+        val sizeChanged = handle.lastAppliedW != mainW || handle.lastAppliedH != h
+        val changed = handle.lastAppliedX != x || handle.lastAppliedY != y || sizeChanged
         handle.lastAppliedX = x
         handle.lastAppliedY = y
         handle.lastAppliedW = mainW
@@ -1974,7 +2008,14 @@ object Win32ControlMessageRouter {
 
         if (changed) {
             Win32StyledWidgetHelper.invalidateSingleHwndBackdropCache(hwnd)
-            SetWindowPos(hwnd, null, x, y, mainW, deferH, SWP_NOZORDER.toUInt() or SWP_NOACTIVATE.toUInt())
+            var flags = SWP_NOZORDER.toUInt() or SWP_NOACTIVATE.toUInt()
+            if (sizeChanged &&
+                handle.actualWin32ClassName == "Edit" &&
+                (handle.dwStyle and 0x0004L /* ES_MULTILINE */) == 0L
+            ) {
+                flags = flags or SWP_FRAMECHANGED.toUInt()
+            }
+            SetWindowPos(hwnd, null, x, y, mainW, deferH, flags)
             if (buddy != null && IsWindow(buddy) != 0 && spinnerW > 0) {
                 SetWindowPos(
                     buddy,
@@ -2138,22 +2179,31 @@ object Win32ControlMessageRouter {
         if (IsWindow(hwnd) == 0) return
         val tt = ensureSharedTooltipHwnd() ?: return
         if (tooltip.isNullOrBlank()) {
-            removeTooltipTool(hwnd)
+            removeTooltipTool(hwnd, handle.tooltipRegisteredParentHwnd)
             handle.tooltipHwnd = null
+            handle.tooltipRegisteredParentHwnd = null
             return
         }
+        val ownerParent = handle.parentHwnd ?: hwnd
         memScoped {
             val ti = alloc<TTTOOLINFOW>()
             ti.cbSize = sizeOf<TTTOOLINFOW>().toUInt()
             ti.uFlags = TTF_IDISHWND.toUInt() or TTF_SUBCLASS.toUInt()
-            ti.hwnd = handle.parentHwnd ?: hwnd
+            ti.hwnd = ownerParent
             ti.uId = hwnd.toLong().toULong()
             ti.lpszText = tooltip.wcstr.ptr
             if (handle.tooltipHwnd == tt) {
-                SendMessageW(tt, TTM_UPDATETIPTEXTW.toUInt(), 0uL, ti.ptr.toLong())
+                if (handle.tooltipRegisteredParentHwnd != ownerParent) {
+                    removeTooltipTool(hwnd, handle.tooltipRegisteredParentHwnd)
+                    SendMessageW(tt, TTM_ADDTOOLW.toUInt(), 0uL, ti.ptr.toLong())
+                    handle.tooltipRegisteredParentHwnd = ownerParent
+                } else {
+                    SendMessageW(tt, TTM_UPDATETIPTEXTW.toUInt(), 0uL, ti.ptr.toLong())
+                }
             } else {
                 SendMessageW(tt, TTM_ADDTOOLW.toUInt(), 0uL, ti.ptr.toLong())
                 handle.tooltipHwnd = tt
+                handle.tooltipRegisteredParentHwnd = ownerParent
             }
         }
     }
@@ -2422,6 +2472,15 @@ object Win32ControlMessageRouter {
                 entry.onNotifyCallback?.invoke(nmhdr.pointed.code, nmhdr)
             }
 
+            WM_MEASUREITEM -> {
+                val mis = lParam.toCPointer<MEASUREITEMSTRUCT>() ?: return null
+                val ctlId = mis.pointed.CtlID.toInt()
+                val entry = entriesByHwnd.values.firstOrNull {
+                    it.controlId == ctlId && it.onMeasureItemCallback != null
+                } ?: return null
+                entry.onMeasureItemCallback?.invoke(mis)
+            }
+
             WM_DRAWITEM -> {
                 val dis = lParam.toCPointer<DRAWITEMSTRUCT>() ?: return null
                 val itemHwnd = dis.pointed.hwndItem ?: return null
@@ -2518,6 +2577,7 @@ object Win32ControlMessageRouter {
 
     internal fun shouldUseTransparentStageCtlColor(childHwnd: HWND, entry: Win32HwndHandle): Boolean {
         if (!Win32LayeredStageHostHwnd.hasAnyStageHosts()) return false
+        if (!Win32LayeredStageHostHwnd.hasActiveInteractiveStageAncestor(childHwnd)) return false
         val treeVer = DesktopNativeWidget.globalTreeMutationVersion
         val styleVer = DesktopNativeWidget.globalNonOverlayMutationVersion xor (Win32StyledWidgetHelper.ancestorBgCacheEpoch shl 32)
         if (entry.cachedTransparentStageTreeVer == treeVer && entry.cachedTransparentStageStyleVer == styleVer) {
@@ -3146,7 +3206,34 @@ object Win32ControlMessageRouter {
             }
 
             0x0318 /* WM_PRINTCLIENT */ -> {
-                if (!isCustomClass) return null
+                if (!isCustomClass) {
+                    if (entry?.actualWin32ClassName == "Static") {
+                        val hdc = wParam.toLong().toCPointer<HDC__>() ?: return 0L
+                        val isDark = Win32NativeWindowHost.isEffectivelyDarkTheme()
+                        memScoped {
+                            val rc = alloc<RECT>()
+                            GetClientRect(hwnd, rc.ptr)
+                            val w = (rc.right - rc.left).coerceAtLeast(0)
+                            val h = (rc.bottom - rc.top).coerceAtLeast(0)
+                            if (w > 0 && h > 0) {
+                                Win32StaticTextRenderer.paintStaticTextToDc(
+                                    entry = entry,
+                                    hwnd = hwnd,
+                                    hdc = hdc,
+                                    x = 0,
+                                    y = 0,
+                                    w = w,
+                                    h = h,
+                                    isDark = isDark,
+                                    fillTransparentBgRef = if (entry.isTransparentCtlColor && cachedControlPrintClientActive) cachedControlPrintClientBgRef else null,
+                                    paintBackground = true
+                                )
+                            }
+                        }
+                        return 1L
+                    }
+                    return null
+                }
                 if (cachedControlPrintClientActive && entry?.customPaintCallback == null) return 1L
                 val hdc = wParam.toLong().toCPointer<HDC__>() ?: return 0L
                 memScoped {
@@ -3231,7 +3318,17 @@ object Win32ControlMessageRouter {
                                                 isDark = isDark
                                             )
                                         }
-                                        DefSubclassProc(hwnd, 0x0318u /* WM_PRINTCLIENT */, hdc.toLong().toULong(), 0x00000004L /* PRF_CLIENT */)
+                                        Win32StaticTextRenderer.paintStaticTextToDc(
+                                            entry = entry,
+                                            hwnd = hwnd,
+                                            hdc = hdc,
+                                            x = 0,
+                                            y = 0,
+                                            w = w,
+                                            h = h,
+                                            isDark = isDark,
+                                            paintBackground = false
+                                        )
                                     }
                                 }
                             } finally {
@@ -3248,9 +3345,64 @@ object Win32ControlMessageRouter {
                             isDark = isDark,
                             isTransparentStage = isTransparentStage
                         ) { memDc ->
-                            DefSubclassProc(hwnd, 0x0318u /* WM_PRINTCLIENT */, memDc.toLong().toULong(), 0x00000004L /* PRF_CLIENT */)
+                            if (entry.actualWin32ClassName == "Static") {
+                                memScoped {
+                                    val rc = alloc<RECT>()
+                                    GetClientRect(hwnd, rc.ptr)
+                                    val w = (rc.right - rc.left).coerceAtLeast(0)
+                                    val h = (rc.bottom - rc.top).coerceAtLeast(0)
+                                    if (w > 0 && h > 0) {
+                                        Win32StaticTextRenderer.paintStaticTextToDc(
+                                            entry = entry,
+                                            hwnd = hwnd,
+                                            hdc = memDc,
+                                            x = 0,
+                                            y = 0,
+                                            w = w,
+                                            h = h,
+                                            isDark = isDark,
+                                            fillTransparentBgRef = if (entry.isTransparentCtlColor) cachedControlPrintClientBgRef else null,
+                                            paintBackground = true
+                                        )
+                                    }
+                                }
+                            } else {
+                                DefSubclassProc(hwnd, 0x0318u /* WM_PRINTCLIENT */, memDc.toLong().toULong(), 0x00000004L /* PRF_CLIENT */)
+                            }
                         }
                     ) {
+                        return 0L
+                    }
+                    if (entry != null && entry.actualWin32ClassName == "Static") {
+                        withCustomPaintStructs { ps, clipRc, rc ->
+                            val hdc = BeginPaint(hwnd, ps.ptr)
+                            try {
+                                if (hdc != null &&
+                                    ps.rcPaint.right > ps.rcPaint.left &&
+                                    ps.rcPaint.bottom > ps.rcPaint.top &&
+                                    GetClipBox(hdc, clipRc.ptr) != NULLREGION
+                                ) {
+                                    GetClientRect(hwnd, rc.ptr)
+                                    val w = (rc.right - rc.left).coerceAtLeast(0)
+                                    val h = (rc.bottom - rc.top).coerceAtLeast(0)
+                                    if (w > 0 && h > 0) {
+                                        Win32StaticTextRenderer.paintStaticTextToDc(
+                                            entry = entry,
+                                            hwnd = hwnd,
+                                            hdc = hdc,
+                                            x = 0,
+                                            y = 0,
+                                            w = w,
+                                            h = h,
+                                            isDark = isDark,
+                                            paintBackground = true
+                                        )
+                                    }
+                                }
+                            } finally {
+                                EndPaint(hwnd, ps.ptr)
+                            }
+                        }
                         return 0L
                     }
                     return null
@@ -4076,6 +4228,8 @@ object Win32ControlMessageRouter {
         }
     }
 
+    private fun isVkDown(vk: Int): Boolean = (GetKeyState(vk).toInt() and 0x8000) != 0
+
     private fun buildWheelEvent(hwnd: HWND, msgInt: Int, wParam: WPARAM, lParam: LPARAM): WheelEvent {
         val delta = ((wParam.toLong() ushr 16).toShort().toInt()) / 120f
         val screenX = (lParam and 0xFFFFL).toShort().toInt()
@@ -4089,13 +4243,17 @@ object Win32ControlMessageRouter {
         }
         val keys = (wParam and 0xFFFFuL).toInt()
         val isHorz = msgInt == Win32OverflowScrollController.WM_MOUSEHWHEEL_MSG
+        val stepPx = WheelEvent.DEFAULT_LINE_HEIGHT_PX * 3f
         return WheelEvent(
             x = clientPt.first.toFloat(),
             y = clientPt.second.toFloat(),
-            deltaX = if (isHorz) delta * 48f else 0f,
-            deltaY = if (isHorz) 0f else -delta * 48f,
+            deltaX = if (isHorz) delta * stepPx else 0f,
+            deltaY = if (isHorz) 0f else -delta * stepPx,
             shiftKey = (keys and MK_SHIFT) != 0,
-            ctrlKey = (keys and MK_CONTROL) != 0
+            ctrlKey = (keys and MK_CONTROL) != 0,
+            altKey = isVkDown(VK_MENU),
+            metaKey = isVkDown(VK_LWIN) || isVkDown(VK_RWIN),
+            deltaMode = WheelEvent.DeltaMode.PIXEL
         )
     }
 
@@ -4122,7 +4280,9 @@ object Win32ControlMessageRouter {
             button = button,
             buttonsMask = mask,
             shiftKey = (keys and MK_SHIFT) != 0,
-            ctrlKey = (keys and MK_CONTROL) != 0
+            ctrlKey = (keys and MK_CONTROL) != 0,
+            altKey = isVkDown(VK_MENU),
+            metaKey = isVkDown(VK_LWIN) || isVkDown(VK_RWIN)
         )
     }
 
@@ -4159,13 +4319,13 @@ object Win32ControlMessageRouter {
         return tt
     }
 
-    private fun removeTooltipTool(targetHwnd: HWND) {
+    private fun removeTooltipTool(targetHwnd: HWND, registeredParentHwnd: HWND? = null) {
         val tt = sharedTooltipHwnd ?: return
         if (IsWindow(tt) == 0) return
         memScoped {
             val ti = alloc<TTTOOLINFOW>()
             ti.cbSize = sizeOf<TTTOOLINFOW>().toUInt()
-            ti.hwnd = GetParent(targetHwnd) ?: targetHwnd
+            ti.hwnd = registeredParentHwnd ?: GetParent(targetHwnd) ?: targetHwnd
             ti.uId = targetHwnd.toLong().toULong()
             SendMessageW(tt, TTM_DELTOOLW.toUInt(), 0uL, ti.ptr.toLong())
         }

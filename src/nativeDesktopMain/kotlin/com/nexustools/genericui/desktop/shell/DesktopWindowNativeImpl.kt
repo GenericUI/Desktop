@@ -51,6 +51,14 @@ open class DesktopWindowNativeImpl<out W : DesktopNativeWidget>(
         get() = _ownedDialogWindows
 
     protected var windowTitle: String = ""
+    protected var headlessModeFlag: Boolean = false
+    override val isHeadlessMode: Boolean
+        get() = headlessModeFlag
+
+    override fun setHeadlessMode(headless: Boolean) {
+        headlessModeFlag = headless
+        nativeWidget.attributes["headless"] = headless.toString()
+    }
     protected var positionXState: Int = 0
     protected var positionYState: Int = 0
     protected var hasExplicitPositionState: Boolean = false

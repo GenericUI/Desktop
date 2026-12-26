@@ -72,6 +72,10 @@ class SwingNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsHeadlessWindowMode: Boolean = true
+
+    override val requiresUiThreadNativePeerLifecycle: Boolean = true
+
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         KNodeJvmRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
         JvmDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
@@ -164,7 +168,7 @@ class SwingNativeFactory : NativeFactory {
     override fun createTextInput(multiline: Boolean): TextInputNativeImpl<*> = SwingTextInputImpl(multiline)
     override fun createStyledTextInput(multiline: Boolean, classPrefix: String): StyledTextInputNativeImpl<*> =
         SwingStyledTextInputImpl(multiline, classPrefix)
-    override fun createSelect(): SelectNativeImpl<*> = SwingSelectImpl()
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> = SwingSelectImpl(editable = editable)
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> = SwingCheckboxImpl(switchStyle, radioStyle)
     override fun createRangeSlider(): RangeSliderNativeImpl<*> = SwingRangeSliderImpl()
 

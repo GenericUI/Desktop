@@ -9,12 +9,22 @@ import com.nexustools.genericui.geometry.Rect
 import com.nexustools.genericui.linux.LinuxClipboardService
 import com.nexustools.genericui.linux.LinuxScreenWakeLockNativeImpl
 import com.nexustools.genericui.linux.LinuxX11WindowHintsBridge
+import com.nexustools.genericui.desktop.core.DesktopNativeWidget
 import com.nexustools.genericui.desktop.image.DesktopImageCodecHooks
 import com.nexustools.genericui.desktop.layout.DesktopLayoutFactory
 import com.nexustools.genericui.enums.system.BackendTarget
+import com.nexustools.genericui.linux.LinuxBackendRuntimeHooks
 import com.nexustools.genericui.system.ClipboardService
 import com.nexustools.genericui.system.surface.SystemSurfaceHandleDescriptor
 import com.nexustools.genericui.system.surface.SystemSurfaceWidgetHooks
+import kotlinx.cinterop.CFunction
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.invoke
+import kotlinx.cinterop.reinterpret
+import platform.posix.RTLD_NOW
+import platform.posix.dlopen
+import platform.posix.dlsym
 import com.nexustools.genericui.nativeimpl.system.ScreenWakeLockNativeImpl
 import com.nexustools.genericui.nativeimpl.system.SecureCredentialStoreNativeImpl
 import com.nexustools.genericui.system.credential.LinuxSecretSecureCredentialStoreNativeImpl
@@ -136,11 +146,15 @@ class GtkNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsHeadlessWindowMode: Boolean = true
+
     override val supportsScreenWakeLock: Boolean = true
 
     override val supportsClipboardService: Boolean = true
 
     override val supportsSecureCredentialStore: Boolean = true
+
+    override val requiresUiThreadNativePeerLifecycle: Boolean = true
 
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         LinuxDesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
@@ -182,6 +196,32 @@ class GtkNativeFactory : NativeFactory {
         )
     }
 
+    private var gtkScaleLookupResolved = false
+    private var fnGtkWidgetGetScaleFactor: CPointer<CFunction<(COpaquePointer) -> Int>>? = null
+
+    private fun resolveGtkDevicePixelRatio(widget: DesktopNativeWidget): Float {
+        val handle = widget as? GtkWidgetHandle ?: return 1.0f
+        val ptr = handle.realGtkWidgetPtr ?: return 1.0f
+        if (!gtkScaleLookupResolved) {
+            gtkScaleLookupResolved = true
+            val lib = dlopen("libgtk-4.so.1", RTLD_NOW) ?: dlopen("libgtk-4.so", RTLD_NOW)
+            if (lib != null) {
+                fnGtkWidgetGetScaleFactor = dlsym(lib, "gtk_widget_get_scale_factor")?.reinterpret()
+            }
+        }
+        val scale = fnGtkWidgetGetScaleFactor?.invoke(ptr) ?: 1
+        return if (scale > 0) scale.toFloat() else 1.0f
+    }
+
+    private fun installLinuxRuntimeHooks() {
+        LinuxBackendRuntimeHooks.isInteractiveGuiActive = {
+            GtkApplicationNativeImpl.interactiveGtkGuiEnabled
+        }
+        LinuxBackendRuntimeHooks.resolveDevicePixelRatio = { widget ->
+            resolveGtkDevicePixelRatio(widget)
+        }
+    }
+
     init {
         configureKNodeRuntime(KNodeEventLoop.default)
         DesktopImageCodecHooks.install(backendName)
@@ -189,12 +229,14 @@ class GtkNativeFactory : NativeFactory {
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
             createInteractiveSurfaceDescriptor(role)
         }
+        installLinuxRuntimeHooks()
     }
 
     override fun createApplication(): ApplicationNativeImpl<*> {
         SystemSurfaceWidgetHooks.createInteractiveSurfaceHandle = { role ->
             createInteractiveSurfaceDescriptor(role)
         }
+        installLinuxRuntimeHooks()
         return GtkApplicationNativeImpl()
     }
 
@@ -290,8 +332,13 @@ class GtkNativeFactory : NativeFactory {
             classPrefix = classPrefix
         )
 
-    override fun createSelect(): SelectNativeImpl<*> =
-        GtkSelectNativeImpl(GtkWidgetHandle("GtkDropDown"))
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> =
+        GtkSelectNativeImpl(GtkWidgetHandle("GtkDropDown")).apply {
+            if (editable) {
+                setAttribute("data-control-variant", "combobox")
+                setAttribute("data-allow-custom-input", "true")
+            }
+        }
 
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         GtkCheckboxNativeImpl(

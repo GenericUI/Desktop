@@ -293,12 +293,16 @@ open class KdeCustomTitleBarWidget(
             } else {
                 fixedWidths[idx].coerceIn(16.coerceAtMost(availRight), availRight)
             }
-            val ch = if (impl is DesktopBaseContainerNativeImpl<*>) {
-                (slotH - 4).coerceAtLeast(24).coerceAtMost(slotH)
-            } else {
-                prefHeights[idx].coerceIn(16.coerceAtMost(slotH), slotH)
+            val ch = when {
+                triple.third && impl is DesktopBaseContainerNativeImpl<*> -> slotH
+                impl is DesktopBaseContainerNativeImpl<*> -> (slotH - 4).coerceAtLeast(24).coerceAtMost(slotH)
+                else -> prefHeights[idx].coerceIn(16.coerceAtMost(slotH), slotH)
             }
-            val cy = slotBounds.y + (slotH - ch) / 2
+            val cy = if (triple.third && impl is DesktopBaseContainerNativeImpl<*>) {
+                slotBounds.y
+            } else {
+                slotBounds.y + (slotH - ch) / 2
+            }
             impl.setBounds(Rect(cursorX, cy, cw, ch))
             if (impl is DesktopBaseContainerNativeImpl<*>) {
                 impl.layoutChildrenInBounds(cw.toFloat(), ch.toFloat())

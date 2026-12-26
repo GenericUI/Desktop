@@ -268,21 +268,21 @@ class GtkWindowNativeImpl : DesktopWindowNativeImpl<GtkWidgetHandle>(
 
     override fun showWindow() {
         super.showWindow()
-        if (isVisible() && !nativeWidget.attributes.containsKey("focused")) {
+        if (isVisible() && !isHeadlessMode && !nativeWidget.attributes.containsKey("focused")) {
             setFocusedState(true)
         }
         if (!activeWindows.contains(this)) {
             activeWindows.add(this)
         }
-        if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled && isVisible()) {
+        if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled && isVisible() && !isHeadlessMode) {
             GtkNativeWindowHost.presentWindow(this)
         }
     }
 
     override fun setVisible(visible: Boolean) {
         super.setVisible(visible)
-        if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled) {
-            GtkNativeWindowHost.syncWindowVisibility(this, visible)
+        if (GtkApplicationNativeImpl.interactiveGtkGuiEnabled && (!isHeadlessMode || !visible)) {
+            GtkNativeWindowHost.syncWindowVisibility(this, visible && !isHeadlessMode)
         }
     }
 

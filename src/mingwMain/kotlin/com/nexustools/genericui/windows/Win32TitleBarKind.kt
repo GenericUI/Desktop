@@ -47,7 +47,7 @@ enum class Win32TitleBarKind(
         isTopLevelNonClientFrame = true,
         usesSmallCaptionMetrics = false,
         defaultMinHeightPx = 32,
-        defaultMaxHeightPx = 40,
+        defaultMaxHeightPx = 44,
         defaultFallbackHeightPx = 34,
         defaultCaptionButtonWidthPx = 46,
         defaultGlyphSizePx = 10,

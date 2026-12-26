@@ -136,20 +136,33 @@ object LinuxOverlayTitleBarResolver {
                     buttonLayout = null
                 )
             }
-            LinuxTitleBarThemeFamily.MARCO -> {
+            LinuxTitleBarThemeFamily.MARCO_THEME -> {
                 LinuxThemePaletteCatalog.resolveMarcoProfile(
                     themeName = profile.themeName,
+                    buttonLayout = null
+                ) ?: LinuxThemePaletteCatalog.resolveLibadwaitaProfile(
                     isDark = targetIsDark,
+                    accentKey = profile.accentKey,
+                    portalAccent = profile.palette.accentColor,
                     buttonLayout = null
                 )
             }
-            LinuxTitleBarThemeFamily.XFWM4 -> {
-                LinuxThemePaletteCatalog.resolveXfwm4Profile(
-                    themeName = profile.themeName,
-                    isDark = targetIsDark,
-                    buttonLayout = null,
-                    assets = profile.xfwm4Assets
-                )
+            LinuxTitleBarThemeFamily.XFWM4_THEME -> {
+                val assets = profile.xfwm4Assets
+                if (assets != null) {
+                    LinuxThemePaletteCatalog.resolveXfwm4Profile(
+                        themeName = profile.themeName,
+                        assets = assets,
+                        buttonLayout = null
+                    )
+                } else {
+                    LinuxThemePaletteCatalog.resolveLibadwaitaProfile(
+                        isDark = targetIsDark,
+                        accentKey = profile.accentKey,
+                        portalAccent = profile.palette.accentColor,
+                        buttonLayout = null
+                    )
+                }
             }
             else -> {
                 LinuxThemePaletteCatalog.resolveLibadwaitaProfile(

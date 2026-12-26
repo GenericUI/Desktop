@@ -63,11 +63,20 @@ internal open class GtkStyledButtonNativeImpl(
         return da
     }
 
+    private fun resolvedFontSizePx(
+        visuals: com.nexustools.genericui.style.css.StyledVisualSpec,
+        computed: com.nexustools.genericui.style.css.ComputedStyle?
+    ): Float = visuals.fontSizePx?.takeIf { it > 0f }
+        ?: computed?.fontSize?.resolvePx()?.takeIf { it > 0f }
+        ?: (nativeWidget.attributes["fontSizePx"] as? Float)?.takeIf { it > 0f }
+        ?: 14f
+
     private fun paintStyledButton(cr: COpaquePointer, width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         val dark = GtkRetainedContainerSupport.resolveDarkTheme()
         val visuals = resolveCurrentVisuals()
         val computed = getComputedStyle()
+        val paintOpacity = if (nativeWidget.realGtkWidgetPtr != null) 1f else (visuals.opacity ?: getOpacityInternal())
         GtkSurfaceRenderHelper.paintStyledWidgetSurface(
             impl = this,
             cr = cr,
@@ -75,7 +84,7 @@ internal open class GtkStyledButtonNativeImpl(
             height = height,
             visuals = visuals,
             cornerRadii = computed?.borderRadius,
-            opacity = visuals.opacity ?: getOpacityInternal(),
+            opacity = paintOpacity,
             focused = isFocusedState(),
             darkTheme = dark
         )
@@ -92,7 +101,7 @@ internal open class GtkStyledButtonNativeImpl(
         val rawIconBuf = if (hasImageSpec) decodedIconBuffer else null
         val iconSz = 16
         val gap = if (rawIconBuf != null && display.isNotEmpty()) 6.0 else 0.0
-        val fontSize = (nativeWidget.attributes["fontSizePx"] as? Float) ?: 14f
+        val fontSize = resolvedFontSizePx(visuals, computed)
         val textW = if (display.isNotEmpty()) {
             GtkSurfaceRenderHelper.measureTextSize(
                 text = display,
@@ -131,8 +140,10 @@ internal open class GtkStyledButtonNativeImpl(
             }
         }
         if (display.isNotEmpty()) {
-            val textX = if (rawIconBuf != null) contentStartX + iconW + gap else 6.0
-            val textWidthAvail = if (rawIconBuf != null) (width - textX - 6.0).coerceAtLeast(1.0) else (width - 12.0).coerceAtLeast(1.0)
+            val isShortIcon = rawIconBuf == null && display.length <= 2
+            val horizPad = if (isShortIcon) 1.0 else 6.0
+            val textX = if (rawIconBuf != null) contentStartX + iconW + gap else horizPad
+            val textWidthAvail = if (rawIconBuf != null) (width - textX - 6.0).coerceAtLeast(1.0) else (width - horizPad * 2.0).coerceAtLeast(1.0)
             val align = if (rawIconBuf != null) Gtk4DynamicBindings.PANGO_ALIGN_LEFT else Gtk4DynamicBindings.PANGO_ALIGN_CENTER
             GtkSurfaceRenderHelper.drawPangoText(
                 cr = cr,
@@ -146,7 +157,8 @@ internal open class GtkStyledButtonNativeImpl(
                 fontWeight = Gtk4DynamicBindings.PANGO_WEIGHT_SEMIBOLD,
                 align = align,
                 singleLine = true,
-                opacity = visuals.opacity ?: getOpacityInternal()
+                ellipsize = !isShortIcon,
+                opacity = paintOpacity
             )
         }
     }
@@ -199,7 +211,7 @@ internal open class GtkStyledButtonNativeImpl(
         } else {
             text
         }.ifEmpty { " " }
-        val fontSize = (nativeWidget.attributes["fontSizePx"] as? Float) ?: 14f
+        val fontSize = resolvedFontSizePx(visuals, getComputedStyle())
         val (tw, th) = GtkSurfaceRenderHelper.measureTextSize(
             text = display,
             fontSizePx = fontSize,

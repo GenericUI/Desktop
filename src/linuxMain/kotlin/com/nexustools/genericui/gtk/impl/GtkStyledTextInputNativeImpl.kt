@@ -163,6 +163,8 @@ internal open class GtkStyledTextInputNativeImpl(
             if (isMulti) Gtk4DynamicBindings.GTK_ALIGN_FILL else Gtk4DynamicBindings.GTK_ALIGN_CENTER
         )
         Gtk4DynamicBindings.gtkOverlayAddOverlay(overlay, editorContainer)
+        Gtk4DynamicBindings.gtkOverlaySetMeasureOverlay(overlay, editorContainer, true)
+        Gtk4DynamicBindings.gtkOverlaySetClipOverlay(overlay, editorContainer, true)
 
         val rootPtr = if (wantLabel && label != null) {
             val box = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 4) ?: overlay
@@ -293,7 +295,7 @@ internal open class GtkStyledTextInputNativeImpl(
             height = height,
             visuals = visuals,
             cornerRadii = computed?.borderRadius,
-            opacity = visuals.opacity ?: getOpacityInternal(),
+            opacity = if (nativeWidget.realGtkWidgetPtr != null) 1f else (visuals.opacity ?: getOpacityInternal()),
             focused = isFocusedState(),
             darkTheme = dark
         )

@@ -15,14 +15,19 @@ import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.SwingUtilities
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
 import javax.swing.event.PopupMenuEvent
 import javax.swing.event.PopupMenuListener
+import javax.swing.text.JTextComponent
 
 /**
  * Java Swing `JComboBox<String>` implementation of [SelectNativeImpl] with theme-contrast cell
  * rendering, scrollable popup bounds, and clean popup anchoring inside [Dialog] windows.
  */
-internal class SwingSelectImpl : SwingBaseNativeImpl(JComboBox<String>(), "form-select"), SelectNativeImpl<JComponent> {
+internal class SwingSelectImpl(
+    private val editable: Boolean = false
+) : SwingBaseNativeImpl(JComboBox<String>(), "form-select"), SelectNativeImpl<JComponent> {
     @Suppress("UNCHECKED_CAST")
     override val nativeWidget: JComboBox<String> get() = super.nativeWidget as JComboBox<String>
 
@@ -47,6 +52,15 @@ internal class SwingSelectImpl : SwingBaseNativeImpl(JComboBox<String>(), "form-
             }
         })
         nativeWidget.maximumRowCount = 10
+        nativeWidget.isEditable = editable
+        if (editable) {
+            val editorComponent = nativeWidget.editor?.editorComponent as? JTextComponent
+            editorComponent?.document?.addDocumentListener(object : DocumentListener {
+                override fun insertUpdate(e: DocumentEvent?) = notifyEditorText(editorComponent)
+                override fun removeUpdate(e: DocumentEvent?) = notifyEditorText(editorComponent)
+                override fun changedUpdate(e: DocumentEvent?) = notifyEditorText(editorComponent)
+            })
+        }
         nativeWidget.renderer = object : DefaultListCellRenderer() {
             override fun getListCellRendererComponent(
                 list: JList<*>?,
@@ -84,11 +98,27 @@ internal class SwingSelectImpl : SwingBaseNativeImpl(JComboBox<String>(), "form-
         nativeWidget.addActionListener {
             if (!isProgrammaticUpdate) {
                 val idx = nativeWidget.selectedIndex
-                val newVal = optionsList.getOrNull(idx)?.first
+                val newVal = if (idx >= 0) {
+                    optionsList.getOrNull(idx)?.first
+                } else if (editable) {
+                    nativeWidget.selectedItem?.toString()
+                } else {
+                    null
+                }
                 if (newVal != null && selectedVal != newVal) {
                     selectedVal = newVal
                     onSelectionChangedListener?.invoke(newVal)
                 }
+            }
+        }
+    }
+
+    private fun notifyEditorText(editor: JTextComponent) {
+        if (!isProgrammaticUpdate) {
+            val text = editor.text
+            if (selectedVal != text) {
+                selectedVal = text
+                onSelectionChangedListener?.invoke(text)
             }
         }
     }

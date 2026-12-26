@@ -65,12 +65,46 @@ internal class WindowsDockGroupNativeImpl(
         nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 
+    private var currentActivePanelIndex: Int = 0
+
     override fun setActivePanelIndex(index: Int) {
         super.setActivePanelIndex(index)
+        currentActivePanelIndex = index
         nativeWidget.hwnd?.let { InvalidateRect(it, null, 0) }
     }
 
-    override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size = Size(240, 200)
+    override fun measureIntrinsicSize(maxWidth: Float?, maxHeight: Float?): Size {
+        val visibleChildren = getLogicalChildren().filter { it.isVisible() }
+        if (visibleChildren.isEmpty()) return Size(0, 0)
+        val pad = 8
+        val gap = 4
+        var maxW = 0
+        var totalH = 0
+        if (groupModeState == DockGroupMode.TABS) {
+            val activeIdx = currentActivePanelIndex.coerceIn(0, visibleChildren.lastIndex)
+            val activeChild = visibleChildren[activeIdx]
+            val sz = (activeChild as? com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>)
+                ?.measureIntrinsicSize(
+                    maxWidth?.let { (it - pad).coerceAtLeast(1f) },
+                    maxHeight?.let { (it - pad).coerceAtLeast(1f) }
+                )
+                ?: Size(activeChild.getBounds().width, activeChild.getBounds().height)
+            maxW = sz.width
+            totalH = sz.height
+        } else {
+            for ((idx, child) in visibleChildren.withIndex()) {
+                val sz = (child as? com.nexustools.genericui.desktop.core.DesktopBaseNativeImpl<*>)
+                    ?.measureIntrinsicSize(
+                        maxWidth?.let { (it - pad).coerceAtLeast(1f) },
+                        maxHeight?.let { (it - pad).coerceAtLeast(1f) }
+                    )
+                    ?: Size(child.getBounds().width, child.getBounds().height)
+                if (sz.width > maxW) maxW = sz.width
+                totalH += sz.height + if (idx > 0) gap else 0
+            }
+        }
+        return Size(maxW + pad, totalH + pad)
+    }
 
     override fun onChildAddedNative(childImpl: NativeImpl<*>, index: Int) {
         Win32RetainedControlSupport.onContainerChildAdded(this, nativeWidget, childImpl)

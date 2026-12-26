@@ -19,6 +19,7 @@ import platform.windows.HWND
 import platform.windows.HWND__
 import platform.windows.LPARAM
 import platform.windows.LRESULT
+import platform.windows.MEASUREITEMSTRUCT
 import platform.windows.NMHDR
 import platform.windows.UINT
 import platform.windows.WPARAM
@@ -56,6 +57,9 @@ class Win32HwndHandle(
         internal set
 
     var tooltipHwnd: HWND? = null
+        internal set
+
+    var tooltipRegisteredParentHwnd: HWND? = null
         internal set
 
     var fontHandle: HFONT? = null
@@ -147,6 +151,7 @@ class Win32HwndHandle(
     internal var onCommandCallback: ((notifyCode: Int, wParam: WPARAM, lParam: LPARAM) -> Unit)? = null
     internal var onNotifyCallback: ((code: UInt, nmhdrPtr: kotlinx.cinterop.CPointer<NMHDR>) -> LRESULT?)? = null
     internal var onDrawItemCallback: ((disPtr: kotlinx.cinterop.CPointer<DRAWITEMSTRUCT>) -> LRESULT?)? = null
+    internal var onMeasureItemCallback: ((misPtr: kotlinx.cinterop.CPointer<MEASUREITEMSTRUCT>) -> LRESULT?)? = null
     internal var onScrollCallback: ((msg: UINT, wParam: WPARAM, lParam: LPARAM) -> Unit)? = null
     internal var onDpiChangedCallback: ((newDpi: Int) -> Unit)? = null
 

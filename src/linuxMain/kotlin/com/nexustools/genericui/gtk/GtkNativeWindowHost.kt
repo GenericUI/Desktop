@@ -115,6 +115,7 @@ object GtkNativeWindowHost {
 
     fun prepareEventLoop() {
         ensureAppInitialized()
+        GtkUiThreadDispatcherNativeImpl.activeInstance?.bindCurrentThreadAsUiThread()
     }
 
     internal fun ensureAppInitialized(): Boolean {
@@ -262,9 +263,8 @@ object GtkNativeWindowHost {
 
         val gtkWin = Gtk4DynamicBindings.gtkWindowNew() ?: return
         val rootVBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0)
-        val rootContentHost = Gtk4DynamicBindings.gtkOverlayNew()
         val contentLayoutBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0)
-        if (rootVBox == null || rootContentHost == null || contentLayoutBox == null) {
+        if (rootVBox == null || contentLayoutBox == null) {
             Gtk4DynamicBindings.gtkWindowDestroy(gtkWin)
             return
         }
@@ -274,10 +274,8 @@ object GtkNativeWindowHost {
         }
         if (surfaceBgDa != null) {
             Gtk4DynamicBindings.gtkWidgetSetCanTarget(surfaceBgDa, false)
-            Gtk4DynamicBindings.gtkOverlaySetChild(rootContentHost, surfaceBgDa)
+            Gtk4DynamicBindings.gtkWidgetInsertAfter(surfaceBgDa, contentLayoutBox, null)
         }
-        Gtk4DynamicBindings.gtkOverlayAddOverlay(rootContentHost, contentLayoutBox)
-        Gtk4DynamicBindings.gtkWidgetSetExpand(rootContentHost, hexpand = true, vexpand = true)
         Gtk4DynamicBindings.gtkWidgetSetExpand(contentLayoutBox, hexpand = true, vexpand = true)
 
         val titleBarWidget = GtkCustomTitleBarWidget(winImpl)
@@ -285,7 +283,7 @@ object GtkNativeWindowHost {
             Gtk4DynamicBindings.gtkWidgetSetExpand(tbPtr, hexpand = true, vexpand = false)
             Gtk4DynamicBindings.gtkBoxAppend(rootVBox, tbPtr)
         }
-        Gtk4DynamicBindings.gtkBoxAppend(rootVBox, rootContentHost)
+        Gtk4DynamicBindings.gtkBoxAppend(rootVBox, contentLayoutBox)
 
         Gtk4DynamicBindings.gtkWindowSetTitlebar(gtkWin, null)
         Gtk4DynamicBindings.gtkWindowSetDecorated(gtkWin, !undecorated && !useCustomLinuxTitleBar)
@@ -301,7 +299,7 @@ object GtkNativeWindowHost {
             windowKey = key,
             gtkWindow = gtkWin,
             rootVBox = rootVBox,
-            rootContentHost = rootContentHost,
+            rootContentHost = contentLayoutBox,
             contentLayoutBox = contentLayoutBox,
             titleBarWidget = titleBarWidget,
             surfaceBackgroundDa = surfaceBgDa,
@@ -327,7 +325,7 @@ object GtkNativeWindowHost {
         winImpl.nativeWidget.onBeforeLayoutAllocate = { w, h ->
             onContentLayoutAllocate(session, winImpl, w, h)
         }
-        GtkCustomLayoutManager.attachToContainer(winImpl, contentLayoutBox, controller)
+        GtkCustomLayoutManager.attachToContainer(winImpl, contentLayoutBox, controller, surfaceBgDa)
         for (child in winImpl.getLogicalChildren()) {
             GtkRetainedContainerSupport.attachChildWidgetIfRealized(winImpl, child)
         }
@@ -484,9 +482,8 @@ object GtkNativeWindowHost {
 
         val gtkWin = Gtk4DynamicBindings.gtkWindowNew() ?: return
         val rootVBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0)
-        val rootContentHost = Gtk4DynamicBindings.gtkOverlayNew()
         val contentLayoutBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0)
-        if (rootVBox == null || rootContentHost == null || contentLayoutBox == null) {
+        if (rootVBox == null || contentLayoutBox == null) {
             Gtk4DynamicBindings.gtkWindowDestroy(gtkWin)
             return
         }
@@ -499,12 +496,10 @@ object GtkNativeWindowHost {
         }
         if (surfaceBgDa != null) {
             Gtk4DynamicBindings.gtkWidgetSetCanTarget(surfaceBgDa, false)
-            Gtk4DynamicBindings.gtkOverlaySetChild(rootContentHost, surfaceBgDa)
+            Gtk4DynamicBindings.gtkWidgetInsertAfter(surfaceBgDa, contentLayoutBox, null)
         }
-        Gtk4DynamicBindings.gtkOverlayAddOverlay(rootContentHost, contentLayoutBox)
-        Gtk4DynamicBindings.gtkWidgetSetExpand(rootContentHost, hexpand = true, vexpand = true)
         Gtk4DynamicBindings.gtkWidgetSetExpand(contentLayoutBox, hexpand = true, vexpand = true)
-        Gtk4DynamicBindings.gtkBoxAppend(rootVBox, rootContentHost)
+        Gtk4DynamicBindings.gtkBoxAppend(rootVBox, contentLayoutBox)
 
         Gtk4DynamicBindings.gtkWindowSetDefaultSize(gtkWin, initW, initH)
         Gtk4DynamicBindings.gtkWindowSetTitle(gtkWin, dialogImpl.getTitle().ifBlank { "Dialog" })
@@ -524,7 +519,7 @@ object GtkNativeWindowHost {
             windowKey = key,
             gtkWindow = gtkWin,
             rootVBox = rootVBox,
-            rootContentHost = rootContentHost,
+            rootContentHost = contentLayoutBox,
             contentLayoutBox = contentLayoutBox,
             surfaceBackgroundDa = surfaceBgDa,
             dialogImpl = dialogImpl,
@@ -552,7 +547,7 @@ object GtkNativeWindowHost {
                 session.paintedFrameCount++
             }
         }
-        GtkCustomLayoutManager.attachToContainer(typedDlg, contentLayoutBox, dlgController)
+        GtkCustomLayoutManager.attachToContainer(typedDlg, contentLayoutBox, dlgController, surfaceBgDa)
         for (child in typedDlg.getLogicalChildren()) {
             GtkRetainedContainerSupport.attachChildWidgetIfRealized(typedDlg, child)
         }
@@ -837,57 +832,82 @@ object GtkNativeWindowHost {
         if (session.closed) return
 
         // Detach previously mounted root-vbox chrome bars safely before re-inserting in order.
-        session.mountedMenuBarPtr?.let { ptr ->
-            if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) == session.rootVBox) {
-                Gtk4DynamicBindings.gtkWidgetUnparent(ptr)
-            }
-            session.mountedMenuBarPtr = null
-        }
-        session.mountedNavBarPtr?.let { ptr ->
-            if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) == session.rootVBox) {
-                Gtk4DynamicBindings.gtkWidgetUnparent(ptr)
-            }
-            session.mountedNavBarPtr = null
-        }
-        session.mountedBottomNavPtr?.let { ptr ->
-            if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) == session.rootVBox) {
-                Gtk4DynamicBindings.gtkWidgetUnparent(ptr)
-            }
-            session.mountedBottomNavPtr = null
-        }
-
-        val embeddedMenu = winImpl.nativeWidget.attributes["embedMenuBarInTitleBar"] as? Boolean == true
-        val menuBarImpl = winImpl.nativeWidget.attributes["menuBar"] as? GtkMenuBarNativeImpl
-        if (menuBarImpl != null && !embeddedMenu && !winImpl.isFullscreen()) {
-            val mbPtr = menuBarImpl.nativeWidget.ensureLiveWidgetPtr()
-            if (mbPtr != null) {
-                if (Gtk4DynamicBindings.gtkWidgetGetParent(mbPtr) != null) {
-                    Gtk4DynamicBindings.gtkWidgetUnparent(mbPtr)
+        val detachedRefs = ArrayList<COpaquePointer>()
+        try {
+            session.mountedMenuBarPtr?.let { ptr ->
+                if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) == session.rootVBox) {
+                    LinuxGlibGioBindings.objectRef(ptr)?.let { detachedRefs.add(it) }
+                    Gtk4DynamicBindings.gtkWidgetUnparent(ptr)
                 }
-                Gtk4DynamicBindings.gtkWidgetSetExpand(mbPtr, hexpand = true, vexpand = false)
-                Gtk4DynamicBindings.gtkWidgetInsertBefore(mbPtr, session.rootVBox, session.rootContentHost)
-                session.mountedMenuBarPtr = mbPtr
+                session.mountedMenuBarPtr = null
             }
-        }
+            session.mountedNavBarPtr?.let { ptr ->
+                if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) == session.rootVBox) {
+                    LinuxGlibGioBindings.objectRef(ptr)?.let { detachedRefs.add(it) }
+                    Gtk4DynamicBindings.gtkWidgetUnparent(ptr)
+                }
+                session.mountedNavBarPtr = null
+            }
+            session.mountedBottomNavPtr?.let { ptr ->
+                if (Gtk4DynamicBindings.gtkWidgetGetParent(ptr) == session.rootVBox) {
+                    LinuxGlibGioBindings.objectRef(ptr)?.let { detachedRefs.add(it) }
+                    Gtk4DynamicBindings.gtkWidgetUnparent(ptr)
+                }
+                session.mountedBottomNavPtr = null
+            }
 
-        val navBarHandle = (winImpl.nativeWidget.attributes["navBar"] as? DesktopBaseNativeImpl<*>)?.nativeWidget as? GtkWidgetHandle
-        navBarHandle?.ensureLiveWidgetPtr()?.let { nbPtr ->
-            if (Gtk4DynamicBindings.gtkWidgetGetParent(nbPtr) != null) {
-                Gtk4DynamicBindings.gtkWidgetUnparent(nbPtr)
+            val embeddedMenu = winImpl.nativeWidget.attributes["embedMenuBarInTitleBar"] as? Boolean == true
+            val menuBarImpl = winImpl.nativeWidget.attributes["menuBar"] as? GtkMenuBarNativeImpl
+            if (menuBarImpl != null && !embeddedMenu && !winImpl.isFullscreen()) {
+                val mbPtr = menuBarImpl.nativeWidget.ensureLiveWidgetPtr()
+                if (mbPtr != null) {
+                    val reRef = LinuxGlibGioBindings.objectRef(mbPtr)
+                    try {
+                        if (Gtk4DynamicBindings.gtkWidgetGetParent(mbPtr) != null) {
+                            Gtk4DynamicBindings.gtkWidgetUnparent(mbPtr)
+                        }
+                        Gtk4DynamicBindings.gtkWidgetSetExpand(mbPtr, hexpand = true, vexpand = false)
+                        Gtk4DynamicBindings.gtkWidgetInsertBefore(mbPtr, session.rootVBox, session.rootContentHost)
+                        session.mountedMenuBarPtr = mbPtr
+                    } finally {
+                        LinuxGlibGioBindings.objectUnref(reRef)
+                    }
+                }
             }
-            Gtk4DynamicBindings.gtkWidgetSetExpand(nbPtr, hexpand = true, vexpand = false)
-            Gtk4DynamicBindings.gtkWidgetInsertBefore(nbPtr, session.rootVBox, session.rootContentHost)
-            session.mountedNavBarPtr = nbPtr
-        }
 
-        val bottomNavHandle = (winImpl.nativeWidget.attributes["bottomNav"] as? DesktopBaseNativeImpl<*>)?.nativeWidget as? GtkWidgetHandle
-        bottomNavHandle?.ensureLiveWidgetPtr()?.let { bnPtr ->
-            if (Gtk4DynamicBindings.gtkWidgetGetParent(bnPtr) != null) {
-                Gtk4DynamicBindings.gtkWidgetUnparent(bnPtr)
+            val navBarHandle = (winImpl.nativeWidget.attributes["navBar"] as? DesktopBaseNativeImpl<*>)?.nativeWidget as? GtkWidgetHandle
+            navBarHandle?.ensureLiveWidgetPtr()?.let { nbPtr ->
+                val reRef = LinuxGlibGioBindings.objectRef(nbPtr)
+                try {
+                    if (Gtk4DynamicBindings.gtkWidgetGetParent(nbPtr) != null) {
+                        Gtk4DynamicBindings.gtkWidgetUnparent(nbPtr)
+                    }
+                    Gtk4DynamicBindings.gtkWidgetSetExpand(nbPtr, hexpand = true, vexpand = false)
+                    Gtk4DynamicBindings.gtkWidgetInsertBefore(nbPtr, session.rootVBox, session.rootContentHost)
+                    session.mountedNavBarPtr = nbPtr
+                } finally {
+                    LinuxGlibGioBindings.objectUnref(reRef)
+                }
             }
-            Gtk4DynamicBindings.gtkWidgetSetExpand(bnPtr, hexpand = true, vexpand = false)
-            Gtk4DynamicBindings.gtkWidgetInsertAfter(bnPtr, session.rootVBox, session.rootContentHost)
-            session.mountedBottomNavPtr = bnPtr
+
+            val bottomNavHandle = (winImpl.nativeWidget.attributes["bottomNav"] as? DesktopBaseNativeImpl<*>)?.nativeWidget as? GtkWidgetHandle
+            bottomNavHandle?.ensureLiveWidgetPtr()?.let { bnPtr ->
+                val reRef = LinuxGlibGioBindings.objectRef(bnPtr)
+                try {
+                    if (Gtk4DynamicBindings.gtkWidgetGetParent(bnPtr) != null) {
+                        Gtk4DynamicBindings.gtkWidgetUnparent(bnPtr)
+                    }
+                    Gtk4DynamicBindings.gtkWidgetSetExpand(bnPtr, hexpand = true, vexpand = false)
+                    Gtk4DynamicBindings.gtkWidgetInsertAfter(bnPtr, session.rootVBox, session.rootContentHost)
+                    session.mountedBottomNavPtr = bnPtr
+                } finally {
+                    LinuxGlibGioBindings.objectUnref(reRef)
+                }
+            }
+        } finally {
+            for (ref in detachedRefs) {
+                LinuxGlibGioBindings.objectUnref(ref)
+            }
         }
     }
 

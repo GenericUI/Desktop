@@ -133,6 +133,7 @@ internal class KdeUiThreadDispatcherNativeImpl(
 
     override fun <T> runOnUiBlocking(block: () -> T): T {
         if (!isSplitThreadingEnabled || isOnUiThread()) {
+            drainUiQueueOnMain()
             return block()
         }
         var value: Any? = null

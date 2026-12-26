@@ -13,6 +13,7 @@ import com.nexustools.genericui.windows.Win32HwndHandle
 import com.nexustools.genericui.windows.Win32LayeredStageHostHwnd
 import com.nexustools.genericui.windows.Win32RetainedControlPaintCache
 import com.nexustools.genericui.windows.Win32RetainedControlSupport
+import com.nexustools.genericui.windows.Win32ScrollViewCompositor
 import platform.windows.GWL_STYLE
 import platform.windows.GetWindowLongPtrW
 import platform.windows.HFONT
@@ -54,6 +55,10 @@ internal class WindowsTextNativeImpl(
     private var lastMeasuredFont: HFONT? = null
     private var lastMeasuredMaxW: Float? = null
     private var lastMeasuredSize: Size? = null
+    private var lastPadLeft: Int = 0
+    private var lastPadTop: Int = 0
+    private var lastPadRight: Int = 0
+    private var lastPadBottom: Int = 0
 
     init {
         nativeWidget.attributes["nativeImpl"] = this
@@ -107,7 +112,7 @@ internal class WindowsTextNativeImpl(
     private fun resolveStyle(targetClass: String): Int = when (targetClass) {
         "GenericUIBadgeW" -> WS_CHILD or WS_VISIBLE or WS_CLIPSIBLINGS
         "SysLink" -> WS_CHILD or WS_VISIBLE or WS_TABSTOP or WS_CLIPSIBLINGS
-        else -> WS_CHILD or WS_VISIBLE or WS_CLIPSIBLINGS or SS_NOTIFY or resolveStaticAlignmentStyle()
+        else -> WS_CHILD or WS_VISIBLE or WS_CLIPSIBLINGS or SS_NOTIFY or SS_NOPREFIX_STYLE or resolveStaticAlignmentStyle()
     }
 
     private fun formatTextForClass(targetClass: String, text: String): String {
@@ -381,6 +386,24 @@ internal class WindowsTextNativeImpl(
     override fun onNativeStyleSynced() {
         syncControlClassIfNeeded()
         syncStaticTextAlignment()
+        val (vpW, vpH) = resolveViewportSizePx()
+        val pad = getEffectivePaddingInsets(vpW.toFloat(), vpH.toFloat())
+        val padChanged = pad.left != lastPadLeft ||
+            pad.top != lastPadTop ||
+            pad.right != lastPadRight ||
+            pad.bottom != lastPadBottom
+        if (padChanged) {
+            lastPadLeft = pad.left
+            lastPadTop = pad.top
+            lastPadRight = pad.right
+            lastPadBottom = pad.bottom
+            nativeWidget.selfVisualAttrVersion++
+            val hwnd = nativeWidget.hwnd
+            if (hwnd != null) {
+                Win32RetainedControlPaintCache.invalidate(hwnd)
+                Win32ScrollViewCompositor.invalidateLeafHwnd(hwnd)
+            }
+        }
         Win32RetainedControlSupport.onStyleSynced(this, nativeWidget, defaultTransparentBg = true)
     }
 
@@ -391,5 +414,6 @@ internal class WindowsTextNativeImpl(
 
     private companion object {
         private const val STN_CLICKED_CODE: Int = 0
+        private const val SS_NOPREFIX_STYLE: Int = 0x0080
     }
 }

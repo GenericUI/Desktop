@@ -532,12 +532,17 @@ object GtkWindowTitleBarController {
                 fixedW.coerceAtMost(rem)
             }
             val impl = w.attributes["nativeImpl"] as? DesktopBaseNativeImpl<*>
-            val h = if (impl is DesktopBaseContainerNativeImpl<*>) {
-                (slotBounds.height - 4).coerceAtLeast(24).coerceAtMost(slotBounds.height)
-            } else {
-                minOf(slotBounds.height - 4, 30).coerceAtLeast(20)
+            val h = when {
+                isExpanding && impl is DesktopBaseContainerNativeImpl<*> -> slotBounds.height
+                impl is DesktopBaseContainerNativeImpl<*> ->
+                    (slotBounds.height - 4).coerceAtLeast(24).coerceAtMost(slotBounds.height)
+                else -> minOf(slotBounds.height - 4, 30).coerceAtLeast(20)
             }
-            val y = slotBounds.y + ((slotBounds.height - h) / 2).coerceAtLeast(0)
+            val y = if (isExpanding && impl is DesktopBaseContainerNativeImpl<*>) {
+                slotBounds.y
+            } else {
+                slotBounds.y + ((slotBounds.height - h) / 2).coerceAtLeast(0)
+            }
             val rect = Rect(curX, y, itemW, h)
             impl?.setBounds(rect) ?: run { w.bounds = rect }
             if (impl is DesktopBaseContainerNativeImpl<*>) {

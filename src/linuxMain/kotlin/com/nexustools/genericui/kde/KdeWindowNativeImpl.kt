@@ -227,13 +227,6 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
     }
 
     internal fun syncTitleBarDerivedAttributes() {
-        var flags = if (isToolModalWindow) KdeDynamicBindings.WINDOW_TOOL else KdeDynamicBindings.WINDOW_WINDOW
-        if ((isUndecorated() || kdeCustomTitleBarActive) && !isFullscreen()) flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
-        if (alwaysOnTopFlag || alwaysOnTopOfOwner) flags = flags or KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT
-        nativeWidget.kdeWindowFlags = flags
-        nativeWidget.attributes["kdeWindowFlags"] = flags
-        nativeWidget.attributes["alwaysOnTop"] = alwaysOnTopFlag
-
         val profile = LinuxTitleBarProfileManager.currentProfile()
         val caps = getTitleCapabilities()
         val titleBar = activeTitleBar
@@ -241,6 +234,14 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
             profile.isReplicable && caps.supportsCustomTitleBar &&
             (titleBar?.customTitleBar == true)
         kdeCustomTitleBarActive = customActive
+
+        var flags = if (isToolModalWindow) KdeDynamicBindings.WINDOW_TOOL else KdeDynamicBindings.WINDOW_WINDOW
+        if ((isUndecorated() || customActive) && !isFullscreen()) flags = flags or KdeDynamicBindings.WINDOW_FRAMELESS_HINT
+        if (alwaysOnTopFlag || alwaysOnTopOfOwner) flags = flags or KdeDynamicBindings.WINDOW_STAYS_ON_TOP_HINT
+        nativeWidget.kdeWindowFlags = flags
+        nativeWidget.attributes["kdeWindowFlags"] = flags
+        nativeWidget.attributes["alwaysOnTop"] = alwaysOnTopFlag
+
         nativeWidget.attributes["kdeCustomTitleBarActive"] = customActive
         nativeWidget.attributes["kdeTitleBarProfile"] = profile.themeName
         nativeWidget.attributes["kdeHeaderBar"] = customActive
@@ -351,15 +352,15 @@ open class KdeWindowNativeImpl : DesktopWindowNativeImpl<KdeWidgetHandle>(
             activeWindows.add(this)
         }
         layoutWindowChromeAndChildren(currentWindowSize.width, currentWindowSize.height)
-        if (KdeApplicationNativeImpl.interactiveKdeGuiEnabled && isVisible()) {
+        if (KdeApplicationNativeImpl.interactiveKdeGuiEnabled && isVisible() && !isHeadlessMode) {
             KdeNativeWindowHost.presentWindow(this)
         }
     }
 
     override fun setVisible(visible: Boolean) {
         super.setVisible(visible)
-        if (KdeApplicationNativeImpl.interactiveKdeGuiEnabled) {
-            KdeNativeWindowHost.syncWindowVisibility(this, visible)
+        if (KdeApplicationNativeImpl.interactiveKdeGuiEnabled && (!isHeadlessMode || !visible)) {
+            KdeNativeWindowHost.syncWindowVisibility(this, visible && !isHeadlessMode)
         }
     }
 

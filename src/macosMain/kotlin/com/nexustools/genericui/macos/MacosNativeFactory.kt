@@ -128,6 +128,8 @@ class MacosNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsHeadlessWindowMode: Boolean = true
+
     override val supportsScreenWakeLock: Boolean = true
 
     override val supportsClipboardService: Boolean = true
@@ -261,8 +263,13 @@ class MacosNativeFactory : NativeFactory {
             classPrefix = classPrefix
         )
 
-    override fun createSelect(): SelectNativeImpl<*> =
-        MacosSelectNativeImpl(MacosViewHandle("NSPopUpButton"))
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> =
+        MacosSelectNativeImpl(MacosViewHandle("NSPopUpButton")).apply {
+            if (editable) {
+                setAttribute("data-control-variant", "combobox")
+                setAttribute("data-allow-custom-input", "true")
+            }
+        }
 
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         MacosCheckboxNativeImpl(

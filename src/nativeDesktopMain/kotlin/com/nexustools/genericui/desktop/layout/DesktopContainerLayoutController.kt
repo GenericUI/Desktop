@@ -2310,6 +2310,17 @@ class DesktopContainerLayoutController(
                 putStyleIfMissing("align-items", "center")
             }
         } else if (
+            normalizedTag == "input-group" ||
+            normalizedTag == "inputgroup" ||
+            "input-group" in classes ||
+            "inputgroup" in classes
+        ) {
+            if (!hasStyleProp("display") && classes.none { it.startsWith("d-") }) {
+                ensureStyleProps()["display"] = "flex"
+                putStyleIfMissing("flex-direction", "row")
+                putStyleIfMissing("align-items", "stretch")
+            }
+        } else if (
             normalizedTag == "fragment-container" ||
             normalizedTag == "fragmentcontainer" ||
             normalizedTag == "fragment" ||

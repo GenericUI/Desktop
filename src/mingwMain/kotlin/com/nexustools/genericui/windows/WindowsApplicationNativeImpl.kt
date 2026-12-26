@@ -20,6 +20,7 @@ class WindowsApplicationNativeImpl :
     ) {
 
     init {
+        WindowsUiThreadDispatcherNativeImpl.attachCurrentThreadAsUiThread()
         Win32WinMain.ensureWindowsControlsInitialized()
         installWindowsThemeDetector()
     }
@@ -46,6 +47,7 @@ class WindowsApplicationNativeImpl :
     }
 
     override fun runEventLoop(onStarted: () -> Unit) {
+        WindowsUiThreadDispatcherNativeImpl.attachCurrentThreadAsUiThread()
         nativeApplication.attributes["messageLoopRunning"] = true
         super.runEventLoop(onStarted)
         if (interactiveWin32GuiEnabled && !Win32NativeWindowHost.visualTestMode) {

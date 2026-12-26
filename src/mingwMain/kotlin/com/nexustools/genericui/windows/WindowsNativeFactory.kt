@@ -88,11 +88,15 @@ class WindowsNativeFactory : NativeFactory {
 
     override val supportsWindowStatePersistence: Boolean = true
 
+    override val supportsHeadlessWindowMode: Boolean = true
+
     override val supportsScreenWakeLock: Boolean = true
 
     override val supportsClipboardService: Boolean = true
 
     override val supportsSecureCredentialStore: Boolean = true
+
+    override val requiresUiThreadNativePeerLifecycle: Boolean = true
 
     override fun configureKNodeRuntime(eventLoop: KNodeEventLoop) {
         Win32DesktopRuntime.install(eventLoop = eventLoop, lazyDynamicLoading = false)
@@ -260,7 +264,12 @@ class WindowsNativeFactory : NativeFactory {
             classPrefix = classPrefix
         )
 
-    override fun createSelect(): SelectNativeImpl<*> = WindowsSelectNativeImpl()
+    override fun createSelect(editable: Boolean): SelectNativeImpl<*> = WindowsSelectNativeImpl().apply {
+        if (editable) {
+            setAttribute("data-control-variant", "combobox")
+            setAttribute("data-allow-custom-input", "true")
+        }
+    }
 
     override fun createCheckbox(switchStyle: Boolean, radioStyle: Boolean): CheckboxNativeImpl<*> =
         WindowsCheckboxNativeImpl(

@@ -51,7 +51,7 @@ internal class GtkBookContainerNativeImpl(
         if (!Gtk4DynamicBindings.ensureGtkInitialized()) return null
 
         val sw = Gtk4DynamicBindings.gtkScrolledWindowNew() ?: return null
-        val overlay = Gtk4DynamicBindings.gtkOverlayNew() ?: return null
+        val contentBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0) ?: return null
         val bgDa = GtkWidgetLifecycleBridge.createDrawingSurfaceForPainter(nativeWidget) { cr, w, h ->
             GtkBookContainerWidget.paintPageSheet(
                 cr = cr,
@@ -62,22 +62,20 @@ internal class GtkBookContainerNativeImpl(
                 opacity = getOpacityInternal()
             )
         }
-        val contentBox = Gtk4DynamicBindings.gtkBoxNew(Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, 0) ?: return null
         val controller = layoutController ?: return null
 
         if (bgDa != null) {
             Gtk4DynamicBindings.gtkWidgetSetCanTarget(bgDa, false)
-            Gtk4DynamicBindings.gtkOverlaySetChild(overlay, bgDa)
+            Gtk4DynamicBindings.gtkWidgetInsertAfter(bgDa, contentBox, null)
             nativeWidget.backgroundSurfacePtr = bgDa
         }
-        Gtk4DynamicBindings.gtkOverlayAddOverlay(overlay, contentBox)
-        GtkCustomLayoutManager.attachToContainer(this, contentBox, controller, null)
+        GtkCustomLayoutManager.attachToContainer(this, contentBox, controller, bgDa)
         Gtk4DynamicBindings.gtkScrolledWindowSetPolicy(
             sw,
             Gtk4DynamicBindings.GTK_POLICY_AUTOMATIC,
             Gtk4DynamicBindings.GTK_POLICY_AUTOMATIC
         )
-        Gtk4DynamicBindings.gtkScrolledWindowSetChild(sw, overlay)
+        Gtk4DynamicBindings.gtkScrolledWindowSetChild(sw, contentBox)
 
         nativeWidget.scrolledWindowPtr = sw
         nativeWidget.containerLayoutBoxPtr = contentBox

@@ -84,7 +84,7 @@ internal open class GtkStyledContainerNativeImpl(
         val w = nativeWidget.bounds.width.coerceAtLeast(1)
         val h = nativeWidget.bounds.height.coerceAtLeast(1)
         val layout = LinuxTitleBarLayoutEngine.computeLayout(profile, Rect(0, 0, w, h), isCompact = true)
-        return LinuxTitleBarLayoutEngine.hitTestButton(layout, localX, localY)?.kind
+        return LinuxTitleBarLayoutEngine.hitTestButton(layout, localX.toInt(), localY.toInt())?.kind
     }
 
     private fun paintStyledContainerSurface(cr: COpaquePointer, width: Int, height: Int) {
@@ -114,7 +114,7 @@ internal open class GtkStyledContainerNativeImpl(
                 canvas = canvas,
                 profile = appearance.profile,
                 layout = layout,
-                title = winImpl?.getTitleInternal() ?: "",
+                title = winImpl?.getTitle() ?: "",
                 isActiveWindow = isFocused,
                 isMaximized = isMaximized
             )
@@ -135,7 +135,7 @@ internal open class GtkStyledContainerNativeImpl(
             height = height,
             visuals = visuals,
             cornerRadii = computed?.borderRadius,
-            opacity = visuals.opacity ?: getOpacityInternal(),
+            opacity = if (nativeWidget.realGtkWidgetPtr != null) 1f else (visuals.opacity ?: getOpacityInternal()),
             focused = isFocusedState(),
             darkTheme = dark
         )

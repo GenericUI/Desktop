@@ -696,6 +696,10 @@ object Win32DwmUxThemeBridge {
                     cornerPref.value = resolveCornerPreference(kind, doNotRound)
                     setAttr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPref.ptr, sizeOf<IntVar>().toUInt())
 
+                    val borderColor = alloc<DWORDVar>()
+                    borderColor.value = if (isDark) colorRefRgb(58, 62, 70) else colorRefRgb(210, 214, 222)
+                    setAttr(hwnd, DWMWA_BORDER_COLOR, borderColor.ptr, sizeOf<DWORDVar>().toUInt())
+
                     val useBackdrop = pal.useTransparentDwmBackdrop && extendTopPx > 0 && !colorPrevalence
                     val backdrop = alloc<IntVar>()
                     backdrop.value = if (useBackdrop) kind.win11BackdropType else DWMSBT_AUTO

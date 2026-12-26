@@ -16,6 +16,7 @@ object WindowsLauncher {
         args: Array<String> = emptyArray(),
         descriptor: GenericUiAppDescriptor
     ): IApplication {
+        WindowsUiThreadDispatcherNativeImpl.attachCurrentThreadAsUiThread()
         WindowsApplicationNativeImpl.installWindowsThemeDetector()
         return GenericUiLaunchSequence.prepareApplication(
             factory = WindowsNativeFactory(),
@@ -32,6 +33,7 @@ object WindowsLauncher {
         args: Array<String> = emptyArray(),
         descriptor: GenericUiAppDescriptor
     ): IApplication {
+        WindowsUiThreadDispatcherNativeImpl.attachCurrentThreadAsUiThread()
         WindowsApplicationNativeImpl.installWindowsThemeDetector()
         val prevInteractive = WindowsApplicationNativeImpl.interactiveWin32GuiEnabled
         WindowsApplicationNativeImpl.interactiveWin32GuiEnabled = true

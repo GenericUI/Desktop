@@ -1515,7 +1515,7 @@ object Win32StyledWidgetHelper {
             return false
         }
 
-        val inStageHost = Win32LayeredStageHostHwnd.hasAnyStageHosts() && Win32LayeredStageHostHwnd.isDescendantOfStageHost(hwnd)
+        val inStageHost = Win32LayeredStageHostHwnd.hasAnyStageHosts() && Win32LayeredStageHostHwnd.hasActiveInteractiveStageAncestor(hwnd)
         if (inStageHost) {
             if (bgTransparent && !hasVisibleBorder && !hasText) {
                 return Win32LayeredStageHostHwnd.tryBlitBackdropToHdc(hwnd, hdc, dl, dt, dr - dl, db - dt)

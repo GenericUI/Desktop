@@ -31,8 +31,9 @@ object GtkCustomLayoutManager {
         val host: DesktopBaseContainerNativeImpl<GtkWidgetHandle>,
         val hostWidgetPtr: COpaquePointer,
         val controller: DesktopContainerLayoutController,
-        val fixedBackgroundPtr: COpaquePointer? = null,
-        var allocating: Boolean = false
+        var fixedBackgroundPtr: COpaquePointer? = null,
+        var allocating: Boolean = false,
+        var measuring: Boolean = false
     )
 
     private val quarkLayoutHost by lazy {
@@ -58,7 +59,7 @@ object GtkCustomLayoutManager {
         Unit
     > { widget, orientation, forSize, minimumPtr, naturalPtr, minBaselinePtr, natBaselinePtr ->
         val binding = resolveBinding(widget)
-        if (binding == null) {
+        if (binding == null || binding.measuring) {
             minimumPtr?.pointed?.value = 0
             naturalPtr?.pointed?.value = 0
             minBaselinePtr?.pointed?.value = -1
@@ -66,28 +67,40 @@ object GtkCustomLayoutManager {
             return@staticCFunction
         }
 
-        val hintW = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL && forSize > 0) forSize.toFloat() else null
-        val hintH = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL && forSize > 0) forSize.toFloat() else null
-        val preferred = binding.controller.measurePreferredSize(hintW, hintH)
-        val natAxis = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL) {
-            preferred.width.coerceAtLeast(0)
-        } else {
-            preferred.height.coerceAtLeast(0)
-        }
+        binding.measuring = true
+        try {
+            val hintW = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL && forSize > 0) forSize.toFloat() else null
+            val hintH = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL && forSize > 0) forSize.toFloat() else null
+            val preferred = binding.controller.measurePreferredSize(hintW, hintH)
+            val natAxis = if (orientation == Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL) {
+                preferred.width.coerceAtLeast(0)
+            } else {
+                preferred.height.coerceAtLeast(0)
+            }
 
-        // Also ensure materialized GTK leaf descendants are queried via gtk_widget_measure.
-        for (child in binding.host.getLogicalChildren()) {
-            val childHandle = child.nativeWidget as? GtkWidgetHandle ?: continue
-            val childPtr = childHandle.realGtkWidgetPtr ?: continue
-            if (child !is DesktopBaseContainerNativeImpl<*>) {
+            binding.fixedBackgroundPtr?.let { bgPtr ->
+                if (Gtk4DynamicBindings.gtkWidgetGetParent(bgPtr) == binding.hostWidgetPtr) {
+                    Gtk4DynamicBindings.gtkWidgetMeasure(bgPtr, orientation, forSize)
+                }
+            }
+
+            // Ensure all materialized visible logical children are queried via gtk_widget_measure.
+            for (child in binding.host.getLogicalChildren()) {
+                val childHandle = child.nativeWidget as? GtkWidgetHandle ?: continue
+                if (!child.isVisible() || !childHandle.visible || childHandle.attributes["mountedInTitleBar"] == true) continue
+                val childPtr = childHandle.realGtkWidgetPtr ?: continue
                 Gtk4DynamicBindings.gtkWidgetMeasure(childPtr, orientation, forSize)
             }
-        }
 
-        minimumPtr?.pointed?.value = natAxis
-        naturalPtr?.pointed?.value = natAxis
-        minBaselinePtr?.pointed?.value = -1
-        natBaselinePtr?.pointed?.value = -1
+            val isScrollableContent = binding.host.nativeWidget.scrolledWindowPtr != null &&
+                binding.host.nativeWidget.containerLayoutBoxPtr == binding.hostWidgetPtr
+            minimumPtr?.pointed?.value = if (isScrollableContent) natAxis else 0
+            naturalPtr?.pointed?.value = natAxis
+            minBaselinePtr?.pointed?.value = -1
+            natBaselinePtr?.pointed?.value = -1
+        } finally {
+            binding.measuring = false
+        }
     }
 
     private val allocateCb = staticCFunction<COpaquePointer?, Int, Int, Int, Unit> { widget, width, height, _ ->
@@ -97,6 +110,8 @@ object GtkCustomLayoutManager {
         try {
             binding.fixedBackgroundPtr?.let { bgPtr ->
                 if (Gtk4DynamicBindings.gtkWidgetGetParent(bgPtr) == binding.hostWidgetPtr) {
+                    Gtk4DynamicBindings.gtkWidgetMeasure(bgPtr, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+                    Gtk4DynamicBindings.gtkWidgetMeasure(bgPtr, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, width.coerceAtLeast(1))
                     Gtk4DynamicBindings.gtkWidgetSizeAllocate(bgPtr, 0, 0, width, height, -1)
                 }
             }
@@ -135,8 +150,12 @@ object GtkCustomLayoutManager {
             host.nativeWidget.gtkLayoutManagerPtr = layoutMgr
         }
         controller.onZOrderUpdated = { ordered ->
-            syncChildrenZOrder(hostWidgetPtr, ordered, fixedBackgroundPtr)
+            syncChildrenZOrder(hostWidgetPtr, ordered, binding.fixedBackgroundPtr)
         }
+    }
+
+    fun setFixedBackground(hostWidgetPtr: COpaquePointer, bgPtr: COpaquePointer?) {
+        resolveBinding(hostWidgetPtr)?.fixedBackgroundPtr = bgPtr
     }
 
     fun requestRelayout(widgetPtr: COpaquePointer?) {
@@ -155,10 +174,23 @@ object GtkCustomLayoutManager {
     ) {
         val existingParent = Gtk4DynamicBindings.gtkWidgetGetParent(childPtr)
         if (existingParent != null && existingParent != parentPtr) {
-            Gtk4DynamicBindings.gtkWidgetUnparent(childPtr)
-        }
-        if (Gtk4DynamicBindings.gtkWidgetGetParent(childPtr) != parentPtr) {
-            Gtk4DynamicBindings.gtkWidgetInsertAfter(childPtr, parentPtr, insertAfterPtr)
+            com.nexustools.genericui.linux.LinuxGlibGioBindings.objectRef(childPtr)
+            try {
+                Gtk4DynamicBindings.gtkWidgetUnparent(childPtr)
+                if (insertAfterPtr == null) {
+                    Gtk4DynamicBindings.gtkWidgetInsertBefore(childPtr, parentPtr, null)
+                } else {
+                    Gtk4DynamicBindings.gtkWidgetInsertAfter(childPtr, parentPtr, insertAfterPtr)
+                }
+            } finally {
+                com.nexustools.genericui.linux.LinuxGlibGioBindings.objectUnref(childPtr)
+            }
+        } else if (existingParent != parentPtr) {
+            if (insertAfterPtr == null) {
+                Gtk4DynamicBindings.gtkWidgetInsertBefore(childPtr, parentPtr, null)
+            } else {
+                Gtk4DynamicBindings.gtkWidgetInsertAfter(childPtr, parentPtr, insertAfterPtr)
+            }
         }
     }
 
@@ -200,11 +232,16 @@ object GtkCustomLayoutManager {
         val childBase = child as? DesktopBaseNativeImpl<*> ?: return
         val childHandle = childBase.nativeWidget as? GtkWidgetHandle ?: return
         if (childHandle.attributes["mountedInTitleBar"] == true) return
+        if (!childBase.isVisible() || !childHandle.visible) {
+            childHandle.realGtkWidgetPtr?.let { Gtk4DynamicBindings.gtkWidgetSetVisible(it, false) }
+            return
+        }
         val childPtr = childHandle.ensureLiveWidgetPtr() ?: childHandle.realGtkWidgetPtr ?: return
+        Gtk4DynamicBindings.gtkWidgetSetVisible(childPtr, true)
         if (Gtk4DynamicBindings.gtkWidgetGetParent(childPtr) != parentPtr) {
             attachChildWidget(parentPtr, childPtr, null)
         }
-        val bounds = childBase.getBounds()
+        val bounds = childHandle.bounds
         val parentImpl = childHandle.parentWidget?.attributes?.get("nativeImpl") as? DesktopBaseContainerNativeImpl<*>
         val parentHandle = childHandle.parentWidget as? GtkWidgetHandle
         val scrollOffX = if (parentImpl != null && parentHandle?.scrolledWindowPtr == null) parentImpl.getScrollX() else 0
@@ -213,6 +250,8 @@ object GtkCustomLayoutManager {
         val allocY = bounds.y - scrollOffY
         val w = bounds.width.coerceAtLeast(0)
         val h = bounds.height.coerceAtLeast(0)
+        Gtk4DynamicBindings.gtkWidgetMeasure(childPtr, Gtk4DynamicBindings.GTK_ORIENTATION_HORIZONTAL, -1)
+        Gtk4DynamicBindings.gtkWidgetMeasure(childPtr, Gtk4DynamicBindings.GTK_ORIENTATION_VERTICAL, w.coerceAtLeast(1))
         val transform = childHandle.cssTransform
         val m = if (transform != null && !transform.isIdentity && w > 0 && h > 0) {
             transform.toAffineMatrix2D(w.toFloat(), h.toFloat())

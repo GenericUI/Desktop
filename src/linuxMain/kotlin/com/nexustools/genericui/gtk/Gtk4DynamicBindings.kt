@@ -463,6 +463,8 @@ internal object Gtk4DynamicBindings {
     private var fnGtkOverlaySetChild: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = null
     private var fnGtkOverlayAddOverlay: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = null
     private var fnGtkOverlayRemoveOverlay: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = null
+    private var fnGtkOverlaySetMeasureOverlay: CPointer<CFunction<(COpaquePointer?, COpaquePointer?, Int) -> Unit>>? = null
+    private var fnGtkOverlaySetClipOverlay: CPointer<CFunction<(COpaquePointer?, COpaquePointer?, Int) -> Unit>>? = null
     private var fnGtkScrolledWindowNew: CPointer<CFunction<() -> COpaquePointer?>>? = null
     private var fnGtkScrolledWindowSetChild: CPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Unit>>? = null
     private var fnGtkScrolledWindowSetPolicy: CPointer<CFunction<(COpaquePointer?, Int, Int) -> Unit>>? = null
@@ -943,6 +945,8 @@ internal object Gtk4DynamicBindings {
             fnGtkOverlaySetChild = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_overlay_set_child")?.reinterpret()
             fnGtkOverlayAddOverlay = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_overlay_add_overlay")?.reinterpret()
             fnGtkOverlayRemoveOverlay = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_overlay_remove_overlay")?.reinterpret()
+            fnGtkOverlaySetMeasureOverlay = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_overlay_set_measure_overlay")?.reinterpret()
+            fnGtkOverlaySetClipOverlay = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_overlay_set_clip_overlay")?.reinterpret()
             fnGtkScrolledWindowNew = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_scrolled_window_new")?.reinterpret()
             fnGtkScrolledWindowSetChild = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_scrolled_window_set_child")?.reinterpret()
             fnGtkScrolledWindowSetPolicy = LinuxDynamicLibraryLoader.symbol(gtk, "gtk_scrolled_window_set_policy")?.reinterpret()
@@ -2273,6 +2277,14 @@ internal object Gtk4DynamicBindings {
         fnGtkOverlayRemoveOverlay?.invoke(overlay, widget)
     }
 
+    fun gtkOverlaySetMeasureOverlay(overlay: COpaquePointer, widget: COpaquePointer, measure: Boolean) {
+        fnGtkOverlaySetMeasureOverlay?.invoke(overlay, widget, if (measure) 1 else 0)
+    }
+
+    fun gtkOverlaySetClipOverlay(overlay: COpaquePointer, widget: COpaquePointer, clip: Boolean) {
+        fnGtkOverlaySetClipOverlay?.invoke(overlay, widget, if (clip) 1 else 0)
+    }
+
     fun gtkScrolledWindowNew(): COpaquePointer? = fnGtkScrolledWindowNew?.invoke()
 
     fun gtkScrolledWindowSetChild(sw: COpaquePointer, child: COpaquePointer?) {
@@ -2441,6 +2453,8 @@ internal object Gtk4DynamicBindings {
     }
 
     fun gtkPopoverPopup(popover: COpaquePointer) {
+        val parent = gtkWidgetGetParent(popover) ?: return
+        if (!gtkWidgetGetRealized(parent)) return
         fnGtkPopoverPopup?.invoke(popover)
     }
 

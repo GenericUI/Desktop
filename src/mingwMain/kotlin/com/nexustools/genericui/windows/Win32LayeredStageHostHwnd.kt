@@ -153,6 +153,31 @@ object Win32LayeredStageHostHwnd {
         return findEnclosingStageHostForChild(hwnd) != null
     }
 
+    internal fun hasActiveInteractiveStageAncestor(childHwnd: HWND): Boolean {
+        if (stageHostsByHwnd.isEmpty()) return false
+        val enclosing = findEnclosingStageHostForChild(childHwnd) ?: return false
+        val hostHwnd = enclosing.first
+        val hostState = enclosing.second
+        if (findPrimaryStageSurface(hostState) == null) return false
+        return !hasInterveningOpaqueAncestor(childHwnd, hostHwnd)
+    }
+
+    private fun hasInterveningOpaqueAncestor(childHwnd: HWND, hostHwnd: HWND): Boolean {
+        var cur: HWND? = GetParent(childHwnd)
+        var hops = 0
+        while (cur != null && cur != hostHwnd && hops < 64) {
+            val handle = Win32ControlMessageRouter.resolveEntry(cur)
+            val owner = handle?.ownerImpl
+            val bg = owner?.getEffectiveBackgroundColor()
+            if (bg != null && bg.a >= 255) {
+                return true
+            }
+            cur = GetParent(cur)
+            hops++
+        }
+        return false
+    }
+
     /**
      * Detects behaviorally (zero class/ID/text hardcoding) whether [container] is a layered stage
      * container (`OverlayHostBox` / `LayeredContainer` hosting an interactive stage surface plus
@@ -173,22 +198,32 @@ object Win32LayeredStageHostHwnd {
             return handle.cachedIsLayeredStageResult
         }
         val attrs = w.attributes
-        val result = if (attrs["isLayeredHost"] == true) {
+        val result = if (attrs["isLayeredHost"] == true || attrs["data-stacking-mode"] == "layered") {
             true
         } else {
-            var hasStage = false
-            var hasOtherChild = false
-            for (child in container.getLogicalChildren()) {
-                val base = child as? DesktopBaseNativeImpl<*> ?: continue
-                val cw = base.nativeWidget
-                if (cw.interactiveSurfaceSpec != null) {
-                    hasStage = true
-                } else {
-                    hasOtherChild = true
+            // Normal flex flow containers (e.g. VStack/HStack) with a Canvas2D sibling
+            // should NOT be promoted to an overlay stage host that stacks siblings on top of each other.
+            val display = attrs["display"]?.toString()?.lowercase()
+            val flexDir = attrs["flexDirection"]?.toString()?.lowercase()
+            val isNormalFlowStack = (display == "flex" || display == null) &&
+                (flexDir == "row" || flexDir == "column" || flexDir == "row-reverse" || flexDir == "column-reverse")
+            if (isNormalFlowStack && attrs["isOverlayHost"] != true) {
+                false
+            } else {
+                var hasStage = false
+                var hasOtherChild = false
+                for (child in container.getLogicalChildren()) {
+                    val base = child as? DesktopBaseNativeImpl<*> ?: continue
+                    val cw = base.nativeWidget
+                    if (cw.interactiveSurfaceSpec != null) {
+                        hasStage = true
+                    } else {
+                        hasOtherChild = true
+                    }
+                    if (hasStage && hasOtherChild) break
                 }
-                if (hasStage && hasOtherChild) break
+                hasStage && hasOtherChild
             }
-            hasStage && hasOtherChild
         }
         if (handle != null) {
             handle.cachedIsLayeredStageResult = result
@@ -395,6 +430,7 @@ object Win32LayeredStageHostHwnd {
         val hostHwnd = enclosing.first
         val hostState = enclosing.second
         val stagePair = findPrimaryStageSurface(hostState) ?: return false
+        if (hasInterveningOpaqueAncestor(childHwnd, hostHwnd)) return false
 
         val surfaceHandle = stagePair.first
         val surfaceHwnd = surfaceHandle.hwnd?.takeIf { IsWindow(it) != 0 }
@@ -451,8 +487,9 @@ object Win32LayeredStageHostHwnd {
         val hostHwnd = enclosing.first
         val hostState = enclosing.second
 
-        val stagePair = findPrimaryStageSurface(hostState)
-        if (stagePair != null) {
+        val stagePair = findPrimaryStageSurface(hostState) ?: return false
+        if (hasInterveningOpaqueAncestor(childHwnd, hostHwnd)) return false
+        run {
             val surfaceHandle = stagePair.first
             val surfaceHwnd = surfaceHandle.hwnd?.takeIf { IsWindow(it) != 0 }
             val refHwnd = surfaceHwnd ?: hostHwnd
@@ -544,11 +581,6 @@ object Win32LayeredStageHostHwnd {
                     dstArgb[dstRow + px] = buf[srcRow + sx]
                 }
             }
-            return true
-        } else {
-            val bg = hostState.container.getEffectiveBackgroundColor() ?: RgbaColor(0, 0, 0)
-            val fill = (0xFF shl 24) or (bg.r shl 16) or (bg.g shl 8) or bg.b
-            dstArgb.fill(fill, 0, capW * capH)
             return true
         }
     }
