@@ -722,6 +722,29 @@ class MacosWindowRootView(
         return hitTest(ptInSuper)
     }
 
+    internal fun isDescendantOfOverlayTrafficLights(view: NSView?): Boolean {
+        var cur: NSView? = view
+        while (cur != null && !isSameObjcObject(cur, this)) {
+            if (cur is MacosNativeOverlayTrafficLightsView) return true
+            cur = cur.superview
+        }
+        return false
+    }
+
+    internal fun hitTestUnderlyingContentAtClientPoint(clientX: Double, clientY: Double): NSView? {
+        val pt = NSMakePoint(clientX, clientY)
+        val subs = subviews
+        for (i in subs.lastIndex downTo 0) {
+            val child = subs[i] as? NSView ?: continue
+            if (child is MacosNativeOverlayTrafficLightsView || child.isHidden() || child.alphaValue <= 0.004) {
+                continue
+            }
+            val hit = child.hitTest(pt)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
     private fun collectHoverChain(hitView: NSView?): List<NSView> {
         if (hitView == null) return emptyList()
         val collected = ArrayList<NSView>(8)
@@ -759,7 +782,12 @@ class MacosWindowRootView(
         }
         recordLastKnownClientPoint(clientX, clientY)
         val hitView = hitTestClientPoint(clientX, clientY)
-        val targetChain = collectHoverChain(hitView)
+        val effectiveHoverHit = if (isDescendantOfOverlayTrafficLights(hitView)) {
+            hitTestUnderlyingContentAtClientPoint(clientX, clientY)
+        } else {
+            hitView
+        }
+        val targetChain = collectHoverChain(effectiveHoverHit)
         var commonLen = 0
         while (commonLen < hoveredViewChain.size &&
             commonLen < targetChain.size &&
@@ -853,6 +881,7 @@ class MacosWindowRootView(
             return
         }
         if (PointerDragManager.isDragging) return
+        if (hasActiveAuxiliaryPopoverWindow(win)) return
         if (!MacosNativeWindowHost.visualTestMode) {
             if (NSEvent.pressedMouseButtons != 0uL) return
             val mousePt = NSEvent.mouseLocation

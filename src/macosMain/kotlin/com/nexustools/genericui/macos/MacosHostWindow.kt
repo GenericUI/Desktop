@@ -24,6 +24,7 @@ import platform.AppKit.NSTitlebarSeparatorStyle
 import platform.AppKit.NSView
 import platform.AppKit.NSWindow
 import platform.AppKit.NSWindowCloseButton
+import platform.AppKit.NSWindowDelegateProtocol
 import platform.AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
 import platform.AppKit.NSWindowCollectionBehaviorFullScreenNone
 import platform.AppKit.NSWindowCollectionBehaviorFullScreenPrimary
@@ -48,11 +49,13 @@ import platform.Foundation.NSMakePoint
 import platform.Foundation.NSMakeRect
 import platform.Foundation.NSMakeSize
 import platform.Foundation.NSRect
+import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSSize
 import platform.Foundation.NSUserDefaults
 import platform.QuartzCore.CAMediaTimingFunction
 import platform.QuartzCore.kCAMediaTimingFunctionEaseInEaseOut
 import platform.darwin.NSInteger
+import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
@@ -563,6 +566,30 @@ internal class MacosHostWindow(
             preZoomFrame = null
             preZoomAspectRatio = null
         }
+    }
+
+    override fun performClose(sender: Any?) {
+        if (isClosingWindow) return
+        if (isPureBorderlessHostWindow() || (styleMask and NSWindowStyleMaskTitled) == 0UL) {
+            if ((styleMask and NSWindowStyleMaskClosable) == 0UL) return
+            val d = delegate
+            val shouldClose = when (d) {
+                is MacosWindowDelegate -> d.windowShouldClose(this)
+                is NSWindowDelegateProtocol -> {
+                    if (d is NSObject && d.respondsToSelector(NSSelectorFromString("windowShouldClose:"))) {
+                        d.windowShouldClose(this)
+                    } else {
+                        true
+                    }
+                }
+                else -> true
+            }
+            if (shouldClose) {
+                close()
+            }
+            return
+        }
+        super.performClose(sender)
     }
 
     fun handleTitleBarDoubleClick() {

@@ -92,6 +92,9 @@ internal fun hasActiveAuxiliaryPopoverWindow(hostWindow: NSWindow): Boolean {
     val hostLevel = hostWindow.level
     for (winObj in NSApplication.sharedApplication.windows) {
         val w = winObj as? NSWindow ?: continue
+        if (!isSameNsWindow(w, hostWindow) && w.isVisible() && isSameNsWindow(w.parentWindow, hostWindow)) {
+            return true
+        }
         if (!isSameNsWindow(w, hostWindow) &&
             w.isVisible() &&
             w.level > hostLevel &&
@@ -127,6 +130,8 @@ internal class MacosNativeOverlayTrafficLightsView(
     private val popoverObserverTokens = mutableListOf<Any>()
 
     private var isGroupHovered: Boolean = false
+    internal val isGroupHoveredForTest: Boolean
+        get() = isGroupHovered
     private var isOptionHeld: Boolean = false
     private var currentIsFullscreen: Boolean = false
     private var currentBarHeightPt: Double = DEFAULT_HEIGHT_PT
@@ -216,8 +221,15 @@ internal class MacosNativeOverlayTrafficLightsView(
         var options = (NSTrackingMouseEnteredAndExited or
             NSTrackingActiveAlways or
             NSTrackingInVisibleRect)
-        if (win != null && MacosViewInteractionController.isCurrentPointerInsideVisibleRect(this, win)) {
+        val alreadyInside = win != null && MacosViewInteractionController.isCurrentPointerInsideVisibleRect(this, win)
+        if (alreadyInside) {
             options = options or NSTrackingAssumeInside
+            if (!isGroupHovered && !isHidden() && currentTargetAlpha > 0.01) {
+                isGroupHovered = true
+                updateZoomGlyphSymbol()
+                updateGlyphVisibility()
+                onHoverChanged?.invoke(true)
+            }
         }
         val area = NSTrackingArea(
             rect = bounds,
@@ -445,8 +457,7 @@ internal class MacosNativeOverlayTrafficLightsView(
 
         if (isFadeInFlight &&
             inFlightShouldShow == shouldShow &&
-            abs(inFlightTargetAlpha - targetAlpha) < 0.002 &&
-            durationSec <= 0.0
+            abs(inFlightTargetAlpha - targetAlpha) < 0.002
         ) {
             return
         }

@@ -1963,6 +1963,8 @@ object MacosNativeWindowHost {
         performWindowDragWithCursorLock(session.nsWindow, dragEvent)
     }
 
+    internal fun sessionsForTest(): Map<Long, MacosWindowSession> = sessions
+
     fun syncOverlayTitleBarChrome(
         windowImpl: MacosWindowNativeImpl,
         state: com.nexustools.genericui.window.OverlayTitleBarChromeState?
@@ -1979,16 +1981,22 @@ object MacosNativeWindowHost {
         }
         val tl = session.overlayTrafficLightsView ?: MacosNativeOverlayTrafficLightsView(session.nsWindow).also { created ->
             session.overlayTrafficLightsView = created
+            created.layer?.zPosition = 1000.0
             session.rootView.addSubview(created)
+            session.needsRelayout = true
         }
         tl.onHoverChanged = { hovered ->
             windowImpl.nativeTitleBarHoverListener?.invoke(hovered)
         }
         tl.onAuxiliaryPopoverDismissedOutside = {
+            session.rootView.clearLastKnownClientPoint()
+            session.rootView.clearAllHoveredViews(event = null)
             session.rootView.onWindowMouseExited?.invoke()
         }
-        if (tl.superview !== session.rootView) {
+        if (!isSameObjcObject(tl.superview, session.rootView)) {
+            tl.layer?.zPosition = 1000.0
             session.rootView.addSubview(tl)
+            session.needsRelayout = true
         }
         val (w, _) = session.currentClientSize()
         val isRtl = session.rootView.userInterfaceLayoutDirection == platform.AppKit.NSUserInterfaceLayoutDirectionRightToLeft
@@ -3451,6 +3459,12 @@ object MacosNativeWindowHost {
                 val prevChain = chainToRoot(prev)
                 val hitChain = chainToRoot(hit)
                 val hitSet = hitChain.toHashSet()
+                if (session.rootView.isDescendantOfOverlayTrafficLights(hit)) {
+                    val underlyingHit = session.rootView.hitTestUnderlyingContentAtClientPoint(dx, dy)
+                    if (underlyingHit != null) {
+                        hitSet.addAll(chainToRoot(underlyingHit))
+                    }
+                }
                 var lca: NSView? = null
                 for (v in prevChain) {
                     if (v in hitSet) {

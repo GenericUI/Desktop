@@ -376,6 +376,7 @@ internal class MacosViewInteractionController(
                 my >= origin.y - 1.0 && my <= origin.y + size.height + 1.0
         }
         if (!insideWin) return true
+        if (hasActiveAuxiliaryPopoverWindow(win)) return false
         val topWinNumber = NSWindow.windowNumberAtPoint(mousePt, belowWindowWithWindowNumber = 0L)
         if (MacosNativeWindowHost.isWindowOccludedAtScreenPoint(win, topWinNumber, mousePt)) {
             return true
